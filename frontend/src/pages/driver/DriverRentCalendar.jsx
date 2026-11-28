@@ -55,12 +55,14 @@ export default function DriverRentCalendar() {
   const freeDaysCount = days.filter((d) => d.status === "rent_free" || d.is_free).length;
   const paidDaysCount = days.filter((d) => d.status === "paid" || d.status === "verified").length;
   const dueDaysCount = days.filter((d) => d.status === "due").length;
+  const rejectedDaysCount = days.filter((d) => d.status === "rejected").length;
 
   const filteredDays = days.filter((d) => {
     if (statusFilter === "all") return true;
     if (statusFilter === "rent_free") return d.status === "rent_free" || d.is_free;
     if (statusFilter === "paid") return d.status === "paid" || d.status === "verified";
     if (statusFilter === "due") return d.status === "due";
+    if (statusFilter === "rejected") return d.status === "rejected";
     return true;
   });
 
@@ -144,6 +146,19 @@ export default function DriverRentCalendar() {
         >
           Due ({dueDaysCount})
         </button>
+        {rejectedDaysCount > 0 && (
+          <button
+            onClick={() => setStatusFilter("rejected")}
+            className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition-colors flex items-center gap-1 ${
+              statusFilter === "rejected"
+                ? "bg-red-700 text-white shadow-sm"
+                : "bg-red-100 text-red-800 hover:bg-red-200 border border-red-300"
+            }`}
+            data-testid="filter-tab-rejected"
+          >
+            Rejected ({rejectedDaysCount})
+          </button>
+        )}
       </div>
 
       {loading ? (
@@ -159,6 +174,8 @@ export default function DriverRentCalendar() {
               const isFree = d.status === "rent_free" || d.is_free;
               const isPaid = d.status === "paid" || d.status === "verified";
               const isDue = d.status === "due";
+              const isRejected = d.status === "rejected";
+              const isPending = d.status === "pending";
               return (
                 <button
                   key={d.date}
@@ -171,6 +188,10 @@ export default function DriverRentCalendar() {
                       ? "bg-purple-50 text-purple-950 border border-purple-200 hover:bg-purple-100"
                       : isPaid
                       ? "bg-emerald-50 text-emerald-950 border border-emerald-200 hover:bg-emerald-100"
+                      : isRejected
+                      ? "bg-rose-100 text-rose-900 border-2 border-rose-400 hover:bg-rose-200"
+                      : isPending
+                      ? "bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100"
                       : isDue
                       ? "bg-rose-50 text-rose-950 border border-rose-200 hover:bg-rose-100"
                       : "bg-slate-50 text-slate-700 border border-slate-200 hover:bg-slate-100"
@@ -180,7 +201,7 @@ export default function DriverRentCalendar() {
                   <span className="text-base font-black my-0.5">{d.day}</span>
                   <span
                     className={`w-2 h-2 rounded-full ${
-                      isFree ? "bg-purple-500" : isPaid ? "bg-emerald-500" : isDue ? "bg-rose-500" : "bg-slate-300"
+                      isFree ? "bg-purple-500" : isPaid ? "bg-emerald-500" : isRejected ? "bg-red-600" : isPending ? "bg-amber-500" : isDue ? "bg-rose-500" : "bg-slate-300"
                     }`}
                   />
                 </button>
@@ -211,6 +232,8 @@ export default function DriverRentCalendar() {
                       ? "bg-purple-100 text-purple-800 border border-purple-300"
                       : selectedDay.status === "pending"
                       ? "bg-amber-100 text-amber-800 border border-amber-300"
+                      : selectedDay.status === "rejected"
+                      ? "bg-red-100 text-red-800 border border-red-300"
                       : "bg-rose-100 text-rose-800 border border-rose-300"
                   }`}
                 >
@@ -238,6 +261,24 @@ export default function DriverRentCalendar() {
                   <div className="text-[11px] text-purple-800 font-medium">
                     ⏰ Time window: 12:00 AM midnight to 11:59 PM (resumes 12:00 AM next day).
                   </div>
+                </div>
+              ) : selectedDay.status === "rejected" ? (
+                <div className="rounded-xl bg-red-50 border border-red-300 p-3 space-y-1.5 text-xs text-red-900" data-testid="cal-day-rejected-alert">
+                  <div className="flex items-center gap-1.5 text-red-700 font-extrabold text-sm">
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+                    <span>Payment Receipt Rejected</span>
+                  </div>
+                  <div className="text-xs text-red-800">
+                    Accounts Team Reason: <span className="font-bold underline">{selectedDay.reason || selectedDay.rejection_reason || "Receipt invalid"}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 pt-1">
+                    Please upload a fresh, valid UPI payment screenshot for this date to clear your dues.
+                  </div>
+                </div>
+              ) : selectedDay.status === "pending" ? (
+                <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-xs text-amber-800 font-semibold flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>Payment screenshot submitted · Pending Accounts verification.</span>
                 </div>
               ) : selectedDay.status === "due" ? (
                 <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800 font-semibold">
@@ -274,6 +315,7 @@ export default function DriverRentCalendar() {
               const isFree = d.status === "rent_free" || d.is_free;
               const isPaid = d.status === "paid" || d.status === "verified";
               const isDue = d.status === "due";
+              const isRejected = d.status === "rejected";
               const isPending = d.status === "pending";
 
               return (
@@ -288,17 +330,19 @@ export default function DriverRentCalendar() {
                       ? "bg-purple-100 text-purple-900 border border-purple-300"
                       : isPaid
                       ? "bg-emerald-100 text-emerald-900 border border-emerald-300"
-                      : isDue
-                      ? "bg-rose-100 text-rose-900 border border-rose-300"
+                      : isRejected
+                      ? "bg-red-100 text-red-900 border-2 border-red-400"
                       : isPending
                       ? "bg-amber-100 text-amber-900 border border-amber-300"
+                      : isDue
+                      ? "bg-rose-100 text-rose-900 border border-rose-300"
                       : "bg-slate-50 text-slate-600 border border-slate-100"
                   }`}
                 >
                   <span>{d.day}</span>
                   <span
                     className={`w-1.5 h-1.5 rounded-full mt-0.5 ${
-                      isFree ? "bg-purple-600" : isPaid ? "bg-emerald-600" : isDue ? "bg-rose-600" : "bg-transparent"
+                      isFree ? "bg-purple-600" : isPaid ? "bg-emerald-600" : isRejected ? "bg-red-600" : isPending ? "bg-amber-500" : isDue ? "bg-rose-600" : "bg-transparent"
                     }`}
                   />
                 </button>

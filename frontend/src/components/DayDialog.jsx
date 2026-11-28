@@ -6,12 +6,30 @@ import { StatusPill } from "@/components/StatusPill";
 import { useUser } from "@/context/UserContext";
 import { fmtDate, inr } from "@/lib/format";
 
-export const DayDialog = ({ open, onOpenChange, day, onAddSplit, onResubmit, onRemoveStatus }) => {
+export const DayDialog = ({ open, onOpenChange, day, onAddSplit, onResubmit, onRemoveStatus, onDelete }) => {
   const nav = useNavigate();
   const { user, hasRole } = useUser();
   if (!day) return null;
   const canSubmit = hasRole("staff", "accounts", "admin");
   const ds = day.day_status;
+
+  const handleDelete = async (t) => {
+    if (!window.confirm(`Are you sure you want to delete this payment of ${inr(t.amount)} (ID: ${t.id})? This will remove the entry from the calendar.`)) {
+      return;
+    }
+    try {
+      const { api } = await import("@/lib/api");
+      const { toast } = await import("sonner");
+      await api.delete(`/transactions/${t.id}`);
+      toast.success("Payment deleted successfully");
+      if (onDelete) onDelete(t.id);
+      onOpenChange(false);
+    } catch (err) {
+      const { toast } = await import("sonner");
+      const { errMsg } = await import("@/lib/api");
+      toast.error(errMsg(err) || "Failed to delete payment");
+    }
+  };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90vh] w-[calc(100%-24px)] overflow-y-auto sm:max-w-[520px]" data-testid="day-dialog">
@@ -62,6 +80,17 @@ export const DayDialog = ({ open, onOpenChange, day, onAddSplit, onResubmit, onR
                 {t.status === "rejected" && (user.role === "admin" || t.submitted_by === user.id) && (
                   <Button size="sm" onClick={() => onResubmit(t)} data-testid={`day-txn-resubmit-${t.id}`}>
                     <RotateCcw className="mr-1.5 h-3.5 w-3.5" />Correct & Resubmit
+                  </Button>
+                )}
+                {canSubmit && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+                    onClick={() => handleDelete(t)}
+                    data-testid={`day-txn-delete-${t.id}`}
+                  >
+                    <Trash2 className="mr-1.5 h-3.5 w-3.5" />Delete
                   </Button>
                 )}
               </div>

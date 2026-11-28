@@ -2361,64 +2361,28 @@ _PAY_OCR_ENGINE = None
 _PAY_OCR_LOCK = _threading.Lock()
 
 # label groups in priority order: the bank-side reference (UTR / UPI Ref) is preferred over app-side IDs
-# Includes comprehensive Multilingual Labels for Tamil (தமிழ்), Kannada (ಕನ್ನಡ), Hindi (हिंदी), Telugu (తెలుగు), and English
 _PAY_LABELS = [
-    r"UTR(?:\s*(?:No|Number|Code|Ref))?",
-    r"UPI\s*(?:Ref(?:erence)?(?:\s*(?:No|ID|Number|Code))?|transaction\s*ID)",
-    r"Ref(?:erence)?\s*(?:No|ID|Number|Code)",
-    r"(?:Transaction|Txn)\s*(?:ID|No|Number|Ref)",
-    r"Payment\s*(?:ID|No|Number|Ref)",
-    r"Google\s*Transaction\s*ID",
-    # Tamil (தமிழ்)
-    r"UPI\s*பரிவர்த்தனை\s*(?:ஐடி|எண்|குறிப்பு)",
-    r"பரிவர்த்தனை\s*(?:ஐடி|எண்|குறிப்பு(?:\s*எண்)?)",
-    r"குறிப்பு\s*(?:எண்|ஐடி)",
-    r"வங்கி\s*குறிப்பு\s*(?:எண்)?",
-    r"யுபிஐ\s*குறிப்பு",
-    r"செலுத்தப்பட்ட\s*(?:ஐடி|எண்)",
-    # Kannada (ಕನ್ನಡ)
-    r"ಯುಪಿಐ\s*(?:ವಹಿವಾಟು|ಉಲ್ಲೇಖ)\s*ಸಂಖ್ಯೆ",
-    r"ವಹಿವಾಟು\s*(?:ಐಡಿ|ಸಂಖ್ಯೆ)",
-    r"ಉಲ್ಲೇಖ\s*ಸಂಖ್ಯೆ",
-    r"ಬ್ಯಾಂಕ್\s*ಉಲ್ಲೇಖ",
-    # Hindi (हिंदी)
-    r"यूपीआई\s*(?:संदर्भ|रेफरेंस)\s*सं(?:ख्या)?",
-    r"लेन-?देन\s*(?:आईडी|संख्या|नं)",
-    r"रेफरेंस\s*(?:नंबर|संख्या)",
-    r"यूटीआर(?:\s*(?:नं|नंबर))?",
-    # Telugu (తెలుగు)
-    r"యుపిఐ\s*(?:రిఫరెన్స్|లావాదేవీ)\s*సంఖ్య",
-    r"లావాదేవీ\s*ఐడి",
-    r"రిఫరెన్స్\s*నంబర్",
+    r"UTR(?:\s*(?:No|Number))?",
+    r"UPI\s*(?:Ref(?:erence)?(?:\s*(?:No|ID|Number))?|transaction\s*ID)",
+    r"Ref(?:erence)?\s*(?:No|ID|Number)",
+    r"(?:Transaction|Txn)\s*(?:ID|No|Number)",
+    r"Payment\s*(?:ID|No|Number)",
 ]
 _PAY_VAL = r"([A-Za-z0-9][A-Za-z0-9\-]{7,39})"
-
-# Multilingual payment confirmation keywords: English, Tamil, Kannada, Hindi, Telugu
+# words that normally appear on a payment receipt; a real receipt matches several of them
 _PAY_WORDS = [
-    # English
     r"paid", r"payment", r"success(?:ful(?:ly)?)?", r"completed", r"transaction", r"\btxn\b", r"\bUPI\b", r"\bUTR\b",
     r"\bref(?:erence)?\b", r"debited", r"credited", r"transferred", r"\bsent\b", r"beneficiary", r"\bbank\b",
     r"google\s*pay|gpay|phonepe|paytm|bhim|amazon\s*pay|\bcred\b", r"\bfrom\b", r"\bto\b",
+    r"செலுத்த", r"பரிவர்த்தனை", r"வங்கி", r"வெற்றி", r"भुगतान", r"सफल", r"लेन-?देन",
     r"\b(?:pvt|private|ltd|limited)\b", r"\b\d{1,2}:\d{2}\s*(?:am|pm)\b",
-    # Tamil (தமிழ்) - Chennai, Coimbatore, Tiruppur
-    r"செலுத்த", r"செலுத்தப்பட்டது", r"பணம்", r"பரிவர்த்தனை", r"வங்கி", r"வெற்றி", r"வெற்றிகரமாக",
-    r"அனுப்பப்பட்டது", r"கணக்கு", r"ரூ\.?", r"௹", r"கூகுள்\s*பே", r"ஃபோன்பே", r"பேடிஎம்", r"யுபிஐ",
-    # Kannada (ಕನ್ನಡ) - Bangalore / Karnataka
-    r"ಪಾವತಿಸಲಾಗಿದೆ", r"ಪಾವತಿ", r"ಯಶಸ್ವಿಯಾಗಿದೆ", r"ಯಶಸ್ವಿ", r"ವಹಿವಾಟು", r"ಬ್ಯಾಂಕ್", r"ಕಳುಹಿಸಲಾಗಿದೆ",
-    r"ಹಣ", r"ರೂ", r"ಗೂಗಲ್\s*ಪೇ", r"ಫೋನ್\s*ಪೇ",
-    # Hindi (हिंदी) - North India
-    r"भुगतान", r"सफल", r"सफलतापूर्वक", r"लेन-?देन", r"भेजे\s*गए", r"बैंक", r"खाता", r"गूगल\s*पे",
-    r"फोनपे", r"पेटीएम", r"रु\.?",
-    # Telugu (తెలుగు) - Hyderabad / AP / Telangana
-    r"చెల్లించబడింది", r"చెల్లింపు", r"విజయవంతమైంది", r"లావాదేవీ", r"పంపబడింది", r"బ్యాంకు",
 ]
 
 
 def _read_payment_text(lines):
-    """Text logic: do the OCR lines look like a payment receipt, and what is the UTR / transaction ref?
-    Supports multilingual receipts: English, Tamil, Kannada, Hindi, Telugu."""
+    """Text logic: do the OCR lines look like a payment receipt, and what is the UTR / transaction ref?"""
     text = "\n".join(lines)
-    parts = []
+    parts = []                                                # rejoin ids split across lines (digit-only lines)
     for ln in lines:
         t = (ln or "").strip()
         if parts and re.fullmatch(r"\d+", t) and re.fullmatch(r"\d+", parts[-1]):
@@ -2426,57 +2390,22 @@ def _read_payment_text(lines):
         else:
             parts.append(t)
     joined = "\n".join(parts)
-    
     txn = None
-    for g in _PAY_LABELS:
+    for g in _PAY_LABELS:                                     # 1) value written after a known label
         for m in re.finditer(g + r"\.?\s*[:#\-]?\s*\n?\s*" + _PAY_VAL, text, re.I):
-            val = m.group(1).strip()
-            if re.search(r"\d{4,}", val) or len(val) >= 10:
-                txn = val
+            if re.search(r"\d{4,}", m.group(1)) or len(m.group(1)) >= 10:
+                txn = m.group(1)
                 break
         if txn:
             break
-            
-    if not txn:
-        # Standalone 12-digit UPI ref (e.g. 433312345678) or PhonePe T-id
+    if not txn:                                               # 2) standalone 12-digit UPI ref, 3) PhonePe-style id
         m = re.search(r"(?<!\d)(\d{12})(?!\d)", text) or re.search(r"(?<!\d)(\d{12})(?!\d)", joined) or re.search(r"\b(T\d{15,25})\b", joined)
         txn = m.group(1) if m else None
-
-    # Detect language for reporting
-    lang = "en"
-    if re.search(r"[\u0B80-\u0BFF]", text):
-        lang = "ta" # Tamil
-    elif re.search(r"[\u0C80-\u0CFF]", text):
-        lang = "kn" # Kannada
-    elif re.search(r"[\u0900-\u097F]", text):
-        lang = "hi" # Hindi
-    elif re.search(r"[\u0C00-\u0C7F]", text):
-        lang = "te" # Telugu
-
-    # Detect Amount
-    amt_match = re.search(r"(?:₹|ரூ\.?|௹|रु\.?|Rs\.?|INR|\?)\s*([0-9]+(?:,[0-9]+)*(?:\.[0-9]{1,2})?)", text, re.I)
-    detected_amount = None
-    if amt_match:
-        try:
-            detected_amount = float(amt_match.group(1).replace(",", ""))
-        except ValueError:
-            pass
-
     hits = sum(1 for w in _PAY_WORDS if re.search(w, text, re.I))
-    has_amount = detected_amount is not None or bool(re.search(r"(?:₹|ரூ\.?|௹|रु\.?|Rs\.?|INR|\?)\s*\d", text, re.I)) or any(
+    has_amount = bool(re.search(r"(?:₹|Rs\.?|INR|\?)\s*\d", text, re.I)) or any(
         re.fullmatch(r"\s*[^\w\s]?\s*\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?\s*", ln) for ln in lines)
-    
-    # 100% strict verification criteria:
-    # Must have either valid UTR with payment keyword, or currency amount with multiple payment keywords
-    is_payment = bool((txn and (hits >= 1 or has_amount)) or (has_amount and hits >= 2) or hits >= 3)
-    
-    return {
-        "is_payment": is_payment,
-        "utr": txn.upper() if (is_payment and txn) else None,
-        "detected_amount": detected_amount,
-        "language": lang,
-        "hits": hits,
-    }
+    is_payment = bool((txn and (hits >= 2 or (has_amount and hits >= 1))) or (has_amount and hits >= 3))
+    return {"is_payment": is_payment, "utr": txn.upper() if (is_payment and txn) else None}
 
 
 def _scan_payment_screenshot_sync(data, ext):
@@ -3521,6 +3450,27 @@ async def driver_me(drv=Depends(current_app_driver)):
         "time_text": f"From 12:00 AM on {from_d} to 11:59 PM on {to_d} (Daily rent resumes at 12:00 AM midnight)",
     }
 
+    # Find unresolved rejected payments (where accounts team rejected screenshot and no subsequent payment was approved)
+    rejected_txns = await db.transactions.find({"driver_id": drv["id"], "status": "rejected"}, P).sort("verified_at", -1).to_list(10)
+    unresolved_rejected = []
+    for rt in rejected_txns:
+        rdate = rt.get("payment_date")
+        if rdate:
+            has_approved = await db.transactions.find_one({
+                "driver_id": drv["id"],
+                "payment_date": rdate,
+                "status": "approved"
+            })
+            if not has_approved:
+                unresolved_rejected.append({
+                    "id": rt["id"],
+                    "payment_date": rdate,
+                    "amount": rt.get("amount", 0),
+                    "reason": rt.get("rejection_reason") or "Payment screenshot rejected by accounts",
+                    "utr": rt.get("utr"),
+                    "rejected_at": rt.get("verified_at"),
+                })
+
     return {
         "driver": {
             "id": drv["id"], "driver_code": drv.get("driver_code"), "name": drv.get("name"),
@@ -3536,6 +3486,7 @@ async def driver_me(drv=Depends(current_app_driver)):
         },
         "rental": _driver_rental(drv), "account": await _driver_account(drv), "deposit": None,
         "free_rent": free_rent_info,
+        "rejected_payments": unresolved_rejected,
         "admin_block": "temporary" if suspended else None,
         "admin_block_reason": (drv.get("app_admin_block_reason") or "Suspended by Route39") if suspended else None,
         "week_off": None, "package_due": None,
@@ -3628,37 +3579,16 @@ async def driver_payment_receipt(payment_id: str = _Form(...), image: UploadFile
         scan = await asyncio.wait_for(asyncio.to_thread(_scan_payment_screenshot_sync, data, ext), timeout=60)
     except Exception as e:
         logger.warning("Driver receipt scan failed: %s", e)
-        scan = {"is_payment": None, "utr": None, "detected_amount": None, "language": "en"}
-    
+        scan = {"is_payment": None, "utr": None}
     if scan.get("is_payment") is False:
-        raise HTTPException(
-            400,
-            "Verification Failed: This image does not look like an authentic payment receipt. "
-            "Please upload a valid UPI payment receipt screenshot from Google Pay, PhonePe, Paytm, BHIM, or your bank app "
-            "(supports Tamil தமிழ், Kannada ಕನ್ನಡ, Hindi हिंदी, and English across all cities) showing successful payment and UTR."
-        )
+        raise HTTPException(400, "This image does not look like a payment receipt. Please upload a valid UPI payment screenshot.")
     
     manual_utr = (utr_input or "").strip().upper()
     scan_utr = (scan.get("utr") or "").strip().upper()
     utr = manual_utr if len(_utr_key(manual_utr)) >= 6 else scan_utr
     
     if len(_utr_key(utr)) < 6 and not dup_file:
-        raise HTTPException(
-            400,
-            "UTR Verification Required: Could not verify a valid 12-digit UPI UTR number from this screenshot. "
-            "Please enter your 12-digit UPI Ref / UTR Number in the field below or upload a clearer screenshot showing the transaction ID."
-        )
-
-    # Amount verification check
-    detected_amt = scan.get("detected_amount")
-    required_amt = float(order.get("amount", 0.0))
-    if detected_amt and detected_amt > 0 and required_amt > 0:
-        if detected_amt < (required_amt * 0.9):
-            raise HTTPException(
-                400,
-                f"Amount Verification Failed: The detected payment amount on this receipt is ₹{detected_amt:.2f}, "
-                f"but the required rent amount is ₹{required_amt:.2f}. Please upload the complete payment receipt."
-            )
+        raise HTTPException(400, "Could not read or verify a valid UTR number. Please enter your 12-digit UPI UTR number or upload a clearer payment receipt.")
     
     dup_utr = await find_duplicate_utr(utr) if utr and len(_utr_key(utr)) >= 6 else None
     if not dup_utr and manual_utr and len(_utr_key(manual_utr)) >= 6:
@@ -4043,7 +3973,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
     settings = await get_settings()
     first = date(y, m, 1)
     last = (date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1))
-    txns = await db.transactions.find({"driver_id": drv["id"], "status": {"$ne": "rejected"}}, P).sort("submitted_at", 1).to_list(5000)
+    txns = await db.transactions.find({"driver_id": drv["id"]}, P).sort("submitted_at", 1).to_list(5000)
     by_date = {}
     for t in txns:
         by_date.setdefault(t["payment_date"], []).append(t)
@@ -4063,6 +3993,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         is_joining = bool(joining_date_str and ds == joining_date_str)
         day_txns = by_date.get(ds, [])
         active = [t for t in day_txns if t["status"] != "rejected"]
+        rejected = [t for t in day_txns if t["status"] == "rejected"]
         approved = sum(t["amount"] for t in active if t["status"] == "approved")
         
         is_global_free = _is_date_in_free_rent(ds, settings)
@@ -4082,6 +4013,9 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         elif approved > 0:
             status = "partial"
             status_label = "Partial Paid"
+        elif not active and rejected:
+            status = "rejected"
+            status_label = "Payment Rejected"
         elif ds < today.isoformat():
             status = "due"
             status_label = "Rent Due"
@@ -4092,6 +4026,10 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             status = "upcoming"
             status_label = "Upcoming"
 
+        day_reason = free_reason if is_global_free else (
+            rejected[-1].get("rejection_reason") if (status == "rejected" and rejected) else (drv.get("day_statuses") or {}).get(ds, {}).get("reason")
+        )
+
         days.append({
             "date": ds,
             "day": d.day,
@@ -4101,7 +4039,8 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             "is_free": is_joining or is_global_free or (ds in free),
             "amount": sum(t["amount"] for t in active) if active else 0,
             "daily_rate": 0 if (is_joining or is_global_free or (ds in free)) else drv.get("daily_rent", 750),
-            "reason": free_reason if is_global_free else (drv.get("day_statuses") or {}).get(ds, {}).get("reason")
+            "reason": day_reason,
+            "rejection_reason": rejected[-1].get("rejection_reason") if rejected else None
         })
 
     return {

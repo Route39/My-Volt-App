@@ -564,6 +564,36 @@ export default function DriverHome() {
         </div>
       )}
 
+      {/* Rejected Payment Alert Banner (Re-prompt driver to re-upload) */}
+      {data?.rejected_payments?.length > 0 && (
+        <div className="rounded-2xl bg-red-50 border-2 border-red-500 p-4 shadow-md text-red-900" data-testid="rejected-payment-alert">
+          <div className="flex items-start gap-3">
+            <div className="p-2 bg-red-100 text-red-600 rounded-xl shrink-0 mt-0.5">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div className="flex-1">
+              <div className="flex items-center justify-between flex-wrap gap-1">
+                <span className="font-extrabold text-sm text-red-700 uppercase tracking-wide">Payment Rejected by Accounts</span>
+                <span className="text-xs font-bold text-red-600 bg-red-100 px-2 py-0.5 rounded-full">{data.rejected_payments[0].payment_date}</span>
+              </div>
+              <p className="text-xs text-red-800 mt-1 font-medium">
+                Reason: <span className="font-bold">{data.rejected_payments[0].reason || "Receipt unreadable or invalid"}</span>
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Your payment screenshot for this date was rejected. Please upload a clear original payment receipt screenshot to clear your rent.
+              </p>
+              <button
+                onClick={() => setPay("daily")}
+                data-testid="reupload-screenshot-btn"
+                className="mt-3 w-full py-2.5 px-4 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold shadow transition-colors flex items-center justify-center gap-2"
+              >
+                <Camera className="w-4 h-4" /> Re-upload Payment Screenshot ({inr(data.rejected_payments[0].amount || data.account?.rent_due || 750)})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div>
         <p className="text-slate-500 text-sm">{greeting()},</p>
         <h1 className="text-2xl font-extrabold text-slate-900">{driver.name} 👋</h1>

@@ -167,6 +167,7 @@ export default function CalendarPage() {
         date={entry?.date} txn={entry?.txn} weekOffsUsed={cal?.week_offs_used || 0} weekOffLimit={cal?.week_off_limit || 3} onDone={load} />
       <DayDialog open={!!dayOpen} onOpenChange={(o) => !o && setDayOpen(null)} day={dayOpen}
         onRemoveStatus={onRemoveStatus}
+        onDelete={load}
         onAddSplit={() => { setEntry({ mode: "split", date: dayOpen.date }); setDayOpen(null); }}
         onResubmit={async (t) => {
           const { data } = await api.get(`/transactions/${t.id}`);
