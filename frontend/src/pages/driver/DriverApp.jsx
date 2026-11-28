@@ -1,5 +1,5 @@
 import { Routes, Route, Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Home, KeyRound, Receipt, User, Loader2, FileBadge, Ban, Clock, PhoneCall, LogOut, CalendarDays, CalendarCheck } from "lucide-react";
+import { Home, KeyRound, Receipt, User, Loader2, Ban, Clock, PhoneCall, LogOut, CalendarDays, CalendarCheck } from "lucide-react";
 import { useState, useEffect } from "react";
 import { DriverAuthProvider, useDriver } from "../../context/DriverAuthContext";
 import DriverLogin from "./DriverLogin";
@@ -7,14 +7,12 @@ import DriverHome from "./DriverHome";
 import DriverRental from "./DriverRental";
 import DriverPayments from "./DriverPayments";
 import DriverProfile from "./DriverProfile";
-import DriverKYC from "./DriverKYC";
 import DriverWeekOff from "./DriverWeekOff";
 import PackageCollectionPopup from "./PackageCollectionPopup";
 //import dapi from "../../lib/driverApi";
 
 const NAV = [
   { to: "/driver", label: "Home", icon: Home, end: true },
-  { to: "/driver/kyc", label: "KYC", icon: FileBadge },
   { to: "/driver/rental", label: "Rental", icon: KeyRound },
   { to: "/driver/payments", label: "Payments", icon: Receipt },
   { to: "/driver/week-off", label: "Week-off", icon: CalendarDays },
@@ -35,8 +33,7 @@ function DriverShell() {
   const [touchStart, setTouchStart] = useState(null);
   const { data, refresh } = useDriver();
 
-  // Hide the KYC tab once the admin has approved the driver's KYC
-  const navItems = NAV.filter(n => !(n.to === "/driver/kyc" && data?.driver?.kyc_status === "approved"));
+  const navItems = NAV;
 
   // Check block status every 20 sec (block/unblock applies automatically)
   useEffect(() => {
@@ -92,8 +89,8 @@ function DriverShell() {
 
   // Check-in is no longer compulsory: a driver who has not checked in can still use every tab of the app.
 
-  // KYC approved: the KYC tab is hidden, so send anyone on /driver/kyc (old link, bookmark, or open page) to Home
-  if (data?.driver?.kyc_status === "approved" && loc.pathname.startsWith("/driver/kyc")) return <Navigate to="/driver" replace />;
+  // Redirect any legacy /driver/kyc links to Home
+  if (loc.pathname.startsWith("/driver/kyc")) return <Navigate to="/driver" replace />;
 
   return (
     <div className="h-[100dvh] bg-slate-50 flex flex-col overflow-hidden" onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
@@ -193,7 +190,7 @@ export default function DriverApp() {
         <Route element={<RequireDriver />}>
           <Route element={<DriverShell />}>
             <Route path="/driver" element={<DriverHome />} />
-            <Route path="/driver/kyc" element={<DriverKYC />} />
+            <Route path="/driver/kyc" element={<Navigate to="/driver" replace />} />
             <Route path="/driver/rental" element={<DriverRental />} />
             <Route path="/driver/payments" element={<DriverPayments />} />
             <Route path="/driver/week-off" element={<DriverWeekOff />} />

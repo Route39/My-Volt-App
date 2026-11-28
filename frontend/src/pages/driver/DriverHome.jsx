@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { Bike, Wallet, ArrowRight, ShieldCheck, AlertTriangle, Lock, FileBadge, XCircle, Camera, CheckCircle, Loader2, Ticket, Calendar, Clock, Zap } from "lucide-react";
+import { Bike, Wallet, ArrowRight, ShieldCheck, AlertTriangle, Lock, XCircle, Camera, CheckCircle, Loader2, Ticket, Calendar, Clock, Zap } from "lucide-react";
 import { useDriver } from "../../context/DriverAuthContext";
 import { inr } from "../../lib/format";
 import dapi from "../../lib/driverApi";
@@ -29,8 +29,6 @@ export default function DriverHome() {
   const { captureImage, loading: camLoading } = useNativeCamera();
   const nav = useNavigate();
   const [pay, setPay] = useState(null);
-  const [hideApproved, setHideApproved] = useState(false);
-  const isApprovedHidden = hideApproved || data?.driver?.kyc_approved_seen;
   const [showEndModal, setShowEndModal] = useState(false);
   const [showLeaveModal, setShowLeaveModal] = useState(false);
   const [leaveDate, setLeaveDate] = useState("");
@@ -47,10 +45,6 @@ export default function DriverHome() {
   const [showStartPermission, setShowStartPermission] = useState(false);
   const permissionDismissedRef = useRef(false);
 
-  // Safe extraction for initial hook state
-  const kycStatus = data?.driver?.kyc_status;
-  const [showKycModal, setShowKycModal] = useState(false);
-
   const dismissedRef = useRef({ kind: null, rentDue: null, extraKmDue: null });
 
   const [afterNoon, setAfterNoon] = useState(() => istHour() >= 12);
@@ -64,7 +58,6 @@ export default function DriverHome() {
     if (!data) return;
     if (data.driver?.active_trip_id) return;
     if (data.deposit?.action_required) return;
-    if (showKycModal) return;
     if (data.account?.pending_catchup || data.account?.status === "blocked") return;
     const extraKmDue = data.account?.extra_km_due || 0;
     const rentDue = data.account?.rent_due || 0;
@@ -80,7 +73,7 @@ export default function DriverHome() {
     if (!isTodayPaid && rentDue > 0 && !pay && !permissionDismissedRef.current) {
       setShowStartPermission(true);
     }
-  }, [data, pay, showKycModal]);
+  }, [data, pay]);
 
   // Wraps setPay so that closing a popup ("X") is remembered as a dismissal of
   // that exact charge, so the effect above won't instantly reopen it.
@@ -114,41 +107,12 @@ export default function DriverHome() {
     return () => document.removeEventListener("visibilitychange", onVis);
   }, []);
 
-  // Update modal visibility when data loads
+  // Auto-show deposit popup if unpaid
   useEffect(() => {
-    if (data && (!kycStatus || kycStatus === "pending" || kycStatus === "rejected")) {
-      const hasPackage = !!(data.driver?.package_name || data.rental?.package_name);
-      const snoozedUntil = data.driver?.kyc_snoozed_until;
-      const isSnoozed = snoozedUntil && new Date(snoozedUntil).getTime() > Date.now();
-      
-      if (!isSnoozed || !hasPackage) {
-        setShowKycModal(true);
-      }
-    }
-    
-    // Auto-hide approved banner after 10s
-    let timer;
-    if (kycStatus === "approved" && !isApprovedHidden) {
-      timer = setTimeout(async () => {
-        setHideApproved(true);
-        try { await dapi.post("/driver/kyc/ack-approved"); } catch (e) {}
-      }, 10000);
-    }
-    
-    // Auto-show deposit popup if unpaid
     if (data?.deposit?.action_required) {
       setPay("deposit");
     }
-    
-    return () => {
-      if (timer) clearTimeout(timer);
-    };
-  }, [data, kycStatus, hideApproved]);
-
-  const handleCloseModal = async () => {
-    setShowKycModal(false);
-    try { await dapi.post("/driver/kyc/snooze"); } catch (e) {}
-  };
+  }, [data]);
   
   const handleApplyLeave = async () => {
     if (!leaveDate) return setLeaveError("Please select a date");
@@ -210,7 +174,6 @@ export default function DriverHome() {
 
   const st = STATUS_UI[account?.status || "active"];
   const depositPaid = !deposit || deposit.amount === 0 || !deposit.action_required;
-  const kyc = driver.kyc_status;
   
   // Must match the backend, which stores last_odometer_date in IST
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -401,44 +364,6 @@ export default function DriverHome() {
         </div>
       )}
 
-      {/* KYC Modal Overlay */}
-      {showKycModal && !showOdoModal && !showStartPermission && !pay && (
-        <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-slate-900/40 backdrop-blur-sm transition-opacity"
-          onTouchStart={e => e.stopPropagation()}
-          onTouchEnd={e => e.stopPropagation()}
-        >
-          <div className="bg-white w-full max-w-sm rounded-3xl p-6 shadow-2xl relative animate-in fade-in zoom-in duration-300">
-            <button onClick={handleCloseModal} className="absolute top-4 right-4 p-2 bg-slate-100 hover:bg-slate-200 rounded-full transition-colors">
-              <XCircle className="w-5 h-5 text-slate-500" />
-            </button>
-            
-            <div className="flex flex-col items-center text-center mt-2">
-              <div className={`w-16 h-16 rounded-full flex items-center justify-center mb-4 ${kyc === 'rejected' ? 'bg-red-100 text-red-500' : 'bg-amber-100 text-amber-500'}`}>
-                {kyc === 'rejected' ? <AlertTriangle className="w-8 h-8" /> : <FileBadge className="w-8 h-8" />}
-              </div>
-              
-              <h2 className="text-xl font-extrabold text-slate-900 mb-2">
-                {kyc === 'rejected' ? 'KYC Rejected' : 'Action Required'}
-              </h2>
-              
-              <p className="text-slate-500 text-sm mb-6">
-                {kyc === 'rejected' 
-                  ? 'Your previously submitted KYC documents were rejected. Please fill them out again with clear images.' 
-                  : 'Please complete your KYC by uploading your Driving License, Aadhaar, and PAN card.'}
-              </p>
-              
-              <button 
-                onClick={() => { setShowKycModal(false); nav("/driver/kyc"); }}
-                className="w-full h-12 bg-red-500 hover:bg-red-600 text-white rounded-2xl font-bold transition-colors"
-              >
-                Complete KYC
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Shift Permission Modal ("Are you ready to use this app today?") */}
       {showStartPermission && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200" data-testid="start-permission-modal">
@@ -518,33 +443,6 @@ export default function DriverHome() {
         <p className="text-slate-500 text-sm">{greeting()},</p>
         <h1 className="text-2xl font-extrabold text-slate-900">{driver.name} 👋</h1>
       </div>
-
-      {!isApprovedHidden && kycStatus === "approved" && (
-        <div className="mt-4 p-4 bg-red-50 border border-red-200 rounded-3xl flex items-start gap-3 mv-rise">
-          <div className="w-10 h-10 bg-red-500 rounded-full flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5 text-white" />
-          </div>
-          <div className="flex-1 pt-0.5">
-            <h3 className="font-bold text-red-900 text-sm">KYC Approved Successfully</h3>
-            <p className="text-red-700 text-xs mt-0.5 font-medium">Your documents have been verified.</p>
-          </div>
-          <button onClick={async () => { setHideApproved(true); try { await dapi.post("/driver/kyc/ack-approved"); } catch (e) {} }} className="p-1 text-red-400 hover:text-red-600 bg-red-100/50 rounded-full">
-            <XCircle className="w-5 h-5" />
-          </button>
-        </div>
-      )}
-      
-      {kyc === "submitted" && (
-        <div className="rounded-3xl bg-red-50 border border-red-200 p-4 shadow-sm flex items-center gap-4">
-          <div className="w-12 h-12 bg-red-500 rounded-full flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-6 h-6 text-white" />
-          </div>
-          <div className="flex-1">
-            <h3 className="font-bold text-red-900 text-sm">Under Review</h3>
-            <p className="text-red-700 text-xs mt-0.5 font-medium">Your KYC is being verified</p>
-          </div>
-        </div>
-      )}
 
       {/* Attendance: check-in / check-out */}
       <DriverAttendance />

@@ -3339,9 +3339,9 @@ async def driver_me(drv=Depends(current_app_driver)):
         "driver": {
             "id": drv["id"], "driver_code": drv.get("driver_code"), "name": drv.get("name"),
             "phone": drv.get("mobile"), "city": drv.get("city"), "status": drv.get("status"),
-            "kyc_status": drv.get("kyc_status") or drv.get("app_kyc_status"),
-            "kyc_approved_seen": drv.get("kyc_approved_seen", False),
-            "kyc_snoozed_until": drv.get("kyc_snoozed_until"),
+            "kyc_status": "approved",
+            "kyc_approved_seen": True,
+            "kyc_snoozed_until": None,
             "vehicle_id": drv.get("current_vehicle_id"),
             "vehicle_reg": drv.get("vehicle_no"), "vehicle_plate": drv.get("vehicle_no"),
             "package_name": drv.get("app_package_name") or "Daily Rent", "package_rate": drv.get("daily_rent"),

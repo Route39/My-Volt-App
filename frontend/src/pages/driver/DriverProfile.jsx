@@ -124,8 +124,6 @@ export default function DriverProfile() {
     .join("")
     .toUpperCase();
 
-  const isKycApproved = driver.kyc_status === "approved";
-
   return (
     <div className="px-4 pt-4 pb-24 space-y-4 max-w-lg mx-auto" data-testid="driver-profile">
       {/* ─── LUXE HERO HEADER CARD ─────────────────────────────────────── */}
@@ -157,18 +155,8 @@ export default function DriverProfile() {
               {driver.name}
             </h1>
 
-            {/* KYC Badge */}
+            {/* Driver Code / Identification */}
             <div className="mt-1 flex items-center justify-center gap-2 flex-wrap">
-              {isKycApproved ? (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-red-500/20 text-red-300 border border-red-500/30 backdrop-blur-md">
-                  <CheckCircle2 className="w-3 h-3 text-red-400" /> KYC Verified
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30 backdrop-blur-md">
-                  <AlertCircle className="w-3 h-3 text-amber-400" /> KYC {driver.kyc_status || "Pending"}
-                </span>
-              )}
-
               {driver.driver_code && (
                 <button
                   type="button"
