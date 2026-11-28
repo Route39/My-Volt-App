@@ -1,12 +1,12 @@
 import { useState, useEffect, useRef } from "react";
-import { Bike, Wallet, ArrowRight, ShieldCheck, AlertTriangle, Lock, XCircle, Camera, CheckCircle, Loader2, Ticket, Calendar, Clock, Zap, Sparkles, PartyPopper } from "lucide-react";
+import { Bike, Wallet, ArrowRight, ShieldCheck, AlertTriangle, Lock, XCircle, Camera, CheckCircle, Loader2, Ticket, Calendar, Clock, Zap, Sparkles, PartyPopper, X } from "lucide-react";
 import { useDriver } from "../../context/DriverAuthContext";
 import { inr } from "../../lib/format";
 import dapi from "../../lib/driverApi";
 import PayModal from "./PayModal";
 import BlockedScreen from "./BlockedScreen";
 import CatchupScreen from "./CatchupScreen";
-import DriverAttendance from "./DriverAttendance";
+import DriverRentCalendar from "./DriverRentCalendar";
 import { useNavigate } from "react-router-dom";
 import { useNativeCamera } from "../../hooks/useNativeCamera";
 
@@ -49,6 +49,8 @@ export default function DriverHome() {
 
   const freeRent = data?.free_rent;
   const isTodayFree = !!(data?.account?.is_free_today || freeRent?.is_free_today);
+  const [showFreeRentPopup, setShowFreeRentPopup] = useState(true);
+  const [showCalendar, setShowCalendar] = useState(false);
 
   const [afterNoon, setAfterNoon] = useState(() => istHour() >= 12);
   useEffect(() => {
@@ -449,26 +451,109 @@ export default function DriverHome() {
         </div>
       )}
 
+      {/* Center Phone Screen Free Rent / Announcement Popup */}
+      {isTodayFree && showFreeRentPopup && (
+        <div 
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200" 
+          data-testid="free-rent-popup"
+        >
+          <div className="relative w-full max-w-sm bg-white rounded-3xl overflow-hidden shadow-2xl border border-white/20 transform transition-all max-h-[90vh] flex flex-col">
+            {/* Close Button */}
+            <button
+              onClick={() => setShowFreeRentPopup(false)}
+              className="absolute top-3 right-3 z-20 w-8 h-8 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center backdrop-blur-sm transition-colors shadow-lg"
+              data-testid="free-rent-popup-close"
+              aria-label="Close"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            {/* Poster / Announcement Image (Centered on screen) */}
+            {freeRent?.image_url && (
+              <div className="w-full bg-slate-950 flex items-center justify-center overflow-hidden max-h-80" data-testid="free-rent-popup-image-container">
+                <img
+                  src={freeRent.image_url}
+                  alt="Special Announcement Flyer"
+                  className="w-full h-auto max-h-80 object-contain mx-auto"
+                  data-testid="free-rent-popup-img"
+                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                />
+              </div>
+            )}
+
+            {/* Content Body */}
+            <div className="p-5 text-center flex-1 flex flex-col justify-between">
+              <div>
+                <div className="inline-flex items-center gap-1 px-3 py-1 bg-amber-100 text-amber-900 rounded-full text-xs font-black uppercase tracking-wider mb-2">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-600" /> Free Rent Day (₹0)
+                </div>
+                
+                {freeRent?.reason ? (
+                  <p className="text-sm font-semibold text-slate-800 leading-relaxed mb-3">
+                    {freeRent.reason}
+                  </p>
+                ) : (
+                  <h3 className="text-lg font-black text-slate-900 mb-2">
+                    Today is a Free Rent Day!
+                  </h3>
+                )}
+                
+                <p className="text-xs text-slate-500 font-medium">
+                  Enjoy driving with ₹0 daily rent today. Regular daily rent starts tomorrow at 12:00 AM midnight.
+                </p>
+              </div>
+
+              <div className="mt-5 space-y-2">
+                <button
+                  onClick={() => setShowFreeRentPopup(false)}
+                  data-testid="free-rent-popup-action"
+                  className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 text-white font-extrabold text-sm shadow-lg shadow-red-500/30 transition-all flex items-center justify-center gap-2"
+                >
+                  <Sparkles className="w-4 h-4 text-yellow-300" /> Start Driving · Free Rent (₹0)
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Free Rent / Launch Announcement Banner */}
       {isTodayFree && (
         <div className="rounded-[1.5rem] bg-gradient-to-br from-amber-500 via-orange-500 to-red-600 text-white p-5 shadow-xl relative overflow-hidden" data-testid="free-rent-banner">
           {freeRent?.image_url && (
-            <div className="w-full h-44 rounded-2xl overflow-hidden mb-3.5 bg-black/25 border border-white/20 shadow-inner">
+            <div 
+              onClick={() => setShowFreeRentPopup(true)}
+              className="w-full h-44 rounded-2xl overflow-hidden mb-3.5 bg-black/25 border border-white/20 shadow-inner cursor-pointer group relative"
+            >
               <img 
                 src={freeRent.image_url} 
                 alt="Announcement Banner" 
-                className="w-full h-full object-cover"
+                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                 onError={(e) => { e.currentTarget.style.display = 'none'; }}
               />
+              <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-xs font-bold text-white">
+                Tap to view full flyer
+              </div>
             </div>
           )}
-          <div className="flex items-center gap-2 mb-2 flex-wrap">
-            <span className="px-2.5 py-0.5 rounded-full bg-white/25 text-white text-[11px] font-extrabold uppercase tracking-wider backdrop-blur-sm shadow-sm flex items-center gap-1">
-              <PartyPopper className="w-3.5 h-3.5" /> Special Launch Day
-            </span>
-            <span className="px-2.5 py-0.5 rounded-full bg-emerald-400 text-emerald-950 text-[11px] font-black uppercase tracking-wider shadow-sm">
-              Rent Waived (₹0)
-            </span>
+          <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="px-2.5 py-0.5 rounded-full bg-white/25 text-white text-[11px] font-extrabold uppercase tracking-wider backdrop-blur-sm shadow-sm flex items-center gap-1">
+                <PartyPopper className="w-3.5 h-3.5" /> Special Launch Day
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-400 text-emerald-950 text-[11px] font-black uppercase tracking-wider shadow-sm">
+                Rent Waived (₹0)
+              </span>
+            </div>
+            {freeRent?.image_url && (
+              <button
+                onClick={() => setShowFreeRentPopup(true)}
+                className="text-[11px] bg-white/20 hover:bg-white/30 px-2.5 py-1 rounded-full font-bold transition-colors"
+                data-testid="reopen-flyer-btn"
+              >
+                View Poster
+              </button>
+            )}
           </div>
           <h2 className="text-xl font-black tracking-tight">Today is a Free Rent Day!</h2>
           <p className="text-xs text-white/95 mt-1 font-medium leading-relaxed">
@@ -486,8 +571,31 @@ export default function DriverHome() {
         <h1 className="text-2xl font-extrabold text-slate-900">{driver.name} 👋</h1>
       </div>
 
-      {/* Attendance: check-in / check-out */}
-      <DriverAttendance />
+      {/* Date-wise Calendar Toggle Card */}
+      <div className="rounded-2xl bg-white border border-slate-200/80 p-3 shadow-sm flex items-center justify-between" data-testid="driver-home-calendar-toggle">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-red-50 text-red-600 flex items-center justify-center font-bold">
+            <Calendar className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="text-xs font-bold text-slate-900">Date-wise Rent Calendar</div>
+            <div className="text-[10px] text-slate-400">View paid days &amp; free rent dates</div>
+          </div>
+        </div>
+        <button
+          onClick={() => setShowCalendar(!showCalendar)}
+          className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 transition-colors"
+          data-testid="toggle-calendar-btn"
+        >
+          {showCalendar ? "Hide Calendar" : "View Calendar"}
+        </button>
+      </div>
+
+      {showCalendar && (
+        <div className="animate-in fade-in slide-in-from-top-2 duration-200">
+          <DriverRentCalendar />
+        </div>
+      )}
 
       {/* Hero Card */}
       <div className="rounded-[1.5rem] bg-gradient-to-br from-red-700 to-red-950 text-white p-6 shadow-xl relative overflow-hidden" data-testid="rental-card">

@@ -3521,6 +3521,7 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
 
 @api.post("/driver/payments/receipt")
 async def driver_payment_receipt(payment_id: str = _Form(...), image: UploadFile = File(...),
+                                 utr_input: Optional[str] = _Form(None),
                                  drv=Depends(current_app_driver)):
     order = await db.driver_payment_orders.find_one({"id": payment_id, "driver_id": drv["id"]}, P)
     if not order:
@@ -3555,10 +3556,17 @@ async def driver_payment_receipt(payment_id: str = _Form(...), image: UploadFile
         scan = {"is_payment": None, "utr": None}
     if scan.get("is_payment") is False:
         raise HTTPException(400, "This image does not look like a payment receipt. Please upload a valid UPI payment screenshot.")
-    utr = (scan.get("utr") or "").strip().upper()
+    
+    manual_utr = (utr_input or "").strip().upper()
+    scan_utr = (scan.get("utr") or "").strip().upper()
+    utr = manual_utr if len(_utr_key(manual_utr)) >= 6 else scan_utr
+    
     if len(_utr_key(utr)) < 6 and not dup_file:
-        raise HTTPException(400, "Could not read a valid UTR from screenshot. Please upload a clearer payment receipt showing the UTR.")
+        raise HTTPException(400, "Could not read or verify a valid UTR number. Please enter your 12-digit UPI UTR number or upload a clearer payment receipt.")
+    
     dup_utr = await find_duplicate_utr(utr) if utr and len(_utr_key(utr)) >= 6 else None
+    if not dup_utr and manual_utr and len(_utr_key(manual_utr)) >= 6:
+        dup_utr = await find_duplicate_utr(manual_utr)
 
     # Duplicate Screenshot OR Duplicate UTR detected -> Block and alert admin immediately!
     if dup_file or dup_utr:
@@ -3928,6 +3936,94 @@ async def driver_submit_kyc(
         "kyc_status": "submitted", "kyc_submitted_at": now_iso(), "kyc_documents": docs, "address": address or drv.get("address"),
     }})
     return {"ok": True, "kyc_status": "submitted"}
+
+
+@api.get("/driver/calendar")
+async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional[int] = Query(None),
+                              drv=Depends(current_app_driver)):
+    now = today_ist()
+    y = year or now.year
+    m = month or now.month
+    settings = await get_settings()
+    first = date(y, m, 1)
+    last = (date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1))
+    txns = await db.transactions.find({"driver_id": drv["id"], "status": {"$ne": "rejected"}}, P).sort("submitted_at", 1).to_list(5000)
+    by_date = {}
+    for t in txns:
+        by_date.setdefault(t["payment_date"], []).append(t)
+    rs, today = rent_start(drv), today_ist()
+    free = set(drv.get("rent_free_dates") or [])
+    free_enabled = bool(settings.get("free_rent_enabled"))
+    free_date_str = settings.get("free_rent_date") or today.isoformat()
+    free_until = bool(settings.get("free_rent_until", True))
+    free_reason = settings.get("free_rent_reason") or "No Rent Day"
+    
+    joining_date_str = drv.get("joining_date")
+
+    days = []
+    for i in range(last.day):
+        d = first + timedelta(days=i)
+        ds = d.isoformat()
+        is_joining = bool(joining_date_str and ds == joining_date_str)
+        day_txns = by_date.get(ds, [])
+        active = [t for t in day_txns if t["status"] != "rejected"]
+        approved = sum(t["amount"] for t in active if t["status"] == "approved")
+        
+        is_global_free = False
+        if free_enabled:
+            try:
+                free_d_obj = date.fromisoformat(free_date_str)
+                is_global_free = (d <= free_d_obj) if free_until else (ds == free_date_str)
+            except Exception:
+                is_global_free = False
+
+        if is_joining:
+            status = "joining" if not active else ("verified" if approved else "pending")
+            status_label = "Joining Day (Free)"
+        elif is_global_free or (ds in free):
+            status = "rent_free"
+            status_label = "No Rent (Free Day)"
+        elif any(t["status"] == "pending" for t in active):
+            status = "pending"
+            status_label = "Pending Verification"
+        elif approved >= drv.get("daily_rent", 750):
+            status = "paid"
+            status_label = "Rent Paid"
+        elif approved > 0:
+            status = "partial"
+            status_label = "Partial Paid"
+        elif ds < today.isoformat():
+            status = "due"
+            status_label = "Rent Due"
+        elif ds == today.isoformat():
+            status = "due"
+            status_label = "Today's Rent Due"
+        else:
+            status = "upcoming"
+            status_label = "Upcoming"
+
+        days.append({
+            "date": ds,
+            "day": d.day,
+            "weekday": d.strftime("%a"),
+            "status": status,
+            "status_label": status_label,
+            "is_free": is_joining or is_global_free or (ds in free),
+            "amount": sum(t["amount"] for t in active) if active else 0,
+            "daily_rate": 0 if (is_joining or is_global_free or (ds in free)) else drv.get("daily_rent", 750),
+            "reason": free_reason if is_global_free else (drv.get("day_statuses") or {}).get(ds, {}).get("reason")
+        })
+
+    return {
+        "year": y,
+        "month": m,
+        "month_name": first.strftime("%B"),
+        "days": days,
+        "daily_rent": drv.get("daily_rent", 750),
+        "free_rent_enabled": free_enabled,
+        "free_rent_date": free_date_str,
+        "free_rent_reason": free_reason,
+    }
 
 
 # ================== END DRIVER APP ==================

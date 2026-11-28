@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { X, Loader2, CheckCircle2, ShieldCheck, Camera, ImagePlus } from "lucide-react";
+import { X, Loader2, CheckCircle2, ShieldCheck, Camera, ImagePlus, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import dapi from "../../lib/driverApi";
 import { inr, fmtDate } from "../../lib/format";
@@ -28,6 +28,8 @@ export default function PayModal({ open, onClose, kind, title, amount, lines = [
   const [result, setResult] = useState(null);
   const [receipt, setReceipt] = useState(null);        // chosen receipt screenshot (File)
   const [receiptPreview, setReceiptPreview] = useState(null);
+  const [utrInput, setUtrInput] = useState("");
+  const [uploadError, setUploadError] = useState(null);
   const [uploading, setUploading] = useState(false);
   const camRef = useRef(null);                          // browser: opens the camera
   const galRef = useRef(null);                          // browser: opens the phone's gallery / files
@@ -87,6 +89,7 @@ export default function PayModal({ open, onClose, kind, title, amount, lines = [
       return toast.error("Select a date for the next half payment (from tomorrow).");
     }
     setUploading(true);
+    setUploadError(null);
     try {
       const order = createOrderFn
         ? await createOrderFn()
@@ -94,14 +97,21 @@ export default function PayModal({ open, onClose, kind, title, amount, lines = [
       const fd = new FormData();
       fd.append("payment_id", order.payment_id);
       fd.append("image", receipt);
+      if (utrInput.trim()) {
+        fd.append("utr_input", utrInput.trim());
+      }
       const { data: done } = await dapi.post("/driver/payments/receipt", fd);
       setReceipt(null);
+      setUtrInput("");
+      setUploadError(null);
       setResult(done);
       setPhase("success");          // shows the same "Payment Confirmed" screen with the transaction id
       toast.success("Payment submitted ✓");
       onDone && onDone(done);       // continues the flow exactly like a normal successful payment
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Could not upload the receipt. Please try again.");
+      const msg = e.response?.data?.detail || "Could not upload the receipt. Please try again.";
+      setUploadError(msg);
+      toast.error(msg);
     } finally { setUploading(false); }
   };
 
@@ -248,6 +258,32 @@ export default function PayModal({ open, onClose, kind, title, amount, lines = [
               </div>
               <input ref={camRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onReceiptFile} />
               <input ref={galRef} type="file" accept="image/*" className="hidden" onChange={onReceiptFile} />
+
+              <div className="mt-3">
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  UPI Ref / UTR Number (Optional or Confirm)
+                </label>
+                <input
+                  type="text"
+                  maxLength={16}
+                  placeholder="e.g. 412345678901 (12 digits)"
+                  value={utrInput}
+                  onChange={(e) => setUtrInput(e.target.value.replace(/\s+/g, ''))}
+                  className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500 uppercase tracking-wider"
+                  data-testid="pay-utr-input"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Verified automatically from screenshot or manually. Duplicate screenshots/UTRs are blocked.
+                </p>
+              </div>
+
+              {uploadError && (
+                <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs flex items-start gap-2" data-testid="pay-error-banner">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <div className="font-semibold leading-relaxed">{uploadError}</div>
+                </div>
+              )}
+
               <button onClick={submitReceipt} disabled={uploading || !receipt || payDisabled || (askNextDate && !nextDate)} data-testid="pay-submit-receipt"
                 className="mt-3 w-full h-12 rounded-2xl bg-red-500 hover:bg-red-600 text-white font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-70">
                 {uploading ? <><Loader2 className="w-4 h-4 animate-spin" /> Uploading…</> : <>Submit Receipt</>}

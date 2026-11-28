@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { Receipt, Sparkles } from "lucide-react";
+import { Receipt, Sparkles, Calendar } from "lucide-react";
 import { useDriver } from "../../context/DriverAuthContext";
 import dapi from "../../lib/driverApi";
 import { inr, fmtDate } from "../../lib/format";
+import DriverRentCalendar from "./DriverRentCalendar";
 
 const KIND_LABEL = { deposit: "Security Deposit", daily: "Daily Rent", extra_km: "Extra KM Charges", outstanding: "Outstanding" };
 const STATUS_UI = {
@@ -36,6 +37,9 @@ export default function DriverPayments() {
           </div>
         </div>
       )}
+
+      {/* Date-wise Rent Calendar */}
+      <DriverRentCalendar />
       {items === null ? (
         <div className="space-y-3">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-20 rounded-3xl bg-slate-100 animate-pulse" />)}</div>
       ) : items.length === 0 ? (
