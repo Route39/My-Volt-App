@@ -354,21 +354,21 @@ async def login(body: LoginIn):
     if raw_mobile:
         mob = importer.clean_mobile(raw_mobile)
         if len(mob) != 10:
-            raise HTTPException(401, "Invalid mobile number or password")
+            raise HTTPException(400, "Enter a valid 10-digit mobile number")
         u = await db.users.find_one({"mobile": mob}, P)
     elif (body.email or "").strip():
         u = await db.users.find_one({"email": body.email.strip().lower()}, P)
     else:
         raise HTTPException(400, "Enter your mobile number and password")
     if not u:
-        raise HTTPException(401, "Invalid mobile number or password")
+        raise HTTPException(404, "No staff account found with this mobile number. Please ask your Admin to create your account.")
     if not u.get("active", True):
-        raise HTTPException(403, "This account is inactive. Contact an administrator.")
+        raise HTTPException(403, "This staff account is inactive. Please contact your Admin.")
     if not u.get("password_hash"):
         u["password_hash"] = hash_password(DEFAULT_PASSWORD)
         await db.users.update_one({"id": u["id"]}, {"$set": {"password_hash": u["password_hash"]}})
     if not verify_password(body.password, u["password_hash"]):
-        raise HTTPException(401, "Invalid mobile number or password")
+        raise HTTPException(401, "Incorrect password. Please try again or ask your Admin to reset your password.")
     await audit(u, "User signed in", "user", u["id"], None, u.get("mobile") or u.get("email") or u["id"])
     clean_user = {k: v for k, v in u.items() if k != "password_hash"}
     return {"token": create_token(u), "user": clean_user}

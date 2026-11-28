@@ -171,50 +171,18 @@ export default function LoginPage() {
               </Button>
             </form>
 
-            <div className="mt-5 border-t border-[#E5E7EB] pt-4">
-              <div className="mb-2.5 text-center text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-                Quick Demo Login
+            <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 text-center">
+              <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-slate-800">
+                <ShieldCheck className="h-4 w-4 text-[#DC2626]" />
+                <span>Authorized Staff Access Only</span>
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobile("9845000002");
-                    setPassword("route39@123");
-                  }}
-                  className="rounded-md border border-[#EF4444]/40 bg-[#EF4444]/5 px-2 py-2 text-xs font-semibold text-[#DC2626] transition-colors hover:bg-[#EF4444]/15"
-                  data-testid="quick-login-accounts"
-                >
-                  Accounts
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobile("9845000001");
-                    setPassword("route39@123");
-                  }}
-                  className="rounded-md border border-gray-300 bg-white px-2 py-2 text-xs font-semibold text-gray-700 transition-colors hover:bg-gray-50"
-                  data-testid="quick-login-admin"
-                >
-                  Admin
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobile("9845000004");
-                    setPassword("route39@123");
-                  }}
-                  className="rounded-md border border-gray-300 bg-white px-2 py-2 text-xs font-semibold text-gray-700 transition-colors hover:bg-gray-50"
-                  data-testid="quick-login-staff"
-                >
-                  Staff
-                </button>
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                Staff members sign in with their registered mobile number. Your assigned role (Admin, Staff, or Accounts) automatically determines your portal features and permissions.
+              </p>
+              <div className="mt-3 border-t border-slate-200/80 pt-2.5 text-xs text-slate-600">
+                Don't have an account yet? <span className="font-semibold text-[#DC2626]">Ask your Admin to create your account</span> in the Staff Management page.
               </div>
             </div>
-
-            <p className="mt-4 text-center text-xs text-[#64748B]">
-              Contact your Route39 administrator if you need account access or a password reset.
-            </p>
           </div>
         </div>
       </section>
