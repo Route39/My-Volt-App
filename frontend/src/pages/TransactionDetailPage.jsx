@@ -2,7 +2,7 @@ import { EditTxnDialog } from "@/components/EditTxnDialog";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
-import { ArrowLeft, CalendarDays, Check, X, PencilLine, RotateCcw, Info } from "lucide-react";
+import { ArrowLeft, CalendarDays, Check, X, PencilLine, RotateCcw, Info, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -146,9 +146,9 @@ const EditUtrDialog = ({ open, onOpenChange, txnId, currentUtr, onSave, busy }) 
   );
 };
 
-const Actions = ({ t, user, onApprove, onReject, onCorrect, onResubmit, onEditUtr, onEdited }) => {
+const Actions = ({ t, user, onApprove, onReject, onCorrect, onResubmit, onEditUtr, onEdited, onDelete }) => {
   const canVerify = ["accounts", "admin"].includes(user.role) && t.status === "pending";
-  const canEditUtr = ["accounts", "admin"].includes(user.role);
+  const canEdit = ["staff", "accounts", "admin"].includes(user.role);
   const own = t.submitted_by === user.id || t.last_modified_by === user.id;
   const selfBlock = false;
   return (
@@ -160,17 +160,27 @@ const Actions = ({ t, user, onApprove, onReject, onCorrect, onResubmit, onEditUt
           <Button disabled={selfBlock} variant="outline" onClick={onReject} className="h-11 border-[#9F1239] text-[#9F1239] hover:bg-[#FFF1F2] hover:text-[#881337]" data-testid="reject-payment-button"><X className="mr-1.5 h-4 w-4" />REJECT PAYMENT</Button>
         </div>
       )}
-      {canEditUtr && (
+      {canEdit && (
         <Button variant="outline" className="w-full" onClick={onEditUtr} data-testid="edit-utr-button">
           <PencilLine className="mr-1.5 h-4 w-4" />Edit UTR Number
         </Button>
       )}
-      {canEditUtr && <EditTxnDialog t={t} onSaved={onEdited} />}
+      {canEdit && <EditTxnDialog t={t} onSaved={onEdited} />}
       {t.status === "rejected" && (user.role === "admin" || own) && (
         <Button className="w-full" onClick={onResubmit} data-testid="resubmit-payment-button"><RotateCcw className="mr-1.5 h-4 w-4" />Correct & Resubmit</Button>
       )}
-      {["accounts", "admin"].includes(user.role) && t.status !== "rejected" && (
+      {canEdit && t.status !== "rejected" && (
         <Button variant="outline" className="w-full" onClick={onCorrect} data-testid="admin-correct-button"><PencilLine className="mr-1.5 h-4 w-4" />Authorised correction</Button>
+      )}
+      {canEdit && (
+        <Button
+          variant="outline"
+          className="w-full border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
+          onClick={onDelete}
+          data-testid="delete-payment-btn"
+        >
+          <Trash2 className="mr-1.5 h-4 w-4" />Delete Wrong Entry
+        </Button>
       )}
     </div>
   );
@@ -183,6 +193,7 @@ export default function TransactionDetailPage() {
   const [t, setT] = useState(null);
   const [confirm, setConfirm] = useState(false);
   const [reject, setReject] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [edit, setEdit] = useState(null);
   const [editUtr, setEditUtr] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -264,6 +275,20 @@ export default function TransactionDetailPage() {
     }
   };
 
+  const handleDelete = async () => {
+    setBusy(true);
+    try {
+      await api.delete(`/transactions/${id}`);
+      toast.success("Collection report deleted successfully");
+      nav(-1);
+    } catch (e) {
+      toast.error(errMsg(e) || "Failed to delete collection report");
+    } finally {
+      setBusy(false);
+      setDeleteOpen(false);
+    }
+  };
+
   if (!t) return null;
   const d = t.driver;
   return (
@@ -301,7 +326,7 @@ export default function TransactionDetailPage() {
               <Row label="UTR" testId="txn-utr">
                 <div className="flex items-center justify-end gap-2">
                   <span className="font-mono">{t.utr}</span>
-                  {["accounts", "admin"].includes(user?.role) && (
+                  {["staff", "accounts", "admin"].includes(user?.role) && (
                     <button
                       type="button"
                       onClick={() => setEditUtr(true)}
@@ -323,8 +348,17 @@ export default function TransactionDetailPage() {
             </div>
             {t.status === "rejected" && <div className="st-rejected st-pill mt-3 rounded-md p-3 text-sm" data-testid="txn-rejection-reason"><b>Rejection reason:</b> {t.rejection_reason}</div>}
           </section>
-          <Actions onEdited={(d) => { setT(d); toast.success("Payment updated"); }} t={t} user={user} onApprove={() => setConfirm(true)} onReject={() => setReject(true)}
-            onCorrect={() => setEdit("correct")} onResubmit={() => setEdit("resubmit")} onEditUtr={() => setEditUtr(true)} />
+          <Actions
+            onEdited={(d) => { setT(d); toast.success("Payment updated"); }}
+            t={t}
+            user={user}
+            onApprove={() => setConfirm(true)}
+            onReject={() => setReject(true)}
+            onCorrect={() => setEdit("correct")}
+            onResubmit={() => setEdit("resubmit")}
+            onEditUtr={() => setEditUtr(true)}
+            onDelete={() => setDeleteOpen(true)}
+          />
           <AuditTrail items={t.audit} />
         </div>
       </div>
@@ -338,6 +372,27 @@ export default function TransactionDetailPage() {
             <AlertDialogCancel data-testid="approve-cancel-button">Cancel</AlertDialogCancel>
             <AlertDialogAction disabled={busy} className="bg-[var(--r39-green)] hover:bg-[var(--r39-green-hover)]" data-testid="approve-confirm-button"
               onClick={(e) => { e.preventDefault(); act("approve", {}, "Payment verified"); }}>Yes, approve</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <AlertDialogContent data-testid="delete-confirm-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Collection Entry?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Are you sure you want to delete this collection entry of {inr(t.amount)} for driver {t.driver_name}? This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="delete-cancel-button">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={busy}
+              className="bg-red-600 hover:bg-red-700 text-white"
+              data-testid="confirm-delete-button"
+              onClick={(e) => { e.preventDefault(); handleDelete(); }}
+            >
+              {busy ? "Deleting…" : "Yes, delete entry"}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

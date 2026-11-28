@@ -2669,7 +2669,7 @@ async def resubmit_txn(tid: str, body: TxnEdit, user=Depends(require("staff", "a
 
 
 @api.put("/transactions/{tid}/edit")
-async def edit_txn(tid: str, body: TxnEdit, user=Depends(require("accounts", "admin"))):
+async def edit_txn(tid: str, body: TxnEdit, user=Depends(require("staff", "accounts", "admin"))):
     t = await get_txn_or_404(tid)
     changes = await apply_edit(t, body, user, " (edit)")
     if not changes:
@@ -2683,8 +2683,24 @@ async def edit_txn(tid: str, body: TxnEdit, user=Depends(require("accounts", "ad
     return await get_txn(tid, user)
 
 
+@api.delete("/transactions/{tid}")
+async def delete_txn(tid: str, user=Depends(require("staff", "accounts", "admin"))):
+    t = await get_txn_or_404(tid)
+    amt = t.get("amount", 0)
+    driver_id = t.get("driver_id")
+    await db.transactions.delete_one({"id": tid})
+    if t.get("app_payment_id"):
+        await db.driver_payment_orders.update_one(
+            {"id": t["app_payment_id"]},
+            {"$set": {"status": "cancelled", "deleted_at": now_iso()}}
+        )
+    await audit(user, "Transaction deleted", "transaction", tid, str(amt),
+                f"Deleted collection record by {user['role']} ({user['name']})", driver_id)
+    return {"ok": True, "message": "Collection report deleted successfully", "id": tid}
+
+
 @api.put("/transactions/{tid}/utr")
-async def update_txn_utr(tid: str, body: UtrUpdateIn, user=Depends(require("accounts", "admin"))):
+async def update_txn_utr(tid: str, body: UtrUpdateIn, user=Depends(require("staff", "accounts", "admin"))):
     t = await get_txn_or_404(tid)
     new_utr = (body.utr or "").strip().upper()
     if len(_utr_key(new_utr)) < 6:
