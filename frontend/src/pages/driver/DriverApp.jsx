@@ -90,13 +90,7 @@ function DriverShell() {
   // shown at the bottom of this component. Other tabs are not reachable: always send the driver to Home.
   if (weekOffLocked && loc.pathname !== "/driver") return <Navigate to="/driver" replace />;
 
-  // Remaining half of the security deposit is due: keep the driver on Home, where the pay popup is shown
-  if (data?.deposit?.remaining_due && loc.pathname !== "/driver") return <Navigate to="/driver" replace />;
-
   // Check-in is no longer compulsory: a driver who has not checked in can still use every tab of the app.
-
-  // From 12:00 noon (IST) the unpaid-rent popup cannot be closed: keep the driver on Home (where it is shown) until it is paid
-  if (data?.account?.rent_popup_locked && loc.pathname !== "/driver") return <Navigate to="/driver" replace />;
 
   // KYC approved: the KYC tab is hidden, so send anyone on /driver/kyc (old link, bookmark, or open page) to Home
   if (data?.driver?.kyc_status === "approved" && loc.pathname.startsWith("/driver/kyc")) return <Navigate to="/driver" replace />;

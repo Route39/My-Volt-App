@@ -5,9 +5,11 @@ import { inr, fmtDate } from "../../lib/format";
 
 const KIND_LABEL = { deposit: "Security Deposit", daily: "Daily Rent", extra_km: "Extra KM Charges", outstanding: "Outstanding" };
 const STATUS_UI = {
-  paid: "bg-red-100 text-red-700",
-  pending: "bg-amber-100 text-amber-700",
-  failed: "bg-red-100 text-red-700",
+  paid: "bg-emerald-100 text-emerald-800 border border-emerald-200",
+  verified: "bg-emerald-100 text-emerald-800 border border-emerald-200",
+  pending: "bg-amber-100 text-amber-800 border border-amber-200",
+  failed: "bg-rose-100 text-rose-700 border border-rose-200",
+  rejected: "bg-rose-100 text-rose-700 border border-rose-200",
 };
 
 export default function DriverPayments() {

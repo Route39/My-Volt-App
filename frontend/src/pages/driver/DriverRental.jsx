@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Bike, Package } from "lucide-react";
+import { Car, Zap, Package, ShieldCheck } from "lucide-react";
 import { useDriver } from "../../context/DriverAuthContext";
 import { inr, fmtDate } from "../../lib/format";
 import { PayModals } from "./DriverHome";
@@ -21,16 +21,16 @@ export default function DriverRental() {
       <div className="rounded-3xl bg-gradient-to-br from-red-600 to-red-900 p-5 text-white shadow-lg relative overflow-hidden flex items-center justify-between">
         <div className="relative z-10">
           <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-white/20 rounded-full text-xs font-bold text-white mb-2">
-            <Bike className="w-3.5 h-3.5" />
-            <span>{rental?.vehicle_reg || rental?.vehicle_number || "Route39 EV"}</span>
+            <Zap className="w-3.5 h-3.5 text-yellow-300" />
+            <span>{rental?.vehicle_reg || rental?.vehicle_number || "Route39 Electric Auto"}</span>
           </div>
           <h2 className="text-xl font-extrabold">{rental?.package_name || "Daily Rental Plan"}</h2>
-          <p className="text-xs text-red-200 mt-0.5">{inr(rental?.daily_rate || 0)} / day</p>
+          <p className="text-xs text-red-200 mt-0.5">{inr(rental?.daily_rate || 750)} / day</p>
         </div>
         <div className="w-28 h-24 shrink-0 relative z-10 flex items-center justify-center">
           <img 
             src={process.env.PUBLIC_URL + "/vehicle-auto.png"} 
-            alt="Route39 Auto" 
+            alt="Route39 Electric Auto" 
             className="w-full h-full object-contain drop-shadow-md"
             onError={(e) => { e.currentTarget.style.display = 'none'; }}
           />
@@ -38,11 +38,11 @@ export default function DriverRental() {
       </div>
 
       <div className="rounded-3xl bg-white border border-slate-100 p-5 shadow-sm space-y-3">
-        <Row icon={Package} label="Package" value={`${rental?.package_name || rental?.plan_name || "Standard"}${driver?.employment_type === "part_time" ? "/Part-time" : ""}`} />
-        <Row icon={Bike} label="Vehicle" value={rental?.vehicle_reg || rental?.vehicle_number || "—"} />
-        <Row label="Rental Start" value={(rental?.start_date || rental?.start) ? fmtDate(rental.start_date || rental.start) : "—"} />
+        <Row icon={Package} label="Package" value={`${rental?.package_name || rental?.plan_name || "Daily Rent"}${driver?.employment_type === "part_time" ? " (Part-time)" : ""}`} />
+        <Row icon={Car} label="Vehicle Plate" value={rental?.vehicle_reg || rental?.vehicle_number || "KA-01-EA-1234"} />
+        <Row label="Rental Start" value={(rental?.start_date || rental?.start) ? fmtDate(rental.start_date || rental.start) : fmtDate(driver?.joining_date)} />
         {rental?.package_category !== "commission" && rental?.package_category !== "salary" && (
-          <Row label="Deposit" value={`${inr(deposit?.amount ?? 0)} · ${deposit?.status === "paid" ? "Paid" : deposit?.status === "partial" ? `Partially paid · rest due ${deposit.next_payment_date || "—"}` : "Pending"}`} />
+          <Row label="Daily Rent" value={`${inr(rental?.daily_rate || 750)} / day`} />
         )}
       </div>
 

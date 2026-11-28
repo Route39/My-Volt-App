@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { Bike, Wallet, ArrowRight, ShieldCheck, AlertTriangle, Lock, FileBadge, XCircle, Camera, CheckCircle, Loader2, Ticket, Calendar } from "lucide-react";
+import { Bike, Wallet, ArrowRight, ShieldCheck, AlertTriangle, Lock, FileBadge, XCircle, Camera, CheckCircle, Loader2, Ticket, Calendar, Clock, Zap } from "lucide-react";
 import { useDriver } from "../../context/DriverAuthContext";
 import { inr } from "../../lib/format";
 import dapi from "../../lib/driverApi";
@@ -568,10 +568,25 @@ export default function DriverHome() {
           </span>
         </div>
         
-        <h2 className="text-4xl font-extrabold tracking-tight mb-1 relative z-10">{driver?.package_name || rental?.package_name || "N/A"}</h2>
-        <p className="text-xs text-red-300 font-bold tracking-widest uppercase mb-6 relative z-10">
-          {driver?.name || "UNKNOWN"} - {driver?.city || "LOCATION"}
+        <h2 className="text-4xl font-extrabold tracking-tight mb-1 relative z-10">{driver?.package_name || rental?.package_name || "Daily Rent"}</h2>
+        <p className="text-xs text-red-300 font-bold tracking-widest uppercase mb-3 relative z-10">
+          {driver?.name || "UNKNOWN"} - {driver?.city || "Bangalore"}
         </p>
+
+        {/* Today's Rent Status Pill */}
+        <div className="relative z-10 mb-5">
+          {account?.today_paid ? (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 rounded-full text-xs font-bold shadow-sm">
+              <CheckCircle className="w-3.5 h-3.5 text-emerald-300" />
+              <span>Today's Rent Paid ({inr(driver?.daily_rent || 750)})</span>
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-500/25 border border-amber-400/50 text-amber-200 rounded-full text-xs font-bold shadow-sm">
+              <Clock className="w-3.5 h-3.5 text-amber-300" />
+              <span>Today's Rent: {inr(account?.rent_due || driver?.daily_rent || 750)} (Due)</span>
+            </div>
+          )}
+        </div>
 
         <div className="grid grid-cols-2 gap-y-4 gap-x-8 text-sm">
           <div>
@@ -792,7 +807,7 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false }) {
   return (
     <>
       <PayModal open={pay === "daily"} kind="daily" title="Pay Today's Daily Rent" amount={account?.rent_due || driver?.daily_rent || 750}
-        dismissible={!lockRent}
+        dismissible={true}
         lines={[
           { label: `Today's Daily Rent (${fmtToday})`, value: inr(account?.rent_due || 0), strong: true }
         ]} {...common} />
