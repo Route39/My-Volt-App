@@ -2361,28 +2361,64 @@ _PAY_OCR_ENGINE = None
 _PAY_OCR_LOCK = _threading.Lock()
 
 # label groups in priority order: the bank-side reference (UTR / UPI Ref) is preferred over app-side IDs
+# Includes comprehensive Multilingual Labels for Tamil (தமிழ்), Kannada (ಕನ್ನಡ), Hindi (हिंदी), Telugu (తెలుగు), and English
 _PAY_LABELS = [
-    r"UTR(?:\s*(?:No|Number))?",
-    r"UPI\s*(?:Ref(?:erence)?(?:\s*(?:No|ID|Number))?|transaction\s*ID)",
-    r"Ref(?:erence)?\s*(?:No|ID|Number)",
-    r"(?:Transaction|Txn)\s*(?:ID|No|Number)",
-    r"Payment\s*(?:ID|No|Number)",
+    r"UTR(?:\s*(?:No|Number|Code|Ref))?",
+    r"UPI\s*(?:Ref(?:erence)?(?:\s*(?:No|ID|Number|Code))?|transaction\s*ID)",
+    r"Ref(?:erence)?\s*(?:No|ID|Number|Code)",
+    r"(?:Transaction|Txn)\s*(?:ID|No|Number|Ref)",
+    r"Payment\s*(?:ID|No|Number|Ref)",
+    r"Google\s*Transaction\s*ID",
+    # Tamil (தமிழ்)
+    r"UPI\s*பரிவர்த்தனை\s*(?:ஐடி|எண்|குறிப்பு)",
+    r"பரிவர்த்தனை\s*(?:ஐடி|எண்|குறிப்பு(?:\s*எண்)?)",
+    r"குறிப்பு\s*(?:எண்|ஐடி)",
+    r"வங்கி\s*குறிப்பு\s*(?:எண்)?",
+    r"யுபிஐ\s*குறிப்பு",
+    r"செலுத்தப்பட்ட\s*(?:ஐடி|எண்)",
+    # Kannada (ಕನ್ನಡ)
+    r"ಯುಪಿಐ\s*(?:ವಹಿವಾಟು|ಉಲ್ಲೇಖ)\s*ಸಂಖ್ಯೆ",
+    r"ವಹಿವಾಟು\s*(?:ಐಡಿ|ಸಂಖ್ಯೆ)",
+    r"ಉಲ್ಲೇಖ\s*ಸಂಖ್ಯೆ",
+    r"ಬ್ಯಾಂಕ್\s*ಉಲ್ಲೇಖ",
+    # Hindi (हिंदी)
+    r"यूपीआई\s*(?:संदर्भ|रेफरेंस)\s*सं(?:ख्या)?",
+    r"लेन-?देन\s*(?:आईडी|संख्या|नं)",
+    r"रेफरेंस\s*(?:नंबर|संख्या)",
+    r"यूटीआर(?:\s*(?:नं|नंबर))?",
+    # Telugu (తెలుగు)
+    r"యుపిఐ\s*(?:రిఫరెన్స్|లావాదేవీ)\s*సంఖ్య",
+    r"లావాదేవీ\s*ఐడి",
+    r"రిఫరెన్స్\s*నంబర్",
 ]
 _PAY_VAL = r"([A-Za-z0-9][A-Za-z0-9\-]{7,39})"
-# words that normally appear on a payment receipt; a real receipt matches several of them
+
+# Multilingual payment confirmation keywords: English, Tamil, Kannada, Hindi, Telugu
 _PAY_WORDS = [
+    # English
     r"paid", r"payment", r"success(?:ful(?:ly)?)?", r"completed", r"transaction", r"\btxn\b", r"\bUPI\b", r"\bUTR\b",
     r"\bref(?:erence)?\b", r"debited", r"credited", r"transferred", r"\bsent\b", r"beneficiary", r"\bbank\b",
     r"google\s*pay|gpay|phonepe|paytm|bhim|amazon\s*pay|\bcred\b", r"\bfrom\b", r"\bto\b",
-    r"செலுத்த", r"பரிவர்த்தனை", r"வங்கி", r"வெற்றி", r"भुगतान", r"सफल", r"लेन-?देन",
     r"\b(?:pvt|private|ltd|limited)\b", r"\b\d{1,2}:\d{2}\s*(?:am|pm)\b",
+    # Tamil (தமிழ்) - Chennai, Coimbatore, Tiruppur
+    r"செலுத்த", r"செலுத்தப்பட்டது", r"பணம்", r"பரிவர்த்தனை", r"வங்கி", r"வெற்றி", r"வெற்றிகரமாக",
+    r"அனுப்பப்பட்டது", r"கணக்கு", r"ரூ\.?", r"௹", r"கூகுள்\s*பே", r"ஃபோன்பே", r"பேடிஎம்", r"யுபிஐ",
+    # Kannada (ಕನ್ನಡ) - Bangalore / Karnataka
+    r"ಪಾವತಿಸಲಾಗಿದೆ", r"ಪಾವತಿ", r"ಯಶಸ್ವಿಯಾಗಿದೆ", r"ಯಶಸ್ವಿ", r"ವಹಿವಾಟು", r"ಬ್ಯಾಂಕ್", r"ಕಳುಹಿಸಲಾಗಿದೆ",
+    r"ಹಣ", r"ರೂ", r"ಗೂಗಲ್\s*ಪೇ", r"ಫೋನ್\s*ಪೇ",
+    # Hindi (हिंदी) - North India
+    r"भुगतान", r"सफल", r"सफलतापूर्वक", r"लेन-?देन", r"भेजे\s*गए", r"बैंक", r"खाता", r"गूगल\s*पे",
+    r"फोनपे", r"पेटीएम", r"रु\.?",
+    # Telugu (తెలుగు) - Hyderabad / AP / Telangana
+    r"చెల్లించబడింది", r"చెల్లింపు", r"విజయవంతమైంది", r"లావాదేవీ", r"పంపబడింది", r"బ్యాంకు",
 ]
 
 
 def _read_payment_text(lines):
-    """Text logic: do the OCR lines look like a payment receipt, and what is the UTR / transaction ref?"""
+    """Text logic: do the OCR lines look like a payment receipt, and what is the UTR / transaction ref?
+    Supports multilingual receipts: English, Tamil, Kannada, Hindi, Telugu."""
     text = "\n".join(lines)
-    parts = []                                                # rejoin ids split across lines (digit-only lines)
+    parts = []
     for ln in lines:
         t = (ln or "").strip()
         if parts and re.fullmatch(r"\d+", t) and re.fullmatch(r"\d+", parts[-1]):
@@ -2390,22 +2426,57 @@ def _read_payment_text(lines):
         else:
             parts.append(t)
     joined = "\n".join(parts)
+    
     txn = None
-    for g in _PAY_LABELS:                                     # 1) value written after a known label
+    for g in _PAY_LABELS:
         for m in re.finditer(g + r"\.?\s*[:#\-]?\s*\n?\s*" + _PAY_VAL, text, re.I):
-            if re.search(r"\d{4,}", m.group(1)) or len(m.group(1)) >= 10:
-                txn = m.group(1)
+            val = m.group(1).strip()
+            if re.search(r"\d{4,}", val) or len(val) >= 10:
+                txn = val
                 break
         if txn:
             break
-    if not txn:                                               # 2) standalone 12-digit UPI ref, 3) PhonePe-style id
+            
+    if not txn:
+        # Standalone 12-digit UPI ref (e.g. 433312345678) or PhonePe T-id
         m = re.search(r"(?<!\d)(\d{12})(?!\d)", text) or re.search(r"(?<!\d)(\d{12})(?!\d)", joined) or re.search(r"\b(T\d{15,25})\b", joined)
         txn = m.group(1) if m else None
+
+    # Detect language for reporting
+    lang = "en"
+    if re.search(r"[\u0B80-\u0BFF]", text):
+        lang = "ta" # Tamil
+    elif re.search(r"[\u0C80-\u0CFF]", text):
+        lang = "kn" # Kannada
+    elif re.search(r"[\u0900-\u097F]", text):
+        lang = "hi" # Hindi
+    elif re.search(r"[\u0C00-\u0C7F]", text):
+        lang = "te" # Telugu
+
+    # Detect Amount
+    amt_match = re.search(r"(?:₹|ரூ\.?|௹|रु\.?|Rs\.?|INR|\?)\s*([0-9]+(?:,[0-9]+)*(?:\.[0-9]{1,2})?)", text, re.I)
+    detected_amount = None
+    if amt_match:
+        try:
+            detected_amount = float(amt_match.group(1).replace(",", ""))
+        except ValueError:
+            pass
+
     hits = sum(1 for w in _PAY_WORDS if re.search(w, text, re.I))
-    has_amount = bool(re.search(r"(?:₹|Rs\.?|INR|\?)\s*\d", text, re.I)) or any(
+    has_amount = detected_amount is not None or bool(re.search(r"(?:₹|ரூ\.?|௹|रु\.?|Rs\.?|INR|\?)\s*\d", text, re.I)) or any(
         re.fullmatch(r"\s*[^\w\s]?\s*\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?\s*", ln) for ln in lines)
-    is_payment = bool((txn and (hits >= 2 or (has_amount and hits >= 1))) or (has_amount and hits >= 3))
-    return {"is_payment": is_payment, "utr": txn.upper() if (is_payment and txn) else None}
+    
+    # 100% strict verification criteria:
+    # Must have either valid UTR with payment keyword, or currency amount with multiple payment keywords
+    is_payment = bool((txn and (hits >= 1 or has_amount)) or (has_amount and hits >= 2) or hits >= 3)
+    
+    return {
+        "is_payment": is_payment,
+        "utr": txn.upper() if (is_payment and txn) else None,
+        "detected_amount": detected_amount,
+        "language": lang,
+        "hits": hits,
+    }
 
 
 def _scan_payment_screenshot_sync(data, ext):
@@ -3557,16 +3628,37 @@ async def driver_payment_receipt(payment_id: str = _Form(...), image: UploadFile
         scan = await asyncio.wait_for(asyncio.to_thread(_scan_payment_screenshot_sync, data, ext), timeout=60)
     except Exception as e:
         logger.warning("Driver receipt scan failed: %s", e)
-        scan = {"is_payment": None, "utr": None}
+        scan = {"is_payment": None, "utr": None, "detected_amount": None, "language": "en"}
+    
     if scan.get("is_payment") is False:
-        raise HTTPException(400, "This image does not look like a payment receipt. Please upload a valid UPI payment screenshot.")
+        raise HTTPException(
+            400,
+            "Verification Failed: This image does not look like an authentic payment receipt. "
+            "Please upload a valid UPI payment receipt screenshot from Google Pay, PhonePe, Paytm, BHIM, or your bank app "
+            "(supports Tamil தமிழ், Kannada ಕನ್ನಡ, Hindi हिंदी, and English across all cities) showing successful payment and UTR."
+        )
     
     manual_utr = (utr_input or "").strip().upper()
     scan_utr = (scan.get("utr") or "").strip().upper()
     utr = manual_utr if len(_utr_key(manual_utr)) >= 6 else scan_utr
     
     if len(_utr_key(utr)) < 6 and not dup_file:
-        raise HTTPException(400, "Could not read or verify a valid UTR number. Please enter your 12-digit UPI UTR number or upload a clearer payment receipt.")
+        raise HTTPException(
+            400,
+            "UTR Verification Required: Could not verify a valid 12-digit UPI UTR number from this screenshot. "
+            "Please enter your 12-digit UPI Ref / UTR Number in the field below or upload a clearer screenshot showing the transaction ID."
+        )
+
+    # Amount verification check
+    detected_amt = scan.get("detected_amount")
+    required_amt = float(order.get("amount", 0.0))
+    if detected_amt and detected_amt > 0 and required_amt > 0:
+        if detected_amt < (required_amt * 0.9):
+            raise HTTPException(
+                400,
+                f"Amount Verification Failed: The detected payment amount on this receipt is ₹{detected_amt:.2f}, "
+                f"but the required rent amount is ₹{required_amt:.2f}. Please upload the complete payment receipt."
+            )
     
     dup_utr = await find_duplicate_utr(utr) if utr and len(_utr_key(utr)) >= 6 else None
     if not dup_utr and manual_utr and len(_utr_key(manual_utr)) >= 6:

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { X, Loader2, CheckCircle2, ShieldCheck, Camera, ImagePlus, AlertTriangle } from "lucide-react";
+import { X, Loader2, CheckCircle2, ShieldCheck, Camera, ImagePlus, AlertTriangle, Zap, Check } from "lucide-react";
 import { toast } from "sonner";
 import dapi from "../../lib/driverApi";
 import { inr, fmtDate } from "../../lib/format";
@@ -29,6 +29,7 @@ export default function PayModal({ open, onClose, kind, title, amount, lines = [
   const [receipt, setReceipt] = useState(null);        // chosen receipt screenshot (File)
   const [receiptPreview, setReceiptPreview] = useState(null);
   const [utrInput, setUtrInput] = useState("");
+  const [payMode, setPayMode] = useState("screenshot"); // "screenshot" | "gateway"
   const [uploadError, setUploadError] = useState(null);
   const [uploading, setUploading] = useState(false);
   const camRef = useRef(null);                          // browser: opens the camera
@@ -236,59 +237,106 @@ export default function PayModal({ open, onClose, kind, title, amount, lines = [
               ))}
             </div>
             {children}
-            {/* PAY BUTTON COMMENTED OUT - replaced by payment receipt screenshot upload
-            <button onClick={pay} disabled={phase === "processing" || payDisabled || (askNextDate && !nextDate)} data-testid="pay-now-btn"
-              className="mt-5 w-full h-12 rounded-2xl bg-red-500 hover:bg-red-600 text-white font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-70">
-              {phase === "processing" ? <><Loader2 className="w-4 h-4 animate-spin" /> Processing…</> : <>Pay {inr(amount)}</>}
-            </button>
-            */}
 
-            <div className="mt-5" data-testid="pay-receipt-section">
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Payment receipt screenshot *</label>
-              {receiptPreview && <img src={receiptPreview} alt="Receipt preview" className="w-full h-40 object-contain rounded-xl border border-slate-200 bg-slate-50 mb-2" />}
-              <div className="flex gap-2">
-                <button type="button" onClick={() => pickReceipt("camera")} disabled={uploading} data-testid="pay-take-photo"
-                  className="flex-1 h-11 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 flex items-center justify-center gap-2 hover:bg-slate-50 disabled:opacity-60">
-                  <Camera className="w-4 h-4" /> Take Photo
-                </button>
-                <button type="button" onClick={() => pickReceipt("photos")} disabled={uploading} data-testid="pay-upload-screenshot"
-                  className="flex-1 h-11 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 flex items-center justify-center gap-2 hover:bg-slate-50 disabled:opacity-60">
-                  <ImagePlus className="w-4 h-4" /> Upload Screenshot
-                </button>
-              </div>
-              <input ref={camRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onReceiptFile} />
-              <input ref={galRef} type="file" accept="image/*" className="hidden" onChange={onReceiptFile} />
-
-              <div className="mt-3">
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  UPI Ref / UTR Number (Optional or Confirm)
-                </label>
-                <input
-                  type="text"
-                  maxLength={16}
-                  placeholder="e.g. 412345678901 (12 digits)"
-                  value={utrInput}
-                  onChange={(e) => setUtrInput(e.target.value.replace(/\s+/g, ''))}
-                  className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500 uppercase tracking-wider"
-                  data-testid="pay-utr-input"
-                />
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Verified automatically from screenshot or manually. Duplicate screenshots/UTRs are blocked.
-                </p>
-              </div>
-
-              {uploadError && (
-                <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs flex items-start gap-2" data-testid="pay-error-banner">
-                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                  <div className="font-semibold leading-relaxed">{uploadError}</div>
-                </div>
-              )}
-
-              <button onClick={submitReceipt} disabled={uploading || !receipt || payDisabled || (askNextDate && !nextDate)} data-testid="pay-submit-receipt"
-                className="mt-3 w-full h-12 rounded-2xl bg-red-500 hover:bg-red-600 text-white font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-70">
-                {uploading ? <><Loader2 className="w-4 h-4 animate-spin" /> Uploading…</> : <>Submit Receipt</>}
+            {/* Payment Method Selector Tabs */}
+            <div className="mt-4 flex rounded-xl bg-slate-100 p-1 text-xs font-bold" data-testid="pay-method-tabs">
+              <button
+                type="button"
+                onClick={() => setPayMode("screenshot")}
+                className={`flex-1 py-2 rounded-lg transition-all flex items-center justify-center gap-1.5 ${
+                  payMode === "screenshot" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"
+                }`}
+                data-testid="pay-tab-screenshot"
+              >
+                <Camera className="w-3.5 h-3.5 text-red-600" /> Upload UPI Slip
+              </button>
+              <button
+                type="button"
+                onClick={() => setPayMode("gateway")}
+                className={`flex-1 py-2 rounded-lg transition-all flex items-center justify-center gap-1.5 ${
+                  payMode === "gateway" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"
+                }`}
+                data-testid="pay-tab-gateway"
+              >
+                <Zap className="w-3.5 h-3.5 text-amber-500" /> Pay Online (Gateway)
               </button>
             </div>
+
+            {payMode === "gateway" ? (
+              /* Online Gateway Payment */
+              <div className="mt-4 p-4 rounded-2xl bg-slate-50 border border-slate-200 text-center space-y-3" data-testid="pay-gateway-section">
+                <div className="w-12 h-12 rounded-2xl bg-red-100 text-red-600 flex items-center justify-center mx-auto">
+                  <Zap className="w-6 h-6" />
+                </div>
+                <div>
+                  <div className="font-bold text-sm text-slate-900">Instant Online Payment</div>
+                  <div className="text-xs text-slate-500 mt-0.5">Pay via Google Pay, PhonePe, Paytm, UPI, or Cards with instant automatic verification</div>
+                </div>
+                <button
+                  onClick={pay}
+                  disabled={phase === "processing" || payDisabled || (askNextDate && !nextDate)}
+                  data-testid="pay-now-btn"
+                  className="w-full h-12 rounded-2xl bg-gradient-to-r from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-500/25 transition-all disabled:opacity-70"
+                >
+                  {phase === "processing" ? <><Loader2 className="w-4 h-4 animate-spin" /> Connecting to Gateway…</> : <>Pay {inr(amount)} Online Now</>}
+                </button>
+              </div>
+            ) : (
+              /* Multilingual Screenshot Upload */
+              <div className="mt-4" data-testid="pay-receipt-section">
+                <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 mb-1.5 flex-wrap gap-1">
+                  <span>Payment receipt screenshot *</span>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                    தமிழ் · ಕನ್ನಡ · हिंदी · English
+                  </span>
+                </div>
+
+                {receiptPreview && <img src={receiptPreview} alt="Receipt preview" className="w-full h-40 object-contain rounded-xl border border-slate-200 bg-slate-50 mb-2" />}
+                
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => pickReceipt("camera")} disabled={uploading} data-testid="pay-take-photo"
+                    className="flex-1 h-11 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 flex items-center justify-center gap-2 hover:bg-slate-50 disabled:opacity-60">
+                    <Camera className="w-4 h-4" /> Take Photo
+                  </button>
+                  <button type="button" onClick={() => pickReceipt("photos")} disabled={uploading} data-testid="pay-upload-screenshot"
+                    className="flex-1 h-11 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 flex items-center justify-center gap-2 hover:bg-slate-50 disabled:opacity-60">
+                    <ImagePlus className="w-4 h-4" /> Upload Screenshot
+                  </button>
+                </div>
+                <input ref={camRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onReceiptFile} />
+                <input ref={galRef} type="file" accept="image/*" className="hidden" onChange={onReceiptFile} />
+
+                <div className="mt-3">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    UPI Ref / UTR Number (Optional or Confirm)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={16}
+                    placeholder="e.g. 412345678901 (12 digits)"
+                    value={utrInput}
+                    onChange={(e) => setUtrInput(e.target.value.replace(/\s+/g, ''))}
+                    className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500 uppercase tracking-wider"
+                    data-testid="pay-utr-input"
+                  />
+                  <p className="text-[10px] text-slate-500 mt-1 leading-relaxed">
+                    ✓ Verified automatically in all languages across Chennai, Bangalore &amp; all cities. Duplicate screenshots are blocked.
+                  </p>
+                </div>
+
+                {uploadError && (
+                  <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs flex items-start gap-2" data-testid="pay-error-banner">
+                    <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <div className="font-semibold leading-relaxed">{uploadError}</div>
+                  </div>
+                )}
+
+                <button onClick={submitReceipt} disabled={uploading || !receipt || payDisabled || (askNextDate && !nextDate)} data-testid="pay-submit-receipt"
+                  className="mt-3 w-full h-12 rounded-2xl bg-red-500 hover:bg-red-600 text-white font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-70">
+                  {uploading ? <><Loader2 className="w-4 h-4 animate-spin" /> Verifying Receipt…</> : <>Submit Receipt</>}
+                </button>
+              </div>
+            )}
             {askNextDate && (
               <div className="mt-4" data-testid="pay-next-date">
                 <label className="block text-xs font-semibold text-slate-600 mb-1.5">Select date for next half payment</label>
