@@ -10,6 +10,8 @@ export default function DriverRental() {
   const [pay, setPay] = useState(null);
   if (!data) return null;
   const { rental, account, deposit, driver } = data;
+  const freeRent = data?.free_rent;
+  const isTodayFree = !!(account?.is_free_today || freeRent?.is_free_today);
 
   if (account?.status === "blocked") return <BlockedScreen />;
 
@@ -42,7 +44,7 @@ export default function DriverRental() {
         <Row icon={Car} label="Vehicle Plate" value={rental?.vehicle_reg || rental?.vehicle_number || "KA-01-EA-1234"} />
         <Row label="Rental Start" value={(rental?.start_date || rental?.start) ? fmtDate(rental.start_date || rental.start) : fmtDate(driver?.joining_date)} />
         {rental?.package_category !== "commission" && rental?.package_category !== "salary" && (
-          <Row label="Daily Rent" value={`${inr(rental?.daily_rate || 750)} / day`} />
+          <Row label="Daily Rent" value={isTodayFree ? `${inr(rental?.daily_rate || 750)} / day (Today is Free: ₹0)` : `${inr(rental?.daily_rate || 750)} / day`} />
         )}
       </div>
 

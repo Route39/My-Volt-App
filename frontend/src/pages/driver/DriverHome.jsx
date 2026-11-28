@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { Bike, Wallet, ArrowRight, ShieldCheck, AlertTriangle, Lock, XCircle, Camera, CheckCircle, Loader2, Ticket, Calendar, Clock, Zap } from "lucide-react";
+import { Bike, Wallet, ArrowRight, ShieldCheck, AlertTriangle, Lock, XCircle, Camera, CheckCircle, Loader2, Ticket, Calendar, Clock, Zap, Sparkles, PartyPopper } from "lucide-react";
 import { useDriver } from "../../context/DriverAuthContext";
 import { inr } from "../../lib/format";
 import dapi from "../../lib/driverApi";
@@ -47,6 +47,9 @@ export default function DriverHome() {
 
   const dismissedRef = useRef({ kind: null, rentDue: null, extraKmDue: null });
 
+  const freeRent = data?.free_rent;
+  const isTodayFree = !!(data?.account?.is_free_today || freeRent?.is_free_today);
+
   const [afterNoon, setAfterNoon] = useState(() => istHour() >= 12);
   useEffect(() => {
     const t = setInterval(() => setAfterNoon(istHour() >= 12), 5000);
@@ -68,9 +71,9 @@ export default function DriverHome() {
       return;
     }
 
-    // When the driver enters the app and today's rent is not yet paid:
+    // When the driver enters the app and today's rent is not yet paid (and not a free day):
     // Prompt with "Are you ready to use this app today?" permission popup
-    if (!isTodayPaid && rentDue > 0 && !pay && !permissionDismissedRef.current) {
+    if (!isTodayPaid && rentDue > 0 && !isTodayFree && !pay && !permissionDismissedRef.current) {
       setShowStartPermission(true);
     }
   }, [data, pay]);
@@ -395,11 +398,13 @@ export default function DriverHome() {
             </div>
 
             <h2 className="text-xl font-extrabold text-slate-900 mb-1.5">
-              Are you ready to use this app today?
+              {isTodayFree ? "🎉 Special Free Rent Day!" : "Are you ready to use this app today?"}
             </h2>
 
             <p className="text-slate-500 text-xs leading-relaxed mb-4">
-              Pay today's daily rent to activate your vehicle and start taking trips for today ({new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}).
+              {isTodayFree
+                ? (freeRent?.reason || "Today is an official App Launch Free Rent day! You can drive without paying daily rent.")
+                : `Pay today's daily rent to activate your vehicle and start taking trips for today (${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}).`}
             </p>
 
             <div className="bg-slate-50 rounded-2xl p-3.5 mb-5 border border-slate-100 flex items-center justify-between text-left">
@@ -408,21 +413,26 @@ export default function DriverHome() {
                 <div className="text-xs text-slate-600 font-medium">{driver?.package_name || rental?.package_name || "Daily Rental Plan"}</div>
               </div>
               <div className="text-right">
-                <div className="text-xl font-black text-red-600">{inr(data?.account?.rent_due || driver?.daily_rent || 0)}</div>
-                <div className="text-[10px] text-emerald-600 font-semibold">Today only</div>
+                <div className={`text-xl font-black ${isTodayFree ? "text-emerald-600" : "text-red-600"}`}>
+                  {isTodayFree ? "₹0 (Waived)" : inr(data?.account?.rent_due || driver?.daily_rent || 0)}
+                </div>
+                <div className="text-[10px] text-emerald-600 font-semibold">{isTodayFree ? "Free Day" : "Today only"}</div>
               </div>
             </div>
 
             <button 
               data-testid="allow-pay-btn"
+              data-test-allow="true"
               onClick={() => {
                 permissionDismissedRef.current = true;
                 setShowStartPermission(false);
-                setPay("daily");
+                if (!isTodayFree) {
+                  setPay("daily");
+                }
               }}
               className="w-full h-13 py-3.5 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 text-white rounded-2xl font-bold shadow-lg shadow-red-500/25 transition-all flex items-center justify-center gap-2 text-sm"
             >
-              <span>Allow & Pay Today's Rent ({inr(data?.account?.rent_due || driver?.daily_rent || 0)})</span>
+              <span>{isTodayFree ? "Allow & Start Shift (₹0 Free Rent)" : `Allow & Pay Today's Rent (${inr(data?.account?.rent_due || driver?.daily_rent || 0)})`}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
 
@@ -435,6 +445,38 @@ export default function DriverHome() {
             >
               Not driving right now
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Free Rent / Launch Announcement Banner */}
+      {isTodayFree && (
+        <div className="rounded-[1.5rem] bg-gradient-to-br from-amber-500 via-orange-500 to-red-600 text-white p-5 shadow-xl relative overflow-hidden" data-testid="free-rent-banner">
+          {freeRent?.image_url && (
+            <div className="w-full h-44 rounded-2xl overflow-hidden mb-3.5 bg-black/25 border border-white/20 shadow-inner">
+              <img 
+                src={freeRent.image_url} 
+                alt="Announcement Banner" 
+                className="w-full h-full object-cover"
+                onError={(e) => { e.currentTarget.style.display = 'none'; }}
+              />
+            </div>
+          )}
+          <div className="flex items-center gap-2 mb-2 flex-wrap">
+            <span className="px-2.5 py-0.5 rounded-full bg-white/25 text-white text-[11px] font-extrabold uppercase tracking-wider backdrop-blur-sm shadow-sm flex items-center gap-1">
+              <PartyPopper className="w-3.5 h-3.5" /> Special Launch Day
+            </span>
+            <span className="px-2.5 py-0.5 rounded-full bg-emerald-400 text-emerald-950 text-[11px] font-black uppercase tracking-wider shadow-sm">
+              Rent Waived (₹0)
+            </span>
+          </div>
+          <h2 className="text-xl font-black tracking-tight">Today is a Free Rent Day!</h2>
+          <p className="text-xs text-white/95 mt-1 font-medium leading-relaxed">
+            {freeRent?.reason || "App Official Launch Celebration - No rent is charged for today!"}
+          </p>
+          <div className="mt-3.5 flex items-center justify-between text-[11px] text-white/90 bg-black/20 backdrop-blur-md px-3.5 py-2 rounded-xl">
+            <span className="font-semibold">Today's Rent: ₹0</span>
+            <span className="opacity-80">Regular rent starts tomorrow at 12:00 AM midnight</span>
           </div>
         </div>
       )}
@@ -473,7 +515,12 @@ export default function DriverHome() {
 
         {/* Today's Rent Status Pill */}
         <div className="relative z-10 mb-5">
-          {account?.today_paid ? (
+          {isTodayFree ? (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/30 border border-emerald-300/60 text-emerald-100 rounded-full text-xs font-bold shadow-sm" data-testid="free-rent-status-pill">
+              <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
+              <span>Today: No Rent Required (Free Day · ₹0)</span>
+            </div>
+          ) : account?.today_paid ? (
             <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 rounded-full text-xs font-bold shadow-sm">
               <CheckCircle className="w-3.5 h-3.5 text-emerald-300" />
               <span>Today's Rent Paid ({inr(driver?.daily_rent || 750)})</span>
@@ -691,7 +738,9 @@ export default function DriverHome() {
 
 // Shared modal launcher reused across pages
 export function PayModals({ pay, setPay, data, refresh, lockRent = false }) {
-  const { rental, account, deposit, driver } = data;
+  const { rental, account, deposit, driver } = data || {};
+  const freeRent = data?.free_rent;
+  const isTodayFree = !!(account?.is_free_today || freeRent?.is_free_today);
   const todayDateStr = account?.today_date || new Date().toISOString().split("T")[0];
   const fmtToday = (() => {
     try {
@@ -704,10 +753,10 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false }) {
   const common = { driverName: driver?.name, driverPhone: driver?.phone, onClose: () => setPay(null), onDone: () => refresh() };
   return (
     <>
-      <PayModal open={pay === "daily"} kind="daily" title="Pay Today's Daily Rent" amount={account?.rent_due || driver?.daily_rent || 750}
+      <PayModal open={pay === "daily"} kind="daily" title={isTodayFree ? "No Rent Required Today" : "Pay Today's Daily Rent"} amount={isTodayFree ? 0 : (account?.rent_due || driver?.daily_rent || 750)}
         dismissible={true}
         lines={[
-          { label: `Today's Daily Rent (${fmtToday})`, value: inr(account?.rent_due || 0), strong: true }
+          { label: isTodayFree ? `Today (${fmtToday}) - Free Rent Day` : `Today's Daily Rent (${fmtToday})`, value: isTodayFree ? "₹0 (Waived)" : inr(account?.rent_due || 0), strong: true }
         ]} {...common} />
       <PayModal open={pay === "extra_km"} kind="extra_km" title="Pay Extra KM Charges" amount={account?.extra_km_due || 0}
         lines={[

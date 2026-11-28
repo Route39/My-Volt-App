@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { KeyRound, Loader2, LogOut } from "lucide-react";
+import { KeyRound, Loader2, LogOut, Gift, ImagePlus, Trash2, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { PageHeader } from "@/components/kit";
 import { useUser } from "@/context/UserContext";
-import { api, errMsg } from "@/lib/api";
+import { api, errMsg, API } from "@/lib/api";
 import { ROLE_LABEL } from "@/lib/format";
 
 const RentRules = () => {
@@ -38,6 +38,208 @@ const RentRules = () => {
       <Row title="Delayed entry threshold" hint="Entries submitted later than this count as delayed in staff reports">
         <div className="flex items-center gap-2 text-[13px]"><Input type="number" min="0" max="30" value={s.delayed_days} onChange={(e) => setS({ ...s, delayed_days: e.target.value })} onBlur={() => save(s)} className="h-8 w-16" data-testid="rule-delayed-days" />days</div>
       </Row>
+    </section>
+  );
+};
+
+const FreeRentConfigCard = () => {
+  const [s, setS] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [uploading, setUploading] = useState(false);
+
+  useEffect(() => {
+    api.get("/settings").then((r) => setS(r.data));
+  }, []);
+
+  const save = async (updates) => {
+    const next = { ...s, ...updates };
+    setS(next);
+    setBusy(true);
+    try {
+      await api.put("/settings", {
+        allow_future_dates: !!next.allow_future_dates,
+        allow_multiple_per_date: !!next.allow_multiple_per_date,
+        delayed_days: Number(next.delayed_days) || 0,
+        free_rent_enabled: !!next.free_rent_enabled,
+        free_rent_date: next.free_rent_date || new Date().toISOString().split("T")[0],
+        free_rent_until: next.free_rent_until !== false,
+        free_rent_reason: next.free_rent_reason || "App Launch Celebration - Free Rent Day!",
+        free_rent_image_fid: next.free_rent_image_fid || null,
+        free_rent_image_url: next.free_rent_image_url || null,
+      });
+      toast.success("Free rent settings saved successfully");
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImageUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const res = await api.post("/upload", fd, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      const fid = res.data.file_id;
+      const imageUrl = `${API}/public/files/${fid}`;
+      await save({ free_rent_image_fid: fid, free_rent_image_url: imageUrl });
+      toast.success("Announcement banner image uploaded");
+    } catch (err) {
+      toast.error(errMsg(err));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const removeImage = async () => {
+    await save({ free_rent_image_fid: null, free_rent_image_url: null });
+  };
+
+  if (!s) return null;
+
+  return (
+    <section className="r-card p-3 sm:p-5 border-2 border-red-100 bg-gradient-to-br from-white to-red-50/20" data-testid="free-rent-card">
+      <div className="flex items-center justify-between pb-3 border-b">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-red-100 text-red-600 flex items-center justify-center shadow-sm">
+            <Gift className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="text-[14px] font-bold text-slate-900">App Launch Free Rent &amp; No-Rent Day</div>
+            <div className="text-xs text-[#64748B]">Waive daily rent for all drivers on launch or holiday dates</div>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${s.free_rent_enabled ? "bg-emerald-100 text-emerald-800 border border-emerald-300" : "bg-slate-100 text-slate-500"}`}>
+            {s.free_rent_enabled ? "ACTIVE (NO RENT)" : "DISABLED"}
+          </span>
+          <Switch
+            checked={!!s.free_rent_enabled}
+            onCheckedChange={(val) => save({ free_rent_enabled: val })}
+            data-testid="free-rent-toggle"
+          />
+        </div>
+      </div>
+
+      <div className="mt-4 space-y-4">
+        {/* Date Selection */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <Label className="text-xs font-semibold text-slate-700">No-Rent / Launch Date</Label>
+            <Input
+              type="date"
+              value={s.free_rent_date || new Date().toISOString().split("T")[0]}
+              onChange={(e) => save({ free_rent_date: e.target.value })}
+              className="mt-1 h-9 bg-white"
+              data-testid="free-rent-date-input"
+            />
+            <p className="text-[11px] text-slate-400 mt-1">
+              On this date, no driver will be asked for rent. Rent will resume next day at 12:00 AM midnight.
+            </p>
+          </div>
+
+          <div>
+            <Label className="text-xs font-semibold text-slate-700">Reason / Announcement Header</Label>
+            <Input
+              type="text"
+              value={s.free_rent_reason || ""}
+              onChange={(e) => setS({ ...s, free_rent_reason: e.target.value })}
+              onBlur={() => save({ free_rent_reason: s.free_rent_reason })}
+              placeholder="e.g. Official App Launch - Today Free Rent! 🚀"
+              className="mt-1 h-9 bg-white"
+              data-testid="free-rent-reason-input"
+            />
+            <p className="text-[11px] text-slate-400 mt-1">
+              Shown to all drivers inside the app on the Free Rent banner.
+            </p>
+          </div>
+        </div>
+
+        {/* Waive Join Date Arrears Option */}
+        <div className="flex items-center justify-between p-3 rounded-xl bg-white border border-slate-200">
+          <div>
+            <div className="text-xs font-bold text-slate-900">Waive Past Rent from Join Date up to Launch Date</div>
+            <div className="text-[11px] text-slate-500">
+              New drivers with earlier join dates will NOT have any past rent arrears added up to this date.
+            </div>
+          </div>
+          <Switch
+            checked={s.free_rent_until !== false}
+            onCheckedChange={(val) => save({ free_rent_until: val })}
+            data-testid="free-rent-until-toggle"
+          />
+        </div>
+
+        {/* Banner Image Upload */}
+        <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-2">
+          <Label className="text-xs font-bold text-slate-900 flex items-center justify-between">
+            <span>Announcement Banner Image (Optional)</span>
+            {s.free_rent_image_url && (
+              <button
+                type="button"
+                onClick={removeImage}
+                className="text-[11px] text-red-600 hover:text-red-700 flex items-center gap-1 font-medium"
+              >
+                <Trash2 className="w-3 h-3" /> Remove Banner
+              </button>
+            )}
+          </Label>
+          
+          {s.free_rent_image_url ? (
+            <div className="relative w-full h-36 rounded-xl overflow-hidden border border-slate-200 group bg-slate-900/5">
+              <img
+                src={s.free_rent_image_url}
+                alt="Free Rent Banner"
+                className="w-full h-full object-contain"
+              />
+              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
+                <label className="cursor-pointer bg-white text-slate-900 text-xs px-3 py-1.5 rounded-lg font-semibold shadow hover:bg-slate-100">
+                  Replace Image
+                  <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
+                </label>
+              </div>
+            </div>
+          ) : (
+            <label className="flex flex-col items-center justify-center p-4 border-2 border-dashed border-slate-200 rounded-xl hover:border-red-400 hover:bg-red-50/30 transition-all cursor-pointer">
+              {uploading ? (
+                <Loader2 className="w-6 h-6 animate-spin text-red-500 mb-1" />
+              ) : (
+                <ImagePlus className="w-6 h-6 text-slate-400 mb-1" />
+              )}
+              <span className="text-xs font-semibold text-slate-700">
+                {uploading ? "Uploading banner..." : "Click to upload banner image (PNG, JPG, WEBP)"}
+              </span>
+              <span className="text-[10px] text-slate-400 mt-0.5">Will be displayed on all drivers' Home screen banner</span>
+              <input
+                type="file"
+                accept="image/*"
+                disabled={uploading}
+                onChange={handleImageUpload}
+                className="hidden"
+                data-testid="free-rent-file-input"
+              />
+            </label>
+          )}
+        </div>
+
+        <div className="flex justify-end pt-1">
+          <Button
+            size="sm"
+            onClick={() => save(s)}
+            disabled={busy}
+            className="bg-red-600 hover:bg-red-700 text-white"
+            data-testid="free-rent-save-btn"
+          >
+            {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+            Save Free Rent Settings
+          </Button>
+        </div>
+      </div>
     </section>
   );
 };
@@ -154,7 +356,12 @@ export default function SettingsPage() {
         </div>
       </section>
       <ChangePasswordCard />
-      {hasRole("admin") ? <RentRules /> : <p className="text-xs text-[#64748B]">Rent rules can be changed by an Admin.</p>}
+      {hasRole("admin") ? (
+        <>
+          <FreeRentConfigCard />
+          <RentRules />
+        </>
+      ) : <p className="text-xs text-[#64748B]">Rent rules can be changed by an Admin.</p>}
     </div>
   );
 }

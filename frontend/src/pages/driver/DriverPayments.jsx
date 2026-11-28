@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Receipt } from "lucide-react";
+import { Receipt, Sparkles } from "lucide-react";
+import { useDriver } from "../../context/DriverAuthContext";
 import dapi from "../../lib/driverApi";
 import { inr, fmtDate } from "../../lib/format";
 
@@ -13,12 +14,28 @@ const STATUS_UI = {
 };
 
 export default function DriverPayments() {
+  const { data } = useDriver();
   const [items, setItems] = useState(null);
   useEffect(() => { dapi.get("/driver/payments").then((r) => setItems(r.data)).catch(() => setItems([])); }, []);
+
+  const freeRent = data?.free_rent;
+  const isTodayFree = !!(data?.account?.is_free_today || freeRent?.is_free_today);
 
   return (
     <div className="px-5 pt-6 space-y-4" data-testid="driver-payments">
       <h1 className="text-2xl font-extrabold text-slate-900">Payments</h1>
+
+      {isTodayFree && (
+        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 flex items-start gap-3 shadow-sm" data-testid="free-rent-payment-banner">
+          <Sparkles className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-bold text-sm">Today is a Free Rent Day! (₹0)</div>
+            <div className="text-xs text-emerald-800 mt-0.5">
+              {freeRent?.reason || "Launch day celebration — daily rent is waived for today."}
+            </div>
+          </div>
+        </div>
+      )}
       {items === null ? (
         <div className="space-y-3">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-20 rounded-3xl bg-slate-100 animate-pulse" />)}</div>
       ) : items.length === 0 ? (

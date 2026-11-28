@@ -182,7 +182,24 @@ async def audit(user, action, entity, entity_id, prev=None, new=None, driver_id=
 
 async def get_settings():
     s = await db.settings.find_one({"id": "global"}, P)
-    return s or {"id": "global", "allow_future_dates": False, "allow_multiple_per_date": False, "delayed_days": 1}
+    defaults = {
+        "id": "global",
+        "allow_future_dates": False,
+        "allow_multiple_per_date": False,
+        "delayed_days": 1,
+        "free_rent_enabled": False,
+        "free_rent_date": today_ist().isoformat(),
+        "free_rent_until": True,
+        "free_rent_reason": "App Launch Celebration - Free Rent Day!",
+        "free_rent_image_fid": None,
+        "free_rent_image_url": None,
+    }
+    if not s:
+        return defaults
+    for k, v in defaults.items():
+        if k not in s:
+            s[k] = v
+    return s
 
 
 # ---------- models ----------
@@ -211,6 +228,12 @@ class SettingsIn(BaseModel):
     allow_future_dates: bool
     allow_multiple_per_date: bool
     delayed_days: int = Field(ge=0, le=30)
+    free_rent_enabled: bool = False
+    free_rent_date: Optional[str] = None
+    free_rent_until: bool = True
+    free_rent_reason: Optional[str] = "App Launch Celebration - Free Rent Day!"
+    free_rent_image_fid: Optional[str] = None
+    free_rent_image_url: Optional[str] = None
 
 
 class DriverIn(BaseModel):
@@ -1473,6 +1496,10 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
         by_date.setdefault(t["payment_date"], []).append(t)
     rs, today = rent_start(drv), today_ist()
     free = set(drv.get("rent_free_dates") or [])
+    free_enabled = bool(settings.get("free_rent_enabled"))
+    free_date_str = settings.get("free_rent_date") or today.isoformat()
+    free_until = bool(settings.get("free_rent_until", True))
+    free_reason = settings.get("free_rent_reason") or "No Rent Day"
     adj_dates = {a["date"] for a in drv.get("adjustments") or []}
     day_statuses = drv.get("day_statuses") or {}
     ym_prefix = f"{year:04d}-{month:02d}"
@@ -1494,6 +1521,14 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
         approved = sum(t["amount"] for t in active if t["status"] == "approved")
         ds_info = day_statuses.get(ds)
 
+        is_global_free = False
+        if free_enabled:
+            try:
+                free_d_obj = date.fromisoformat(free_date_str)
+                is_global_free = (d <= free_d_obj) if free_until else (ds == free_date_str)
+            except Exception:
+                is_global_free = False
+
         if is_joining:
             # Joining date: NO rent charged, displays gray
             status = "joining" if not active else ("verified" if approved else "pending")
@@ -1505,18 +1540,22 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
             status = "rejected"
         elif ds_info and ds_info.get("no_ride"):
             status = ds_info["type"]
+        elif is_global_free:
+            status = "rent_free"
         else:
             status = "none"
 
         disabled, reason = False, None
-        if ds < rs and not is_joining:
+        if is_global_free:
+            reason = free_reason
+        elif ds < rs and not is_joining:
             disabled, reason = True, "Before rent start date"
         elif d > today and not settings["allow_future_dates"] and not day_txns:
             disabled, reason = True, "Future date"
         days.append({
             "date": ds, "status": status, "disabled": disabled, "reason": reason,
             "is_joining": is_joining,
-            "rent_free": is_joining or (ds in free), "adjusted": ds in adj_dates,
+            "rent_free": is_joining or (ds in free) or is_global_free, "adjusted": ds in adj_dates,
             "day_status": ds_info,
             "amount": sum(t["amount"] for t in active) if active else (day_txns[-1]["amount"] if day_txns else 0),
             "txns": [{k: t.get(k) for k in ["id", "amount", "status", "utr", "method", "is_split", "submitted_by_name",
@@ -2251,6 +2290,26 @@ async def get_file(fid: str, user=Depends(current_user)):
         raise HTTPException(404, "File content not found on disk")
     return Response(content=data, media_type=rec.get("content_type") or "image/jpeg",
                     headers={"Content-Disposition": 'inline; filename="%s"' % ((rec.get("original_filename") or "screenshot").encode("ascii", "ignore").decode().replace('"', '') or "screenshot")})
+
+
+@api.get("/public/files/{fid}")
+async def get_public_file(fid: str):
+    rec = await db.files.find_one({"id": fid, "is_deleted": False}, P)
+    if not rec:
+        raise HTTPException(404, "File not found")
+    try:
+        data, _ = await asyncio.to_thread(storage.get_object, rec["storage_path"])
+    except Exception:
+        raise HTTPException(404, "File content not found on disk")
+    return Response(
+        content=data,
+        media_type=rec.get("content_type") or "image/jpeg",
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "Access-Control-Allow-Origin": "*",
+            "Content-Disposition": 'inline; filename="%s"' % ((rec.get("original_filename") or "image").encode("ascii", "ignore").decode().replace('"', '') or "image")
+        }
+    )
 
 
 # ---------- fake & duplicate screenshot alerts management ----------
@@ -3250,6 +3309,7 @@ def _driver_day_due(drv, ds):
 
 async def _driver_account(drv):
     today = today_ist()
+    today_str = today.isoformat()
     join = drv.get("joining_date")
     start = date.fromisoformat(rent_start(drv)) if (drv.get("rent_start_date") or drv.get("handover_date") or join) else today
     if join:
@@ -3257,6 +3317,30 @@ async def _driver_account(drv):
     free = set(drv.get("rent_free_dates") or [])
     if join:
         free.add(join)
+
+    settings = await get_settings()
+    free_enabled = bool(settings.get("free_rent_enabled"))
+    free_date_str = settings.get("free_rent_date") or today_str
+    free_until = bool(settings.get("free_rent_until", True))
+    free_reason = settings.get("free_rent_reason") or "No Rent Day"
+    free_image_url = settings.get("free_rent_image_url") or ""
+
+    is_today_free = False
+    if free_enabled:
+        try:
+            free_date_obj = date.fromisoformat(free_date_str)
+            if free_until:
+                cur = min(start, today)
+                while cur <= min(today, free_date_obj):
+                    free.add(cur.isoformat())
+                    cur += timedelta(days=1)
+                is_today_free = (today <= free_date_obj)
+            else:
+                free.add(free_date_str)
+                is_today_free = (today_str == free_date_str)
+        except Exception as e:
+            logger.error("Error parsing free rent date: %s", e)
+
     txns = await db.transactions.find({"driver_id": drv["id"], "status": {"$ne": "rejected"}},
                                       {"_id": 0, "payment_date": 1, "amount": 1}).to_list(20000)
     paid = {}
@@ -3292,8 +3376,7 @@ async def _driver_account(drv):
 
     # Daily App Rental: Drivers pay only today's rent on a daily basis to use the app.
     # Old past pending rent days are never forced or demanded on app startup.
-    today_str = today.isoformat()
-    today_is_free = today_str in free
+    today_is_free = (today_str in free) or is_today_free
     today_due = 0.0 if today_is_free else _driver_day_due(drv, today_str)
     today_paid_amt = paid.get(today_str, 0.0)
     today_short = max(round(today_due - today_paid_amt, 2), 0.0) if not today_is_free else 0.0
@@ -3319,6 +3402,11 @@ async def _driver_account(drv):
         "rent_popup_locked": False,
         "historical_rent_due": due,
         "historical_unpaid_dates": unpaid,
+        "is_free_today": today_is_free,
+        "free_rent_active": is_today_free,
+        "free_rent_reason": free_reason if is_today_free else None,
+        "free_rent_image_url": free_image_url if is_today_free else None,
+        "free_rent_date": free_date_str if is_today_free else None,
     }
 
 
@@ -3333,8 +3421,31 @@ def _driver_rental(drv):
 
 @api.get("/driver/me")
 async def driver_me(drv=Depends(current_app_driver)):
-    today = today_ist().isoformat()
+    today_dt = today_ist()
+    today_str = today_dt.isoformat()
     suspended = drv.get("status") == "Suspended"
+
+    settings = await get_settings()
+    free_enabled = bool(settings.get("free_rent_enabled"))
+    free_date_str = settings.get("free_rent_date") or today_str
+    free_until = bool(settings.get("free_rent_until", True))
+    is_free_today = False
+    if free_enabled:
+        try:
+            free_date_obj = date.fromisoformat(free_date_str)
+            is_free_today = (today_dt <= free_date_obj) if free_until else (today_str == free_date_str)
+        except Exception:
+            is_free_today = False
+
+    free_rent_info = {
+        "enabled": free_enabled,
+        "is_free_today": is_free_today,
+        "date": free_date_str,
+        "reason": settings.get("free_rent_reason") or "App Launch Celebration - Free Rent Day!",
+        "image_url": settings.get("free_rent_image_url") or "",
+        "banner_url": settings.get("free_rent_image_url") or "",
+    }
+
     return {
         "driver": {
             "id": drv["id"], "driver_code": drv.get("driver_code"), "name": drv.get("name"),
@@ -3349,10 +3460,11 @@ async def driver_me(drv=Depends(current_app_driver)):
             "paid_leaves": drv.get("paid_leaves", []),
         },
         "rental": _driver_rental(drv), "account": await _driver_account(drv), "deposit": None,
+        "free_rent": free_rent_info,
         "admin_block": "temporary" if suspended else None,
         "admin_block_reason": (drv.get("app_admin_block_reason") or "Suspended by Route39") if suspended else None,
         "week_off": None, "package_due": None,
-        "checked_in_today": bool((drv.get("app_checkins") or {}).get(today, {}).get("check_in")),
+        "checked_in_today": bool((drv.get("app_checkins") or {}).get(today_str, {}).get("check_in")),
     }
 
 
