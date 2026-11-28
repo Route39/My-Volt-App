@@ -3,6 +3,7 @@ import io
 import os
 import re
 import uuid
+import hashlib
 import logging
 from contextlib import suppress
 from datetime import datetime, timezone, timedelta, date, time
@@ -2251,6 +2252,36 @@ async def get_file(fid: str, user=Depends(current_user)):
     return Response(content=data, media_type=rec.get("content_type") or "image/jpeg",
                     headers={"Content-Disposition": 'inline; filename="%s"' % ((rec.get("original_filename") or "screenshot").encode("ascii", "ignore").decode().replace('"', '') or "screenshot")})
 
+
+# ---------- fake & duplicate screenshot alerts management ----------
+@api.get("/fake-screenshots")
+async def list_fake_screenshots(status: Optional[str] = None, user=Depends(current_user)):
+    q = {}
+    if status and status != "all":
+        q["status"] = status
+    items = await db.fake_screenshots.find(q, P).sort("created_at", DESCENDING).to_list(500)
+    return {"items": items, "total": len(items)}
+
+
+@api.get("/fake-screenshots/unresolved")
+async def get_unresolved_fake_screenshots(user=Depends(current_user)):
+    count = await db.fake_screenshots.count_documents({"status": "pending"})
+    latest = await db.fake_screenshots.find_one({"status": "pending"}, P, sort=[("created_at", DESCENDING)])
+    return {"count": count, "latest": latest}
+
+
+@api.post("/fake-screenshots/{aid}/resolve")
+async def resolve_fake_screenshot(aid: str, user=Depends(current_user)):
+    rec = await db.fake_screenshots.find_one({"id": aid})
+    if not rec:
+        raise HTTPException(404, "Alert not found")
+    await db.fake_screenshots.update_one(
+        {"id": aid},
+        {"$set": {"status": "resolved", "resolved_at": now_iso(), "resolved_by": user.get("name", user.get("id"))}}
+    )
+    await audit(user, "Fake screenshot alert resolved", "fake_screenshot", aid, "pending", "resolved", rec.get("driver_id"))
+    return {"ok": True, "id": aid}
+
                     # ---------- payment screenshot scan (offline OCR: checks it is a payment receipt + reads the UTR) ----------
 import tempfile
 import threading as _threading
@@ -3354,6 +3385,14 @@ async def driver_payment_receipt(payment_id: str = _Form(...), image: UploadFile
     if not dates:
         await db.driver_payment_orders.update_one({"id": payment_id}, {"$set": {"status": "cancelled"}})
         raise HTTPException(400, "These days are already paid. Please refresh the app.")
+    file_sha256 = hashlib.sha256(data).hexdigest()
+    # Check for duplicate image file previously uploaded by any driver
+    dup_file = await db.files.find_one({"sha256": file_sha256, "is_deleted": {"$ne": True}}, P)
+    if not dup_file:
+        prior_file_txn = await db.transactions.find_one({"file_sha256": file_sha256, "status": {"$ne": "rejected"}}, P)
+        if prior_file_txn and prior_file_txn.get("file_id"):
+            dup_file = {"id": prior_file_txn["file_id"], "owner_driver_id": prior_file_txn.get("driver_id")}
+
     try:
         scan = await asyncio.wait_for(asyncio.to_thread(_scan_payment_screenshot_sync, data, ext), timeout=60)
     except Exception as e:
@@ -3362,17 +3401,106 @@ async def driver_payment_receipt(payment_id: str = _Form(...), image: UploadFile
     if scan.get("is_payment") is False:
         raise HTTPException(400, "This image does not look like a payment receipt. Please upload a valid UPI payment screenshot.")
     utr = (scan.get("utr") or "").strip().upper()
-    if len(_utr_key(utr)) < 6:
+    if len(_utr_key(utr)) < 6 and not dup_file:
         raise HTTPException(400, "Could not read a valid UTR from screenshot. Please upload a clearer payment receipt showing the UTR.")
-    dup = await find_duplicate_utr(utr)
-    if dup:
-        raise HTTPException(409, "This payment screenshot was already submitted. Please upload the new payment.")
+    dup_utr = await find_duplicate_utr(utr) if utr and len(_utr_key(utr)) >= 6 else None
+
+    # Duplicate Screenshot OR Duplicate UTR detected -> Block and alert admin immediately!
+    if dup_file or dup_utr:
+        # Save offending screenshot for admin evidence
+        fake_storage_path = f"{APP_NAME}/screenshots/fake-alerts/{drv['id']}/{uuid.uuid4()}.{ext}"
+        fake_res = await asyncio.to_thread(storage.put_object, fake_storage_path, data, ALLOWED[ext])
+        fake_fid = str(uuid.uuid4())
+        await db.files.insert_one({
+            "id": fake_fid, "storage_path": fake_res["path"], "content_type": ALLOWED[ext],
+            "original_filename": image.filename, "size": len(data), "uploaded_by": "driver-app-fake",
+            "owner_driver_id": drv["id"], "sha256": file_sha256, "is_deleted": False, "created_at": now_iso()
+        })
+
+        orig_driver_name = "Another Driver"
+        orig_driver_code = ""
+        orig_driver_phone = ""
+        orig_file_id = None
+        orig_txn_id = None
+        orig_date = None
+
+        if dup_file:
+            orig_file_id = dup_file.get("id")
+            t = await db.transactions.find_one({"file_id": orig_file_id})
+            if t:
+                orig_txn_id = t.get("id")
+                orig_date = t.get("payment_date")
+                orig_driver_name = t.get("driver_name", orig_driver_name)
+                orig_driver_code = t.get("driver_code", orig_driver_code)
+            if dup_file.get("owner_driver_id"):
+                od = await db.drivers.find_one({"id": dup_file["owner_driver_id"]})
+                if od:
+                    orig_driver_name = od.get("name", orig_driver_name)
+                    orig_driver_code = od.get("driver_code", orig_driver_code)
+                    orig_driver_phone = od.get("mobile", "")
+            reason_type = "duplicate_image"
+            reason_label = "Duplicate Screenshot File (Identical image already uploaded)"
+        else:
+            orig_txn_id = dup_utr.get("id")
+            orig_file_id = dup_utr.get("file_id")
+            orig_date = dup_utr.get("payment_date")
+            orig_driver_name = dup_utr.get("driver_name", orig_driver_name)
+            orig_driver_code = dup_utr.get("driver_code", orig_driver_code)
+            if dup_utr.get("driver_id"):
+                od = await db.drivers.find_one({"id": dup_utr["driver_id"]})
+                if od:
+                    orig_driver_phone = od.get("mobile", "")
+            reason_type = "duplicate_utr"
+            reason_label = f"Duplicate UTR Number ({utr})"
+
+        alert_doc = {
+            "id": f"FAKE-{uuid.uuid4().hex[:8].upper()}",
+            "driver_id": drv["id"],
+            "driver_name": drv.get("name"),
+            "driver_code": drv.get("driver_code"),
+            "driver_phone": drv.get("mobile"),
+            "city": drv.get("city"),
+            "vehicle_no": drv.get("vehicle_no"),
+            "reason": reason_label,
+            "type": reason_type,
+            "utr": utr,
+            "fake_file_id": fake_fid,
+            "original_file_id": orig_file_id,
+            "original_txn_id": orig_txn_id,
+            "original_driver_name": orig_driver_name,
+            "original_driver_code": orig_driver_code,
+            "original_driver_phone": orig_driver_phone,
+            "original_date": orig_date,
+            "status": "pending",
+            "created_at": now_iso(),
+            "resolved_at": None,
+            "resolved_by": None,
+        }
+        await db.fake_screenshots.insert_one(alert_doc)
+
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()),
+            "type": "fake_screenshot",
+            "alert_id": alert_doc["id"],
+            "message": f"🚨 Fake Screenshot: Driver {drv.get('name')} ({drv.get('driver_code')}) uploaded a duplicate receipt! Original: {orig_driver_name}.",
+            "driver_id": drv["id"],
+            "payment_date": today_ist().isoformat(),
+            "read": False,
+            "created_at": now_iso()
+        })
+
+        # Reject submission completely
+        raise HTTPException(
+            409,
+            f"Submission Blocked: {reason_label}. This screenshot/UTR has already been submitted in the system. Duplicate submissions are not allowed."
+        )
+
     path = f"{APP_NAME}/screenshots/driver-app/{drv['id']}/{uuid.uuid4()}.{ext}"
     res = await asyncio.to_thread(storage.put_object, path, data, ALLOWED[ext])
     fid = str(uuid.uuid4())
     await db.files.insert_one({"id": fid, "storage_path": res["path"], "content_type": ALLOWED[ext],
                                "original_filename": image.filename, "size": len(data), "uploaded_by": "driver-app",
-                               "owner_driver_id": drv["id"], "is_deleted": False, "created_at": now_iso()})
+                               "owner_driver_id": drv["id"], "sha256": file_sha256, "is_deleted": False, "created_at": now_iso()})
     utr_store = utr
     veh = await db.vehicles.find_one({"vehicle_id": drv.get("current_vehicle_id")}, P) if drv.get("current_vehicle_id") else None
     total = 0.0
@@ -3382,6 +3510,8 @@ async def driver_payment_receipt(payment_id: str = _Form(...), image: UploadFile
         txn = {
             "id": f"TXN-APP-{uuid.uuid4().hex[:6].upper()}", "driver_id": drv["id"], "driver_name": drv["name"],
             "driver_code": drv.get("driver_code"), "vehicle_id": veh["vehicle_id"] if veh else None,
+            "vehicle_no": veh["reg_no"] if veh else drv.get("vehicle_no"), "city": drv["city"], "payment_date": d,
+            "amount": amt, "utr": utr_store, "method": "UPI", "file_id": fid, "file_sha256": file_sha256,
             "vehicle_no": veh["reg_no"] if veh else drv.get("vehicle_no"), "city": drv["city"], "payment_date": d,
             "amount": amt, "utr": utr_store, "method": "UPI", "file_id": fid,
             "remarks": "Paid from driver app",
