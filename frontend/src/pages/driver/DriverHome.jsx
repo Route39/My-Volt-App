@@ -441,7 +441,7 @@ export default function DriverHome() {
 
       {/* Shift Permission Modal ("Are you ready to use this app today?") */}
       {showStartPermission && (
-        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200" data-testid="start-permission-modal">
           <div className="bg-white w-full max-w-sm rounded-[2rem] p-6 shadow-2xl relative border border-slate-100 animate-in zoom-in-95 duration-200 text-center">
             
             <button 
@@ -549,8 +549,8 @@ export default function DriverHome() {
       {/* Attendance: check-in / check-out */}
       <DriverAttendance />
 
-      {/* Green Hero Card */}
-      <div className="rounded-[1.5rem] bg-gradient-to-br from-red-700 to-red-950 text-white p-6 shadow-xl relative overflow-hidden">
+      {/* Hero Card */}
+      <div className="rounded-[1.5rem] bg-gradient-to-br from-red-700 to-red-950 text-white p-6 shadow-xl relative overflow-hidden" data-testid="rental-card">
         <div className="absolute right-2 -bottom-2 w-36 h-32 pointer-events-none opacity-90 drop-shadow-xl flex items-center justify-center">
           <img 
             src={process.env.PUBLIC_URL + "/vehicle-auto.png"} 
@@ -791,7 +791,7 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false }) {
   const common = { driverName: driver?.name, driverPhone: driver?.phone, onClose: () => setPay(null), onDone: () => refresh() };
   return (
     <>
-      <PayModal open={pay === "daily"} kind="daily" title="Pay Today's Daily Rent" amount={account?.rent_due || 0}
+      <PayModal open={pay === "daily"} kind="daily" title="Pay Today's Daily Rent" amount={account?.rent_due || driver?.daily_rent || 750}
         dismissible={!lockRent}
         lines={[
           { label: `Today's Daily Rent (${fmtToday})`, value: inr(account?.rent_due || 0), strong: true }

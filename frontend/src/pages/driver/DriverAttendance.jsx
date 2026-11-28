@@ -161,8 +161,8 @@ export default function DriverAttendance() {
   // It stays closed for the rest of today and shows again on a new day.
   const todayKey = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const [dismissedDay, setDismissedDay] = useState(lastDismissedCheckInDay);
-  const autoOpen = mustCheckIn && dismissedDay !== todayKey;
-  const popup = mode || (autoOpen ? "in" : null);
+  const autoOpen = false;
+  const popup = mode;
   const closePopup = () => {
     if (busy) return;
     lastDismissedCheckInDay = todayKey;
