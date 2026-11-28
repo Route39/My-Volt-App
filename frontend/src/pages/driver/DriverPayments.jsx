@@ -42,17 +42,7 @@ export default function DriverPayments() {
 
   return (
     <div className="px-5 pt-6 space-y-4" data-testid="driver-payments">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-extrabold text-slate-900">Payments</h1>
-        <button
-          onClick={() => setPay("daily")}
-          data-testid="driver-submit-payment-btn"
-          className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-all shadow-sm flex items-center gap-1.5"
-        >
-          <PlusCircle className="w-3.5 h-3.5" />
-          <span>{isSalary ? "Submit Collection" : isCommission ? "Submit Commission" : "Submit Payment"}</span>
-        </button>
-      </div>
+      <h1 className="text-2xl font-extrabold text-slate-900">Payments</h1>
 
       {isTodayFree && (
         <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 flex items-start gap-3 shadow-sm" data-testid="free-rent-payment-banner">

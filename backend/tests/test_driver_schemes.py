@@ -119,12 +119,14 @@ def run_tests():
     # Test salary driver submitting daily collection receipt with custom amount (e.g. ₹1350)
     pid = coll_order.json()["payment_id"]
     from PIL import Image, ImageDraw
-    import io
+    import io, uuid
+    unique_run = uuid.uuid4().hex[:8]
+    unique_utr = f"432{uuid.uuid4().int % 1000000000:09d}"
     img = Image.new("RGB", (600, 800), color=(255, 255, 255))
     d = ImageDraw.Draw(img)
-    d.text((50, 50), "Paid successfully to Route39", fill=(0, 0, 0))
+    d.text((50, 50), f"Paid successfully to Route39 - {unique_run}", fill=(0, 0, 0))
     d.text((50, 100), "₹1,350.00", fill=(0, 0, 0))
-    d.text((50, 150), "UPI Transaction ID: 432198765432", fill=(0, 0, 0))
+    d.text((50, 150), f"UPI Transaction ID: {unique_utr}", fill=(0, 0, 0))
     d.text((50, 200), "Payment Status: Completed / Success", fill=(0, 0, 0))
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -132,8 +134,8 @@ def run_tests():
 
     receipt_resp = session.post(
         f"{BASE_URL}/driver/payments/receipt",
-        data={"payment_id": pid, "amount_input": 1350.0, "utr_input": "432198765432"},
-        files={"image": ("test_salary_receipt.png", fake_png, "image/png")},
+        data={"payment_id": pid, "amount_input": 1350.0, "utr_input": unique_utr},
+        files={"image": (f"salary_receipt_{unique_run}.png", fake_png, "image/png")},
         headers=drv_headers
     )
     assert receipt_resp.status_code == 200, f"Receipt upload failed: {receipt_resp.text}"

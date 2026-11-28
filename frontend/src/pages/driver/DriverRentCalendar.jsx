@@ -244,7 +244,9 @@ export default function DriverRentCalendar() {
               <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-200">
                 <span className="text-slate-600 font-medium">Daily Rent / Plan:</span>
                 <span className="font-black text-sm text-slate-900">
-                  {selectedDay.payment_type === "salary" ? (
+                  {selectedDay.status === "before_joining" ? (
+                    <span className="text-slate-500 font-bold">₹0 (Before Joining)</span>
+                  ) : selectedDay.payment_type === "salary" ? (
                     <span className="text-emerald-700 font-extrabold">Salary Plan (₹0 Rent)</span>
                   ) : selectedDay.payment_type === "commission" ? (
                     <span className="text-blue-700 font-extrabold">Commission Plan</span>
@@ -256,7 +258,11 @@ export default function DriverRentCalendar() {
                 </span>
               </div>
 
-              {selectedDay.is_free ? (
+              {selectedDay.status === "before_joining" ? (
+                <div className="rounded-xl bg-slate-100 border border-slate-200 p-2.5 text-xs text-slate-600 font-medium">
+                  Driver had not yet joined Route39 on this date. Vehicle rent starts strictly on the day after joining date.
+                </div>
+              ) : selectedDay.is_free ? (
                 <div className="rounded-xl bg-purple-100/70 border border-purple-200 p-2.5 space-y-1">
                   <div className="text-xs font-bold text-purple-900 flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-purple-700" />
@@ -316,6 +322,7 @@ export default function DriverRentCalendar() {
 
             {days.map((d) => {
               const isSel = selectedDay?.date === d.date;
+              const isBeforeJoining = d.status === "before_joining";
               const isFree = d.status === "rent_free" || d.is_free;
               const isPaid = d.status === "paid" || d.status === "verified";
               const isDue = d.status === "due";
@@ -330,7 +337,9 @@ export default function DriverRentCalendar() {
                   className={`h-10 rounded-xl relative flex flex-col items-center justify-center font-bold text-xs transition-all ${
                     isSel ? "ring-2 ring-red-500 scale-105 shadow-md z-10" : ""
                   } ${
-                    isFree
+                    isBeforeJoining
+                      ? "bg-slate-50 text-slate-400 border border-slate-100 opacity-60"
+                      : isFree
                       ? "bg-purple-100 text-purple-900 border border-purple-300"
                       : isPaid
                       ? "bg-emerald-100 text-emerald-900 border border-emerald-300"

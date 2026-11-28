@@ -19,7 +19,7 @@ from fastapi import FastAPI, APIRouter, Query, Header, HTTPException, UploadFile
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument, UpdateOne
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 import bcrypt
@@ -297,11 +297,18 @@ class VehicleIn(BaseModel):
     reg_no: str = Field(min_length=4)
     city: str = Field(min_length=2)
     vehicle_type: str = ""
-    vin: str = ""
+    vin: str = Field("", max_length=12)
     rental_ends: str = ""
     rental_status: str = ""
     status: Literal["Active", "Inactive", "Maintenance"] = "Active"
     details: str = ""
+
+    @field_validator("vin", mode="before")
+    def clean_vin(cls, v):
+        if not v:
+            return ""
+        s = re.sub(r"[^A-Za-z0-9]", "", str(v).strip().upper())
+        return s[:12]
 
 
 class AssignIn(BaseModel):
@@ -855,7 +862,8 @@ async def insert_vehicle(reg_no, city, vehicle_type="", status="Active", details
         raise HTTPException(400, "Registration number is required")
     if await db.vehicles.find_one({"reg_key": rk}):
         raise HTTPException(409, f"A vehicle with registration {reg_no.upper()} already exists")
-    vin_clean = vin.strip().upper() if vin else ""
+    vin_raw = vin.strip().upper() if vin else ""
+    vin_clean = re.sub(r"[^A-Za-z0-9]", "", vin_raw)[:12] if vin_raw and vin_raw not in ("—", "(BLANK)", "NONE", "N/A") else vin_raw
     if vin_clean and vin_clean not in ("", "—", "(BLANK)"):
         existing_vin = await db.vehicles.find_one({"vin": vin_clean})
         if existing_vin:
@@ -1029,7 +1037,7 @@ async def update_vehicle(vid: str, body: VehicleIn, user=Depends(require("staff"
         **dump,
         "reg_no": stored_reg,
         "reg_key": reg_key(stored_reg),
-        "vin": (body.vin or "").strip().upper(),
+        "vin": re.sub(r"[^A-Za-z0-9]", "", (body.vin or "").strip().upper())[:12] if (body.vin or "").strip() not in ("", "—", "(BLANK)", "NONE", "N/A") else (body.vin or "").strip().upper(),
         "rental_ends": (body.rental_ends or "").strip(),
     }
     if new["reg_key"] != old["reg_key"] and await db.vehicles.find_one({"reg_key": new["reg_key"], "vehicle_id": {"$ne": vid}}):
@@ -3323,6 +3331,19 @@ async def driver_logout(response: Response):
 
 # ---------- driver app: rent account (computed from MyVolt rent rules) ----------
 def _driver_day_due(drv, ds):
+    join = drv.get("joining_date")
+    if join:
+        try:
+            join_dt = date.fromisoformat(join)
+            calc_start = (join_dt + timedelta(days=1)).isoformat()
+            if ds < calc_start:
+                return 0.0
+        except Exception:
+            pass
+    rs = rent_start(drv)
+    if ds < rs:
+        return 0.0
+
     ptype = drv.get("payment_type") or "rent"
     if ptype == "salary":
         return 0.0
@@ -3407,7 +3428,7 @@ async def _driver_account(drv):
         app_unpaid_dates = []
         app_rent_by_date = {}
     elif ptype == "commission":
-        today_is_free = (today_str in free) or is_today_free
+        today_is_free = (today_str in free) or is_today_free or (today < start)
         today_due = 0.0 if today_is_free else _driver_day_due(drv, today_str)
         today_paid_amt = paid.get(today_str, 0.0)
         today_short = max(round(today_due - today_paid_amt, 2), 0.0) if not today_is_free else 0.0
@@ -3416,7 +3437,7 @@ async def _driver_account(drv):
         app_unpaid_dates = [today_str] if today_short > 0 else []
         app_rent_by_date = {today_str: today_short} if today_short > 0 else {}
     else:
-        today_is_free = (today_str in free) or is_today_free
+        today_is_free = (today_str in free) or is_today_free or (today < start)
         today_due = 0.0 if today_is_free else _driver_day_due(drv, today_str)
         today_paid_amt = paid.get(today_str, 0.0)
         today_short = max(round(today_due - today_paid_amt, 2), 0.0) if not today_is_free else 0.0
@@ -4068,6 +4089,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
     for i in range(last.day):
         d = first + timedelta(days=i)
         ds = d.isoformat()
+        is_before_joining = bool(joining_date_str and ds < joining_date_str)
         is_joining = bool(joining_date_str and ds == joining_date_str)
         day_txns = by_date.get(ds, [])
         active = [t for t in day_txns if t["status"] != "rejected"]
@@ -4078,7 +4100,10 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         pt = drv.get("payment_type") or "rent"
         daily_rent = float(drv.get("daily_rent", 0.0) or 0.0) if pt == "rent" else 0.0
 
-        if is_joining:
+        if is_before_joining:
+            status = "before_joining"
+            status_label = "Before Joining (No Rent)"
+        elif is_joining:
             status = "joining" if not active else ("verified" if approved else "pending")
             status_label = "Joining Day (Free)"
         elif is_global_free or (ds in free):
@@ -4112,8 +4137,10 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             status = "upcoming"
             status_label = "Upcoming"
 
-        day_reason = free_reason if is_global_free else (
-            rejected[-1].get("rejection_reason") if (status == "rejected" and rejected) else (drv.get("day_statuses") or {}).get(ds, {}).get("reason")
+        day_reason = "Before joining date" if is_before_joining else (
+            free_reason if is_global_free else (
+                rejected[-1].get("rejection_reason") if (status == "rejected" and rejected) else (drv.get("day_statuses") or {}).get(ds, {}).get("reason")
+            )
         )
 
         days.append({
@@ -4123,9 +4150,9 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             "status": status,
             "status_label": status_label,
             "payment_type": pt,
-            "is_free": is_joining or is_global_free or (ds in free) or (pt == "salary"),
+            "is_free": is_before_joining or is_joining or is_global_free or (ds in free) or (pt == "salary"),
             "amount": sum(t["amount"] for t in active) if active else 0,
-            "daily_rate": 0 if (is_joining or is_global_free or (ds in free) or pt == "salary") else daily_rent,
+            "daily_rate": 0 if (is_before_joining or is_joining or is_global_free or (ds in free) or pt == "salary") else daily_rent,
             "reason": day_reason,
             "rejection_reason": rejected[-1].get("rejection_reason") if rejected else None
         })

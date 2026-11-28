@@ -88,8 +88,21 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
             <Input required value={f.reg_no} onChange={set("reg_no")} placeholder="e.g. KA51AJ2624" className="font-mono" data-testid="vehicle-form-reg" />
           </div>
           <div className="space-y-1">
-            <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">VIN NUMBER</Label>
-            <Input value={f.vin} onChange={set("vin")} placeholder="e.g. MBX0007EF2B266083" className="font-mono uppercase" data-testid="vehicle-form-vin" />
+            <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex justify-between">
+              <span>VIN NUMBER</span>
+              <span className="text-[10px] text-muted-foreground font-normal lowercase">{f.vin ? `${f.vin.length}/12` : "max 12 alphanumeric"}</span>
+            </Label>
+            <Input
+              value={f.vin}
+              onChange={(e) => {
+                const clean = e.target.value.replace(/[^A-Za-z0-9]/g, "").slice(0, 12).toUpperCase();
+                setF((prev) => ({ ...prev, vin: clean }));
+              }}
+              maxLength={12}
+              placeholder="e.g. MBX007EF2B26 (12 chars)"
+              className="font-mono uppercase"
+              data-testid="vehicle-form-vin"
+            />
           </div>
           <div className="space-y-1">
             <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">CITY</Label>

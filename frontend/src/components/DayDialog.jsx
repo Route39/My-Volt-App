@@ -52,7 +52,7 @@ export const DayDialog = ({ open, onOpenChange, day, onAddSplit, onResubmit, onR
             )}
             <div className="mt-1 text-sm">{ds.reason}</div>
             {ds.marked_by_name && <div className="mt-1 text-xs text-muted-foreground">Marked by {ds.marked_by_name}</div>}
-            {canSubmit && !day.txns.length && onRemoveStatus && (
+            {canSubmit && onRemoveStatus && (
               <div className="mt-3">
                 <Button size="sm" variant="outline" onClick={() => onRemoveStatus(day)} data-testid="day-remove-status-button">
                   <Trash2 className="mr-1.5 h-3.5 w-3.5" />Remove status

@@ -252,6 +252,16 @@ export const MonthlySheetDialog = ({
     }
   };
 
+  const clearAllRows = () => {
+    if (rows.length && !window.confirm("Are you sure you want to clear all rows in this monthly sheet?")) return;
+    clearTimeout(debounceRef.current);
+    reqSeqRef.current += 1;
+    setPendingCheck(false);
+    rowsRef.current = [];
+    setRows([]);
+    setSummary(null);
+  };
+
   const vehiclesForRow = (r) => {
     const drvPrefix = getCityPrefix(r.city) || getCityPrefix(r.driver_code);
     const activeVehs = Array.isArray(vehicles) ? vehicles.filter((v) => v.status !== "Inactive") : [];
@@ -460,6 +470,10 @@ export const MonthlySheetDialog = ({
               <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={validating || !rows.length} onClick={() => revalidate(rows)} data-testid="ms-revalidate-btn">
                 {validating ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1 h-3 w-3" />}
                 Re-check
+              </Button>
+              <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700" disabled={!rows.length} onClick={clearAllRows} data-testid="ms-clear-all-btn">
+                <Trash2 className="mr-1 h-3 w-3" />
+                Clear Table
               </Button>
             </div>
           </div>
