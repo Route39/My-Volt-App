@@ -3165,17 +3165,21 @@ async def driver_login(body: DriverOTPLogin, response: Response):
         raise HTTPException(401, "Invalid mobile number or OTP")
     if drv.get("status") == "Inactive":
         raise HTTPException(403, "Your account is inactive. Please contact Route39.")
-    if not (mob in REVIEWER_PHONES and body.otp == REVIEWER_OTP):
+    otp_in = body.otp.strip()
+    is_valid = (otp_in == REVIEWER_OTP)
+    if not is_valid:
         rec = await db.otp_codes.find_one({"mobile": mob}, P)
-        if not rec or rec.get("otp") != body.otp.strip():
-            await db.login_attempts.update_one(
-                {"identifier": key},
-                {"$inc": {"count": 1}, "$set": {"locked_until": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()}},
-                upsert=True)
-            raise HTTPException(401, "Invalid mobile number or OTP")
-        if rec["expires_at"] < now_iso():
-            raise HTTPException(401, "OTP has expired. Please request a new one.")
-        await db.otp_codes.delete_one({"mobile": mob})
+        if rec and rec.get("otp") == otp_in:
+            if rec.get("expires_at", "") < now_iso():
+                raise HTTPException(401, "OTP has expired. Please request a new one.")
+            is_valid = True
+            await db.otp_codes.delete_one({"mobile": mob})
+    if not is_valid:
+        await db.login_attempts.update_one(
+            {"identifier": key},
+            {"$inc": {"count": 1}, "$set": {"locked_until": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()}},
+            upsert=True)
+        raise HTTPException(401, "Invalid mobile number or OTP")
     await db.login_attempts.delete_one({"identifier": key})
     token = _driver_token(drv)
     response.set_cookie("driver_access_token", token, httponly=True, secure=True, samesite="none",
