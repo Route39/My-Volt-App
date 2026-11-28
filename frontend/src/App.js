@@ -1,128 +1,117 @@
 import { useEffect } from "react";
 import "@/App.css";
-import { BrowserRouter, Routes, Route, Navigate, useLocation, Outlet } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
+import { Loader2, Lock } from "lucide-react";
 import { Toaster } from "@/components/ui/sonner";
-import { AuthProvider, useAuth } from "@/context/AuthContext";
-import { AppProvider } from "@/context/AppContext";
-import AppShell from "@/components/layout/AppShell";
-import { Loader2 } from "lucide-react";
-
-import { Capacitor } from "@capacitor/core";
-import Login from "@/pages/Login";
-import Dashboard from "@/pages/Dashboard";
-import Fleet from "@/pages/Fleet";
-import VehicleProfile from "@/pages/VehicleProfile";
-import Drivers from "@/pages/Drivers";
-import DriverProfile from "@/pages/DriverProfile";
-import Rentals from "@/pages/Rentals";
-import RentalCreate from "@/pages/RentalCreate";
-import RentalProfile from "@/pages/RentalProfile";
-import ServiceRequests from "@/pages/ServiceRequests";
-import VehicleService from "@/pages/VehicleService";
-import Locations from "@/pages/Locations";
-import Incidents from "@/pages/Incidents";
-import Packages from "@/pages/Packages";
-import Settings from "@/pages/Settings";
-import KycApprovals from "@/pages/KycApprovals";
-// import OdometerApprovals from "@/pages/OdometerApprovals";
-import PlatformApp from "@/pages/platform/PlatformApp";
-import DriverApp from "@/pages/driver/DriverApp";
-import DailyCollection from "@/pages/DailyCollection";
+import { UserProvider, useUser } from "@/context/UserContext";
+import { Shell as AppShell } from "@/components/Shell";
+import LoginPage from "@/pages/LoginPage";
+import CalendarPage from "@/pages/CalendarPage";
+import VerificationPage from "@/pages/VerificationPage";
+import TransactionDetailPage from "@/pages/TransactionDetailPage";
+import HistoryPage from "@/pages/LedgerPage";
+import OverviewPage from "@/pages/OverviewPage";
+import AllDriversPage from "@/pages/AllDriversPage";
+import SettingsPage from "@/pages/SettingsPage";
+import HelpPage from "@/pages/HelpPage";
+import ReportsPage from "@/pages/ReportsPage";
+import DriversPage from "@/pages/DriversPage";
+import StaffPage from "@/pages/StaffPage";
+import VehiclesPage from "@/pages/VehiclesPage";
 import PrivacyPolicy from "@/pages/PrivacyPolicy";
-import Referrals from "@/pages/Referrals";
-import TeamDocuments from "@/pages/TeamDocuments";
-import PendingPayments from "@/pages/PendingPayments";
-import Attendance from "@/pages/Attendance";
+import DriverApp from "@/pages/driver/DriverApp";
+import { Capacitor } from "@capacitor/core";
 
-const FLEET_PATHS = ["/fleet", "/drivers", "/rentals", "/service-requests", "/vehicle-service", "/locations", "/incidents"];
+const ALL = ["staff", "accounts", "admin"];
 
-function Protected({ children }) {
-  const { user, loading } = useAuth();
-  if (loading || user === null)
-    return <div className="min-h-screen flex items-center justify-center bg-mv-bg"><Loader2 className="w-6 h-6 animate-spin text-mv-primary" /></div>;
-  if (!user) return <Navigate to="/login" replace />;
-  return <AppShell>{children}</AppShell>;
-}
-
-function ProtectedLayout() {
-  const { user, loading } = useAuth();
-  if (loading || user === null)
-    return <div className="min-h-screen flex items-center justify-center bg-mv-bg"><Loader2 className="w-6 h-6 animate-spin text-mv-primary" /></div>;
-  if (!user) return <Navigate to="/login" replace />;
-  return <AppShell><Outlet /></AppShell>;
-}
-
-function AdminOnly({ children }) {
-  const { user } = useAuth();
-  if (user?.role !== "admin") return <Navigate to="/dashboard" replace />;
-  return children;
-}
-
-function DashboardRouter() { return <Dashboard />; }
-
-function Shell() {
-  const { user, loading } = useAuth();
-  if (Capacitor.isNativePlatform() && !window.location.pathname.startsWith('/driver')) {
-    window.location.replace('/driver');
-    return null;
-  }
-  if (loading)
-    return <div className="min-h-screen flex items-center justify-center bg-mv-bg"><Loader2 className="w-6 h-6 animate-spin text-mv-primary" /></div>;
-  if (user && user.role === "platform_admin") return <PlatformApp />;
+const Guard = ({ roles, children }) => {
+  const { hasRole } = useUser();
+  if (hasRole(...roles)) return children;
   return (
-    <Routes>
-      <Route path="/login" element={user ? <Navigate to="/dashboard" replace /> : <Login />} />
+    <div className="grid min-h-[50vh] place-items-center text-center" data-testid="no-access">
+      <div>
+        <Lock className="mx-auto h-6 w-6 text-muted-foreground" />
+        <p className="mt-2 text-sm text-muted-foreground">Your role does not have access to this page.</p>
+      </div>
+    </div>
+  );
+};
+
+const AdminShell = () => {
+  const { user, loading } = useUser();
+  if (loading) {
+    return (
+      <div className="grid min-h-screen place-items-center bg-[#F4F6F8]">
+        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+  if (!user) {
+    return (
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/privacy" element={<PrivacyPolicy />} />
+        <Route path="*" element={<Navigate to="/login" replace />} />
+      </Routes>
+    );
+  }
+  return (
+    <Routes key={user.id}>
+      <Route path="/login" element={<Navigate to="/" replace />} />
       <Route path="/privacy" element={<PrivacyPolicy />} />
-      <Route path="/" element={<Navigate to="/dashboard" replace />} />
-      <Route element={<ProtectedLayout />}>
-      <Route path="/dashboard" element={<Dashboard />} />
-      <Route path="/settings" element={<Settings />} />
-      <Route path="/kyc" element={<KycApprovals />} />
-      {/* <Route path="/odometer" element={<OdometerApprovals />} /> */}
-
-      {/* Fleet (Route39) */}
-      <Route path="/fleet" element={<Fleet />} />
-      <Route path="/fleet/:id" element={<VehicleProfile />} />
-      <Route path="/drivers" element={<Drivers />} />
-      <Route path="/drivers/:id" element={<DriverProfile />} />
-      <Route path="/rentals" element={<Rentals />} />
-      <Route path="/rentals/new" element={<RentalCreate />} />
-      <Route path="/rentals/:id" element={<RentalProfile />} />
-      <Route path="/daily-collection" element={<DailyCollection />} />
-      <Route path="/attendance" element={<Attendance />} />
-      <Route path="/service-requests" element={<ServiceRequests />} />
-      <Route path="/vehicle-service" element={<VehicleService />} />
-      <Route path="/incidents" element={<Incidents />} />
-      <Route path="/packages" element={<Packages />} />
-      <Route path="/referrals" element={<Referrals />} />
-      <Route path="/team-documents" element={<TeamDocuments />} />
-      <Route path="/pending-payments" element={<PendingPayments />} />
-
+      <Route element={<AppShell />}>
+        <Route path="/" element={<Navigate to={{ accounts: "/verification", staff: "/board", admin: "/overview" }[user.role] || "/overview"} replace />} />
+        <Route path="/overview" element={<OverviewPage />} />
+        <Route path="/board" element={<AllDriversPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/help" element={<HelpPage />} />
+        <Route path="/calendar" element={<CalendarPage />} />
+        <Route path="/verification" element={<Guard roles={["accounts", "admin"]}><VerificationPage /></Guard>} />
+        <Route path="/transactions/:id" element={<TransactionDetailPage />} />
+        <Route path="/history" element={<HistoryPage />} />
+        <Route path="/reports" element={<Guard roles={["accounts", "admin"]}><ReportsPage /></Guard>} />
+        <Route path="/drivers" element={<Guard roles={ALL}><DriversPage /></Guard>} />
+        <Route path="/vehicles" element={<Guard roles={ALL}><VehiclesPage /></Guard>} />
+        <Route path="/staff" element={<Guard roles={["admin"]}><StaffPage /></Guard>} />
+        {/* Legacy route redirects */}
+        <Route path="/dashboard" element={<Navigate to="/overview" replace />} />
+        <Route path="/fleet" element={<Navigate to="/vehicles" replace />} />
+        <Route path="/rentals" element={<Navigate to="/calendar" replace />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
-      <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>
   );
-}
+};
 
 function Root() {
   const loc = useLocation();
-  if (loc.pathname.startsWith("/driver/") || loc.pathname === "/driver") return <DriverApp />;
-  return <Shell />;
-}
 
-function App() {
+  useEffect(() => {
+    if (Capacitor.isNativePlatform() && !window.location.pathname.startsWith('/driver')) {
+      window.location.replace('/driver');
+    }
+  }, []);
+
+  if (loc.pathname.startsWith("/driver/") || loc.pathname === "/driver") {
+    return <DriverApp />;
+  }
+
+  if (loc.pathname === "/privacy") {
+    return <PrivacyPolicy />;
+  }
+
   return (
-    <div className="App">
-      <AuthProvider>
-        <AppProvider>
-          <BrowserRouter>
-            <Root />
-            <Toaster position="top-right" theme="light" richColors />
-          </BrowserRouter>
-        </AppProvider>
-      </AuthProvider>
-    </div>
+    <UserProvider>
+      <AdminShell />
+    </UserProvider>
   );
 }
 
-export default App;
+export default function App() {
+  return (
+    <BrowserRouter>
+      <Root />
+      <Toaster position="top-right" richColors />
+    </BrowserRouter>
+  );
+}
