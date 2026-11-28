@@ -42,37 +42,22 @@ export default function DriverHome() {
   const [odoImage, setOdoImage] = useState(null);
   const [odoLoading, setOdoLoading] = useState(false);
   const [odoError, setOdoError] = useState("");
-  // const [promptPayAfterTrip, setPromptPayAfterTrip] = useState(false);
+  
+  // Shift Permission Popup state ("Are you ready to use this app today?")
+  const [showStartPermission, setShowStartPermission] = useState(false);
+  const permissionDismissedRef = useRef(false);
 
-  // // After a trip ends, auto-open the "pay daily rent" popup if rent is due
-  // useEffect(() => {
-  //   if (promptPayAfterTrip && data && !data.driver?.active_trip_id) {
-  //     if ((data.account?.outstanding_amount || 0) > 0) setPay("daily");
-  //     setPromptPayAfterTrip(false);
-  //   }
-  // }, [promptPayAfterTrip, data]);  
   // Safe extraction for initial hook state
   const kycStatus = data?.driver?.kyc_status;
   const [showKycModal, setShowKycModal] = useState(false);
-  // After a trip ends (or whenever the driver is between trips with dues pending),
-  // auto-open the payment popup. Extra KM charges from the completed trip must be
-  // cleared first; only once those are settled does the daily rent popup for the
-  // upcoming trip appear. Only after both are paid can the next trip be started.
-  //
-  // dismissedRef remembers which exact charge (kind + amounts) the driver has
-  // already closed with "X", so this effect won't immediately reopen the same
-  // popup. It only re-opens automatically again if the charge itself changes
-  // (e.g. a new due amount, or a different kind becomes due).
+
   const dismissedRef = useRef({ kind: null, rentDue: null, extraKmDue: null });
 
-  // 12:00 noon (IST) rule: from noon until midnight an unpaid-rent popup cannot be closed and
-  // re-opens by itself. (afterNoon is re-checked every few seconds, so it flips exactly at 12:00 / 00:00.)
   const [afterNoon, setAfterNoon] = useState(() => istHour() >= 12);
   useEffect(() => {
     const t = setInterval(() => setAfterNoon(istHour() >= 12), 5000);
     return () => clearInterval(t);
   }, []);
-  const hasPastRent = Object.keys(data?.account?.rent_by_date || {}).some((k) => k < (data?.account?.today_date || ""));
   const rentMandatory = (data?.account?.rent_due || 0) > 0 && data?.account?.status !== "blocked";
 
   useEffect(() => {
@@ -80,19 +65,22 @@ export default function DriverHome() {
     if (data.driver?.active_trip_id) return;
     if (data.deposit?.action_required) return;
     if (showKycModal) return;
-    // Blocked / catch-up screens handle their own payment. Don't open the home popup behind them.
     if (data.account?.pending_catchup || data.account?.status === "blocked") return;
     const extraKmDue = data.account?.extra_km_due || 0;
     const rentDue = data.account?.rent_due || 0;
-    // rent + extra KM both due -> ONE combined popup ("outstanding" pays both together)
-    const kind = (extraKmDue > 0 && rentDue > 0) ? "outstanding" : extraKmDue > 0 ? "extra_km" : rentDue > 0 ? "daily" : null;
-    if (!kind) { dismissedRef.current = { kind: null, rentDue: null, extraKmDue: null }; return; }
-    if (pay) return;
-    const d = dismissedRef.current;
-    const alreadyDismissedThisExactCharge = d.kind === kind && d.rentDue === rentDue && d.extraKmDue === extraKmDue;
-    // After 12:00 noon (IST) an unpaid rent popup is mandatory: it re-opens even if it was closed earlier
-    if (!alreadyDismissedThisExactCharge || rentMandatory) setPay(kind);
-  }, [data, pay, showKycModal, rentMandatory]);
+    const isTodayPaid = data.account?.today_paid;
+
+    if (extraKmDue > 0 && !pay) {
+      setPay("extra_km");
+      return;
+    }
+
+    // When the driver enters the app and today's rent is not yet paid:
+    // Prompt with "Are you ready to use this app today?" permission popup
+    if (!isTodayPaid && rentDue > 0 && !pay && !permissionDismissedRef.current) {
+      setShowStartPermission(true);
+    }
+  }, [data, pay, showKycModal]);
 
   // Wraps setPay so that closing a popup ("X") is remembered as a dismissal of
   // that exact charge, so the effect above won't instantly reopen it.
@@ -350,18 +338,13 @@ export default function DriverHome() {
                     <p className="text-slate-500 text-sm mb-6">
                       Please pay today's daily rent of {inr(account.rent_due)} to start your trip.
                       <br /><br />
-                      <span className="block text-xs font-medium text-slate-400">Note: Daily rental amount must be paid whether you operate the vehicle or keep it idle.</span>
-                      {Object.keys(account?.rent_by_date || {}).length > 0 && (
-                        <span className="block mt-2 text-xs font-bold text-red-500">
-                          Unpaid Dates: {Object.keys(account.rent_by_date).sort().join(", ")}
-                        </span>
-                      )}
+                      <span className="block text-xs font-medium text-slate-400">Note: Daily rental amount must be paid to operate the vehicle for today.</span>
                     </p>
                     <button 
                       onClick={() => { setShowEndModal(false); setPay("daily"); }}
                       className="w-full h-12 bg-red-600 hover:bg-red-700 text-white rounded-2xl font-bold transition-colors"
                     >
-                      Pay Daily Rent Now
+                      Pay Daily Rent Now ({inr(account.rent_due)})
                     </button>
                   </>
                 )}
@@ -419,7 +402,7 @@ export default function DriverHome() {
       )}
 
       {/* KYC Modal Overlay */}
-      {showKycModal && !showOdoModal && (
+      {showKycModal && !showOdoModal && !showStartPermission && !pay && (
         <div 
           className="fixed inset-0 z-50 flex items-center justify-center p-5 bg-slate-900/40 backdrop-blur-sm transition-opacity"
           onTouchStart={e => e.stopPropagation()}
@@ -452,6 +435,81 @@ export default function DriverHome() {
                 Complete KYC
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Shift Permission Modal ("Are you ready to use this app today?") */}
+      {showStartPermission && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white w-full max-w-sm rounded-[2rem] p-6 shadow-2xl relative border border-slate-100 animate-in zoom-in-95 duration-200 text-center">
+            
+            <button 
+              onClick={() => {
+                permissionDismissedRef.current = true;
+                setShowStartPermission(false);
+              }}
+              className="absolute top-4 right-4 p-2 bg-slate-100 hover:bg-slate-200 rounded-full transition-colors"
+            >
+              <XCircle className="w-5 h-5 text-slate-400" />
+            </button>
+
+            {/* Auto Rickshaw Vehicle Preview */}
+            <div className="relative mx-auto w-36 h-28 flex items-center justify-center mb-1">
+              <img 
+                src={process.env.PUBLIC_URL + "/vehicle-auto.png"} 
+                alt="Route39 Electric Auto" 
+                className="w-full h-full object-contain drop-shadow-md"
+                onError={(e) => { e.currentTarget.style.display = 'none'; }}
+              />
+            </div>
+
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-red-50 text-red-700 rounded-full text-xs font-bold mb-2">
+              <Ticket className="w-3.5 h-3.5" />
+              <span>{rental?.vehicle_reg || driver?.vehicle_no || "Route39 Electric Auto"}</span>
+            </div>
+
+            <h2 className="text-xl font-extrabold text-slate-900 mb-1.5">
+              Are you ready to use this app today?
+            </h2>
+
+            <p className="text-slate-500 text-xs leading-relaxed mb-4">
+              Pay today's daily rent to activate your vehicle and start taking trips for today ({new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}).
+            </p>
+
+            <div className="bg-slate-50 rounded-2xl p-3.5 mb-5 border border-slate-100 flex items-center justify-between text-left">
+              <div>
+                <div className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider">Today's Daily Rent</div>
+                <div className="text-xs text-slate-600 font-medium">{driver?.package_name || rental?.package_name || "Daily Rental Plan"}</div>
+              </div>
+              <div className="text-right">
+                <div className="text-xl font-black text-red-600">{inr(data?.account?.rent_due || driver?.daily_rent || 0)}</div>
+                <div className="text-[10px] text-emerald-600 font-semibold">Today only</div>
+              </div>
+            </div>
+
+            <button 
+              data-testid="allow-pay-btn"
+              onClick={() => {
+                permissionDismissedRef.current = true;
+                setShowStartPermission(false);
+                setPay("daily");
+              }}
+              className="w-full h-13 py-3.5 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 text-white rounded-2xl font-bold shadow-lg shadow-red-500/25 transition-all flex items-center justify-center gap-2 text-sm"
+            >
+              <span>Allow & Pay Today's Rent ({inr(data?.account?.rent_due || driver?.daily_rent || 0)})</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+
+            <button
+              onClick={() => {
+                permissionDismissedRef.current = true;
+                setShowStartPermission(false);
+              }}
+              className="mt-3 text-xs text-slate-400 hover:text-slate-600 font-semibold transition-colors"
+            >
+              Not driving right now
+            </button>
           </div>
         </div>
       )}
@@ -493,7 +551,16 @@ export default function DriverHome() {
 
       {/* Green Hero Card */}
       <div className="rounded-[1.5rem] bg-gradient-to-br from-red-700 to-red-950 text-white p-6 shadow-xl relative overflow-hidden">
-        <div className="flex items-center gap-2 mb-2">
+        <div className="absolute right-2 -bottom-2 w-36 h-32 pointer-events-none opacity-90 drop-shadow-xl flex items-center justify-center">
+          <img 
+            src={process.env.PUBLIC_URL + "/vehicle-auto.png"} 
+            alt="Route39 Electric Auto" 
+            className="w-full h-full object-contain"
+            onError={(e) => { e.currentTarget.style.display = 'none'; }}
+          />
+        </div>
+
+        <div className="flex items-center gap-2 mb-2 relative z-10">
           <Ticket className="w-5 h-5 text-red-200" />
           <span className="text-sm font-medium text-red-100 tracking-wide">
             {rental?.vehicle_reg || "NO VEHICLE ASSIGNED"} 
@@ -501,8 +568,8 @@ export default function DriverHome() {
           </span>
         </div>
         
-        <h2 className="text-4xl font-extrabold tracking-tight mb-1">{driver?.package_name || rental?.package_name || "N/A"}</h2>
-        <p className="text-xs text-red-300 font-bold tracking-widest uppercase mb-6">
+        <h2 className="text-4xl font-extrabold tracking-tight mb-1 relative z-10">{driver?.package_name || rental?.package_name || "N/A"}</h2>
+        <p className="text-xs text-red-300 font-bold tracking-widest uppercase mb-6 relative z-10">
           {driver?.name || "UNKNOWN"} - {driver?.city || "LOCATION"}
         </p>
 
@@ -631,20 +698,26 @@ export default function DriverHome() {
               </>
             ) : (
               <>
-                <div className="text-2xl font-bold text-amber-600 leading-none mb-1">
+                <div className="text-2xl font-bold text-red-600 leading-none mb-1">
                   {inr(account?.rent_due || 0)}
                 </div>
                 <div className="text-xs text-slate-700 font-medium">
-  Daily Rent{Object.keys(account?.rent_by_date || {}).length > 1 ? ` · ${Object.keys(account.rent_by_date).length} days` : ""}
-</div>
+                  Today's Daily Rent
+                </div>
               </>
             )}
           </div>
           <button 
-            onClick={() => setPay((account?.extra_km_due || 0) > 0 ? "extra_km" : "daily")}
+            onClick={() => {
+              if ((account?.extra_km_due || 0) > 0) {
+                setPay("extra_km");
+              } else {
+                setShowStartPermission(true);
+              }
+            }}
             className="bg-red-600 hover:bg-red-700 text-white px-6 h-12 rounded-xl font-semibold transition-colors"
           >
-            Proceed to Payment
+            {(account?.extra_km_due || 0) > 0 ? "Pay Extra KM" : "Allow & Pay Rent"}
           </button>
         </div>
       )}
@@ -706,26 +779,22 @@ export default function DriverHome() {
 // Shared modal launcher reused across pages
 export function PayModals({ pay, setPay, data, refresh, lockRent = false }) {
   const { rental, account, deposit, driver } = data;
-  // Daily rent popup: a day's rent is asked on the NEXT day ("yesterday's rent"); unpaid days pile up.
-  const rentDates = Object.keys(account?.rent_by_date || {}).sort();
-  const fmtRentDate = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }); };
-  const yesterdayKey = (() => {
-    const [y, m, d] = String(account?.today_date || "").split("-").map(Number);
-    if (!y) return "";
-    const t = new Date(y, m - 1, d - 1);
-    return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+  const todayDateStr = account?.today_date || new Date().toISOString().split("T")[0];
+  const fmtToday = (() => {
+    try {
+      const [y, m, d] = todayDateStr.split("-").map(Number);
+      return new Date(y, m - 1, d).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+    } catch (e) {
+      return todayDateStr;
+    }
   })();
-  const rentIsYesterday = rentDates.length === 1 && rentDates[0] === yesterdayKey;
   const common = { driverName: driver?.name, driverPhone: driver?.phone, onClose: () => setPay(null), onDone: () => refresh() };
   return (
     <>
-      <PayModal open={pay === "daily"} kind="daily" title={rentIsYesterday ? "Pay yesterday's rent amount" : "Pay pending rent amount"} amount={account?.rent_due || 0}
+      <PayModal open={pay === "daily"} kind="daily" title="Pay Today's Daily Rent" amount={account?.rent_due || 0}
         dismissible={!lockRent}
         lines={[
-          ...(rentDates.length > 0
-            ? rentDates.map((d) => ({ label: fmtRentDate(d), value: inr(account.rent_by_date[d]) }))
-            : [{ label: `Daily Rent · ${rental?.package_name}`, value: inr(account?.rent_due || 0) }]),
-          ...(rentDates.length > 1 ? [{ label: "Total Payable", value: inr(account?.rent_due || 0), strong: true }] : []),
+          { label: `Today's Daily Rent (${fmtToday})`, value: inr(account?.rent_due || 0), strong: true }
         ]} {...common} />
       <PayModal open={pay === "extra_km"} kind="extra_km" title="Pay Extra KM Charges" amount={account?.extra_km_due || 0}
         lines={[

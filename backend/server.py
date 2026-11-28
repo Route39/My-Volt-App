@@ -3273,10 +3273,37 @@ async def _driver_account(drv):
             unpaid.remove(ds)
     due = round(sum(by_date.values()), 2)
     overdue_days = sum(1 for x in unpaid if x < today.isoformat())
-    return {"status": "overdue" if overdue_days else "active", "rent_due": due, "outstanding_amount": due,
-            "extra_km_due": 0, "unpaid_dates": unpaid, "rent_by_date": by_date, "overdue_days": overdue_days,
-            "today_date": today.isoformat(), "pending_catchup": False, "rent_popup_locked": False,
-            "today_paid": today.isoformat() not in by_date}
+
+    # Daily App Rental: Drivers pay only today's rent on a daily basis to use the app.
+    # Old past pending rent days are never forced or demanded on app startup.
+    today_str = today.isoformat()
+    today_is_free = today_str in free
+    today_due = 0.0 if today_is_free else _driver_day_due(drv, today_str)
+    today_paid_amt = paid.get(today_str, 0.0)
+    today_short = max(round(today_due - today_paid_amt, 2), 0.0) if not today_is_free else 0.0
+    today_paid = today_is_free or (today_short <= 0.0)
+
+    app_rent_due = today_short
+    app_unpaid_dates = [today_str] if today_short > 0 else []
+    app_rent_by_date = {today_str: today_short} if today_short > 0 else {}
+
+    return {
+        "status": "blocked" if drv.get("status") == "Suspended" else ("overdue" if not today_paid else "active"),
+        "rent_due": app_rent_due,
+        "outstanding_amount": app_rent_due,
+        "extra_km_due": 0,
+        "unpaid_dates": app_unpaid_dates,
+        "rent_by_date": app_rent_by_date,
+        "overdue_days": 0,
+        "today_date": today_str,
+        "today_due": today_due,
+        "today_paid": today_paid,
+        "daily_rent": float(drv.get("daily_rent") or 0),
+        "pending_catchup": False,
+        "rent_popup_locked": False,
+        "historical_rent_due": due,
+        "historical_unpaid_dates": unpaid,
+    }
 
 
 def _driver_rental(drv):
