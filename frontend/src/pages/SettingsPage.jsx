@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { KeyRound, Loader2, LogOut, Gift, ImagePlus, Trash2, Sparkles } from "lucide-react";
+import { KeyRound, Loader2, LogOut, Gift, ImagePlus, Trash2, Sparkles, Clock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -127,52 +127,89 @@ const FreeRentConfigCard = () => {
       </div>
 
       <div className="mt-4 space-y-4">
-        {/* Date Selection */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <Label className="text-xs font-semibold text-slate-700">No-Rent / Launch Date</Label>
-            <Input
-              type="date"
-              value={s.free_rent_date || new Date().toISOString().split("T")[0]}
-              onChange={(e) => save({ free_rent_date: e.target.value })}
-              className="mt-1 h-9 bg-white"
-              data-testid="free-rent-date-input"
-            />
-            <p className="text-[11px] text-slate-400 mt-1">
-              On this date, no driver will be asked for rent. Rent will resume next day at 12:00 AM midnight.
-            </p>
+        {/* From Date & To Date Range Selection */}
+        <div className="p-3.5 rounded-2xl bg-white border border-slate-200/90 shadow-sm space-y-3">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <span className="text-xs font-bold text-slate-900 uppercase tracking-wide">
+              Free Rent Date Selection (From – To)
+            </span>
+            <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-red-100 text-red-700">
+              Strict Date Range: Only Selected Days Free
+            </span>
           </div>
 
-          <div>
-            <Label className="text-xs font-semibold text-slate-700">Reason / Announcement Header</Label>
-            <Input
-              type="text"
-              value={s.free_rent_reason || ""}
-              onChange={(e) => setS({ ...s, free_rent_reason: e.target.value })}
-              onBlur={() => save({ free_rent_reason: s.free_rent_reason })}
-              placeholder="e.g. Official App Launch - Today Free Rent! 🚀"
-              className="mt-1 h-9 bg-white"
-              data-testid="free-rent-reason-input"
-            />
-            <p className="text-[11px] text-slate-400 mt-1">
-              Shown to all drivers inside the app on the Free Rent banner.
-            </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <Label className="text-xs font-semibold text-slate-700">From Date (Starts 12:00 AM)</Label>
+              <Input
+                type="date"
+                value={s.free_rent_from_date || s.free_rent_date || new Date().toISOString().split("T")[0]}
+                onChange={(e) => {
+                  const fromD = e.target.value;
+                  const toD = (s.free_rent_to_date && s.free_rent_to_date >= fromD) ? s.free_rent_to_date : fromD;
+                  save({ free_rent_from_date: fromD, free_rent_to_date: toD, free_rent_date: fromD });
+                }}
+                className="mt-1 h-9 bg-white"
+                data-testid="free-rent-from-date-input"
+              />
+              <p className="text-[11px] text-slate-400 mt-1">
+                Free rent begins at 12:00 AM midnight on this date.
+              </p>
+            </div>
+
+            <div>
+              <Label className="text-xs font-semibold text-slate-700">To Date (Ends 11:59 PM)</Label>
+              <Input
+                type="date"
+                min={s.free_rent_from_date || s.free_rent_date}
+                value={s.free_rent_to_date || s.free_rent_from_date || s.free_rent_date || new Date().toISOString().split("T")[0]}
+                onChange={(e) => {
+                  const toD = e.target.value;
+                  save({ free_rent_to_date: toD, free_rent_date: s.free_rent_from_date || toD });
+                }}
+                className="mt-1 h-9 bg-white"
+                data-testid="free-rent-to-date-input"
+              />
+              <p className="text-[11px] text-slate-400 mt-1">
+                Free rent ends at 11:59 PM on this date.
+              </p>
+            </div>
+          </div>
+
+          {/* Time & Resumption Details Box */}
+          <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 space-y-1.5 text-xs text-slate-700">
+            <div className="flex items-center gap-1.5 font-bold text-slate-900">
+              <Clock className="w-4 h-4 text-red-600" /> Exact Timing &amp; Midnight Resumption:
+            </div>
+            <div className="pl-5 text-[11px] space-y-1 text-slate-600 leading-relaxed">
+              <div>
+                • <span className="font-semibold text-slate-800">Valid Free Window:</span> From <span className="font-bold text-red-700">12:00 AM</span> on {s.free_rent_from_date || s.free_rent_date || "From Date"} until <span className="font-bold text-red-700">11:59 PM</span> on {s.free_rent_to_date || s.free_rent_date || "To Date"}.
+              </div>
+              <div>
+                • <span className="font-semibold text-slate-800">Midnight Resumption:</span> Regular daily rent automatically starts charging at <span className="font-bold text-slate-900">12:00 AM midnight</span> the next day.
+              </div>
+              <div>
+                • <span className="font-semibold text-slate-800">Strict Enforcement:</span> Dates before {s.free_rent_from_date || s.free_rent_date || "From Date"} and dates after {s.free_rent_to_date || s.free_rent_date || "To Date"} will <span className="font-bold text-slate-900">NOT</span> have free rent added.
+              </div>
+            </div>
           </div>
         </div>
 
-        {/* Waive Join Date Arrears Option */}
-        <div className="flex items-center justify-between p-3 rounded-xl bg-white border border-slate-200">
-          <div>
-            <div className="text-xs font-bold text-slate-900">Waive Past Rent from Join Date up to Launch Date</div>
-            <div className="text-[11px] text-slate-500">
-              New drivers with earlier join dates will NOT have any past rent arrears added up to this date.
-            </div>
-          </div>
-          <Switch
-            checked={s.free_rent_until !== false}
-            onCheckedChange={(val) => save({ free_rent_until: val })}
-            data-testid="free-rent-until-toggle"
+        {/* Reason / Header */}
+        <div>
+          <Label className="text-xs font-semibold text-slate-700">Reason / Announcement Header (Optional)</Label>
+          <Input
+            type="text"
+            value={s.free_rent_reason || ""}
+            onChange={(e) => setS({ ...s, free_rent_reason: e.target.value })}
+            onBlur={() => save({ free_rent_reason: s.free_rent_reason })}
+            placeholder="e.g. Official App Launch Celebration - Free Rent! 🚀 (Can leave empty for flyer only)"
+            className="mt-1 h-9 bg-white"
+            data-testid="free-rent-reason-input"
           />
+          <p className="text-[11px] text-slate-400 mt-1">
+            Can type text or leave empty to show only the uploaded flyer image in the driver popup.
+          </p>
         </div>
 
         {/* Banner Image Upload */}

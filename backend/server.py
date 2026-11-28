@@ -189,7 +189,9 @@ async def get_settings():
         "delayed_days": 1,
         "free_rent_enabled": False,
         "free_rent_date": today_ist().isoformat(),
-        "free_rent_until": True,
+        "free_rent_from_date": today_ist().isoformat(),
+        "free_rent_to_date": today_ist().isoformat(),
+        "free_rent_until": False,
         "free_rent_reason": "App Launch Celebration - Free Rent Day!",
         "free_rent_image_fid": None,
         "free_rent_image_url": None,
@@ -200,6 +202,20 @@ async def get_settings():
         if k not in s:
             s[k] = v
     return s
+
+
+def _is_date_in_free_rent(d_str: str, settings: dict) -> bool:
+    if not settings.get("free_rent_enabled"):
+        return False
+    from_d = settings.get("free_rent_from_date") or settings.get("free_rent_date")
+    to_d = settings.get("free_rent_to_date") or settings.get("free_rent_date") or from_d
+    if not from_d:
+        return False
+    if not to_d:
+        to_d = from_d
+    if from_d > to_d:
+        from_d, to_d = to_d, from_d
+    return from_d <= d_str <= to_d
 
 
 # ---------- models ----------
@@ -230,7 +246,9 @@ class SettingsIn(BaseModel):
     delayed_days: int = Field(ge=0, le=30)
     free_rent_enabled: bool = False
     free_rent_date: Optional[str] = None
-    free_rent_until: bool = True
+    free_rent_from_date: Optional[str] = None
+    free_rent_to_date: Optional[str] = None
+    free_rent_until: bool = False
     free_rent_reason: Optional[str] = "App Launch Celebration - Free Rent Day!"
     free_rent_image_fid: Optional[str] = None
     free_rent_image_url: Optional[str] = None
@@ -1521,13 +1539,7 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
         approved = sum(t["amount"] for t in active if t["status"] == "approved")
         ds_info = day_statuses.get(ds)
 
-        is_global_free = False
-        if free_enabled:
-            try:
-                free_d_obj = date.fromisoformat(free_date_str)
-                is_global_free = (d <= free_d_obj) if free_until else (ds == free_date_str)
-            except Exception:
-                is_global_free = False
+        is_global_free = _is_date_in_free_rent(ds, settings)
 
         if is_joining:
             # Joining date: NO rent charged, displays gray
@@ -3325,21 +3337,14 @@ async def _driver_account(drv):
     free_reason = settings.get("free_rent_reason") or "No Rent Day"
     free_image_url = settings.get("free_rent_image_url") or ""
 
-    is_today_free = False
+    is_today_free = _is_date_in_free_rent(today_str, settings)
     if free_enabled:
-        try:
-            free_date_obj = date.fromisoformat(free_date_str)
-            if free_until:
-                cur = min(start, today)
-                while cur <= min(today, free_date_obj):
-                    free.add(cur.isoformat())
-                    cur += timedelta(days=1)
-                is_today_free = (today <= free_date_obj)
-            else:
-                free.add(free_date_str)
-                is_today_free = (today_str == free_date_str)
-        except Exception as e:
-            logger.error("Error parsing free rent date: %s", e)
+        cur = start
+        while cur <= today:
+            cur_str = cur.isoformat()
+            if _is_date_in_free_rent(cur_str, settings):
+                free.add(cur_str)
+            cur += timedelta(days=1)
 
     txns = await db.transactions.find({"driver_id": drv["id"], "status": {"$ne": "rejected"}},
                                       {"_id": 0, "payment_date": 1, "amount": 1}).to_list(20000)
@@ -3429,21 +3434,20 @@ async def driver_me(drv=Depends(current_app_driver)):
     free_enabled = bool(settings.get("free_rent_enabled"))
     free_date_str = settings.get("free_rent_date") or today_str
     free_until = bool(settings.get("free_rent_until", True))
-    is_free_today = False
-    if free_enabled:
-        try:
-            free_date_obj = date.fromisoformat(free_date_str)
-            is_free_today = (today_dt <= free_date_obj) if free_until else (today_str == free_date_str)
-        except Exception:
-            is_free_today = False
+    is_free_today = _is_date_in_free_rent(today_str, settings)
+    from_d = settings.get("free_rent_from_date") or settings.get("free_rent_date") or today_str
+    to_d = settings.get("free_rent_to_date") or settings.get("free_rent_date") or from_d
 
     free_rent_info = {
         "enabled": free_enabled,
         "is_free_today": is_free_today,
-        "date": free_date_str,
+        "from_date": from_d,
+        "to_date": to_d,
+        "date": from_d,
         "reason": settings.get("free_rent_reason") or "App Launch Celebration - Free Rent Day!",
         "image_url": settings.get("free_rent_image_url") or "",
         "banner_url": settings.get("free_rent_image_url") or "",
+        "time_text": f"From 12:00 AM on {from_d} to 11:59 PM on {to_d} (Daily rent resumes at 12:00 AM midnight)",
     }
 
     return {
@@ -3969,13 +3973,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         active = [t for t in day_txns if t["status"] != "rejected"]
         approved = sum(t["amount"] for t in active if t["status"] == "approved")
         
-        is_global_free = False
-        if free_enabled:
-            try:
-                free_d_obj = date.fromisoformat(free_date_str)
-                is_global_free = (d <= free_d_obj) if free_until else (ds == free_date_str)
-            except Exception:
-                is_global_free = False
+        is_global_free = _is_date_in_free_rent(ds, settings)
 
         if is_joining:
             status = "joining" if not active else ("verified" if approved else "pending")
@@ -4021,8 +4019,11 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         "days": days,
         "daily_rent": drv.get("daily_rent", 750),
         "free_rent_enabled": free_enabled,
-        "free_rent_date": free_date_str,
+        "free_rent_from_date": settings.get("free_rent_from_date") or settings.get("free_rent_date"),
+        "free_rent_to_date": settings.get("free_rent_to_date") or settings.get("free_rent_date"),
+        "free_rent_date": settings.get("free_rent_from_date") or settings.get("free_rent_date"),
         "free_rent_reason": free_reason,
+        "time_window": "12:00 AM – 11:59 PM (resumes 12:00 AM midnight next day)",
     }
 
 

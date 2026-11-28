@@ -6,7 +6,6 @@ import dapi from "../../lib/driverApi";
 import PayModal from "./PayModal";
 import BlockedScreen from "./BlockedScreen";
 import CatchupScreen from "./CatchupScreen";
-import DriverRentCalendar from "./DriverRentCalendar";
 import { useNavigate } from "react-router-dom";
 import { useNativeCamera } from "../../hooks/useNativeCamera";
 
@@ -50,7 +49,6 @@ export default function DriverHome() {
   const freeRent = data?.free_rent;
   const isTodayFree = !!(data?.account?.is_free_today || freeRent?.is_free_today);
   const [showFreeRentPopup, setShowFreeRentPopup] = useState(true);
-  const [showCalendar, setShowCalendar] = useState(false);
 
   const [afterNoon, setAfterNoon] = useState(() => istHour() >= 12);
   useEffect(() => {
@@ -570,32 +568,6 @@ export default function DriverHome() {
         <p className="text-slate-500 text-sm">{greeting()},</p>
         <h1 className="text-2xl font-extrabold text-slate-900">{driver.name} 👋</h1>
       </div>
-
-      {/* Date-wise Calendar Toggle Card */}
-      <div className="rounded-2xl bg-white border border-slate-200/80 p-3 shadow-sm flex items-center justify-between" data-testid="driver-home-calendar-toggle">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-red-50 text-red-600 flex items-center justify-center font-bold">
-            <Calendar className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="text-xs font-bold text-slate-900">Date-wise Rent Calendar</div>
-            <div className="text-[10px] text-slate-400">View paid days &amp; free rent dates</div>
-          </div>
-        </div>
-        <button
-          onClick={() => setShowCalendar(!showCalendar)}
-          className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 transition-colors"
-          data-testid="toggle-calendar-btn"
-        >
-          {showCalendar ? "Hide Calendar" : "View Calendar"}
-        </button>
-      </div>
-
-      {showCalendar && (
-        <div className="animate-in fade-in slide-in-from-top-2 duration-200">
-          <DriverRentCalendar />
-        </div>
-      )}
 
       {/* Hero Card */}
       <div className="rounded-[1.5rem] bg-gradient-to-br from-red-700 to-red-950 text-white p-6 shadow-xl relative overflow-hidden" data-testid="rental-card">

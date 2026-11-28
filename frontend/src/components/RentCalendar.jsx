@@ -9,6 +9,7 @@ const LEGEND = [
   ["verified", "Verified"],
   ["pending", "Pending verification"],
   ["partial", "Pending / Partial"],
+  ["rent_free", "Free Rent Day (₹0)"],
   ["joining", "Joining Date"],
   ["week_off", "Week Off"],
   ["ev_issue", "EV Issue"],
@@ -84,6 +85,9 @@ const DayCell = ({ day, onClick, selected }) => {
       )}
       {isJoining && (
         <span className="mt-auto truncate text-[10px] font-bold text-slate-600">Joined · No Rent</span>
+      )}
+      {day.status === "rent_free" && (
+        <span className="mt-auto truncate text-[10px] font-extrabold text-purple-800 bg-purple-100 px-1 py-0.5 rounded">Free Rent (₹0)</span>
       )}
       {isUnpaid && (
         <span className="mt-auto hidden text-[10px] font-medium text-[#B91C1C] sm:block">Not paid</span>

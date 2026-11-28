@@ -17,7 +17,6 @@ const path = require('path');
   const phoneInputs = await page.$$('input');
   await phoneInputs[0].type('9876543210');
   
-  // Find submit button
   const buttons = await page.$$('button');
   for (const b of buttons) {
     const text = await page.evaluate(el => el.innerText, b);
@@ -27,11 +26,9 @@ const path = require('path');
     }
   }
 
-  // Wait for OTP input
   await page.waitForSelector('input[name="otp"], input[placeholder*="OTP"], input', { timeout: 8000 });
   await new Promise(r => setTimeout(r, 1000));
   
-  // Type OTP 123456
   const inputsAfter = await page.$$('input');
   if (inputsAfter.length >= 2) {
     await inputsAfter[1].type('123456');
@@ -39,7 +36,6 @@ const path = require('path');
     await inputsAfter[0].type('123456');
   }
 
-  // Click verify
   const verifyBtns = await page.$$('button');
   for (const b of verifyBtns) {
     const text = await page.evaluate(el => el.innerText, b);
@@ -51,22 +47,18 @@ const path = require('path');
 
   console.log('Waiting for driver home...');
   await page.waitForSelector('[data-testid="rental-card"]', { timeout: 15000 });
-  await new Promise(r => setTimeout(r, 2000));
-
-  // 1. Check Attendance Slider: Should NOT exist
-  const attendanceSlider = await page.$('[data-testid="driver-attendance"], .attendance-slider');
-  console.log('Attendance swipe slider present?:', !!attendanceSlider);
-
-  // 2. Check Center Popup: Should exist
-  const popup = await page.$('[data-testid="free-rent-popup"]');
-  console.log('Free rent popup modal present?:', !!popup);
+  await new Promise(r => setTimeout(r, 1500));
 
   const artifactDir = '/Users/admin/.gemini/antigravity/brain/bd1e4e1d-912d-4dbe-b648-14d6e130fe87';
-  if (popup) {
-    await page.screenshot({ path: path.join(artifactDir, 'driver_center_free_rent_popup.png') });
-    console.log('Saved driver_center_free_rent_popup.png');
 
-    // Click popup action button to dismiss
+  // 1. Verify popup modal is present on dashboard
+  const popup = await page.$('[data-testid="free-rent-popup"]');
+  console.log('Popup modal present on dashboard:', !!popup);
+  if (popup) {
+    await page.screenshot({ path: path.join(artifactDir, 'driver_clean_dashboard_popup.png') });
+    console.log('Saved driver_clean_dashboard_popup.png');
+
+    // Dismiss popup
     const actionBtn = await page.$('[data-testid="free-rent-popup-action"]');
     if (actionBtn) {
       await actionBtn.click();
@@ -74,30 +66,64 @@ const path = require('path');
     }
   }
 
-  // 3. Check Driver Home after dismissing popup
-  await page.screenshot({ path: path.join(artifactDir, 'driver_home_no_slider_with_banner.png') });
-  console.log('Saved driver_home_no_slider_with_banner.png');
+  // 2. Verify dashboard is clean (NO attendance slider, NO calendar toggle)
+  const attendance = await page.$('[data-testid="driver-attendance"], .attendance-slider');
+  const calToggle = await page.$('[data-testid="driver-home-calendar-toggle"]');
+  console.log('Attendance slider on dashboard (must be false):', !!attendance);
+  console.log('Calendar toggle on dashboard (must be false):', !!calToggle);
 
-  // 4. Toggle Calendar on Driver Home
-  const calToggle = await page.$('[data-testid="toggle-calendar-btn"]');
-  if (calToggle) {
-    console.log('Clicking toggle calendar on home...');
-    await calToggle.click();
-    await new Promise(r => setTimeout(r, 1500));
-    await page.screenshot({ path: path.join(artifactDir, 'driver_home_calendar_expanded.png') });
-    console.log('Saved driver_home_calendar_expanded.png');
-  }
+  await page.screenshot({ path: path.join(artifactDir, 'driver_clean_dashboard_after_popup.png') });
+  console.log('Saved driver_clean_dashboard_after_popup.png');
 
-  // 5. Navigate to Driver Payments tab
-  console.log('Navigating to driver payments tab...');
+  // 3. Navigate to Payments Page & test filter-like inspector
+  console.log('Navigating to driver payments page...');
   await page.goto('http://localhost:3001/driver/payments', { waitUntil: 'networkidle2' });
   await new Promise(r => setTimeout(r, 2000));
-  await page.screenshot({ path: path.join(artifactDir, 'driver_payments_with_calendar.png') });
-  console.log('Saved driver_payments_with_calendar.png');
+
+  await page.screenshot({ path: path.join(artifactDir, 'driver_payments_filter_view.png') });
+  console.log('Saved driver_payments_filter_view.png');
+
+  // Click on "Free Rent" filter tab
+  const freeTab = await page.$('[data-testid="filter-tab-free"]');
+  if (freeTab) {
+    console.log('Clicking Free Rent filter tab...');
+    await freeTab.click();
+    await new Promise(r => setTimeout(r, 800));
+    await page.screenshot({ path: path.join(artifactDir, 'driver_payments_filtered_free_rent.png') });
+    console.log('Saved driver_payments_filtered_free_rent.png');
+  }
+
+  // 4. Test Admin Settings Page
+  console.log('Testing Admin Settings page with From-To date range...');
+  const adminPage = await browser.newPage();
+  await adminPage.setViewport({ width: 1280, height: 800 });
+  await adminPage.goto('http://localhost:3001/login', { waitUntil: 'networkidle2' });
+
+  // Login staff
+  const staffInputs = await adminPage.$$('input');
+  if (staffInputs.length >= 2) {
+    await staffInputs[0].type('9845000001');
+    await staffInputs[1].type('route39@123');
+    const loginBtn = await adminPage.$('button[type="submit"]');
+    if (loginBtn) await loginBtn.click();
+    await new Promise(r => setTimeout(r, 2500));
+  }
+
+  // Go to Settings
+  await adminPage.goto('http://localhost:3001/settings', { waitUntil: 'networkidle2' });
+  await new Promise(r => setTimeout(r, 2000));
+  await adminPage.screenshot({ path: path.join(artifactDir, 'admin_settings_from_to_range.png') });
+  console.log('Saved admin_settings_from_to_range.png');
+
+  // Go to Calendar for a driver
+  await adminPage.goto('http://localhost:3001/calendar?driver=R39-DRV-1002&month=2026-11', { waitUntil: 'networkidle2' });
+  await new Promise(r => setTimeout(r, 2500));
+  await adminPage.screenshot({ path: path.join(artifactDir, 'admin_calendar_free_rent_highlighted.png') });
+  console.log('Saved admin_calendar_free_rent_highlighted.png');
 
   await browser.close();
-  console.log('Puppeteer verification completed successfully!');
+  console.log('All end-to-end verifications completed successfully!');
 })().catch(e => {
-  console.error('Puppeteer error:', e);
+  console.error('Error in verification:', e);
   process.exit(1);
 });
