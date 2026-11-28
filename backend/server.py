@@ -3588,6 +3588,7 @@ class DriverOrderIn(BaseModel):
     amount: Optional[float] = None
     payment_type: Optional[str] = None
     earnings: Optional[float] = None
+    payment_date: Optional[str] = None
 
 
 @api.get("/driver/payments")
@@ -3631,8 +3632,12 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
     else:
         order_amount = 0.0
 
-    dates = acct["unpaid_dates"] or [today_ist().isoformat()]
-    covers_amounts = acct["rent_by_date"] if acct["unpaid_dates"] else {today_ist().isoformat(): order_amount}
+    if body.payment_date:
+        dates = [body.payment_date]
+        covers_amounts = {body.payment_date: order_amount}
+    else:
+        dates = acct["unpaid_dates"] or [today_ist().isoformat()]
+        covers_amounts = acct["rent_by_date"] if acct["unpaid_dates"] else {today_ist().isoformat(): order_amount}
 
     oid_ = f"DPO-{uuid.uuid4().hex[:10].upper()}"
     await db.driver_payment_orders.insert_one({

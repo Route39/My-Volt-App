@@ -26,6 +26,7 @@ export default function DriverPayments() {
   const { data, refresh } = useDriver();
   const [items, setItems] = useState(null);
   const [pay, setPay] = useState(null);
+  const [payDay, setPayDay] = useState(null);
 
   const loadPayments = () => {
     dapi.get("/driver/payments").then((r) => setItems(r.data)).catch(() => setItems([]));
@@ -39,6 +40,11 @@ export default function DriverPayments() {
   const isTodayFree = !!(data?.account?.is_free_today || freeRent?.is_free_today);
   const isSalary = data?.driver?.payment_type === "salary";
   const isCommission = data?.driver?.payment_type === "commission";
+
+  const handlePayDay = (day) => {
+    setPayDay(day);
+    setPay("daily");
+  };
 
   return (
     <div className="px-5 pt-6 space-y-4" data-testid="driver-payments">
@@ -57,7 +63,7 @@ export default function DriverPayments() {
       )}
 
       {/* Date-wise Rent Calendar */}
-      <DriverRentCalendar />
+      <DriverRentCalendar onPayDay={handlePayDay} />
       {items === null ? (
         <div className="space-y-3">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-20 rounded-3xl bg-slate-100 animate-pulse" />)}</div>
       ) : items.length === 0 ? (
@@ -104,7 +110,13 @@ export default function DriverPayments() {
         </div>
       )}
 
-      <PayModals pay={pay} setPay={setPay} data={data} refresh={() => { refresh?.(); loadPayments(); }} />
+      <PayModals
+        pay={pay}
+        setPay={(v) => { setPay(v); if (!v) setPayDay(null); }}
+        data={data}
+        selectedDay={payDay}
+        refresh={() => { refresh?.(); loadPayments(); }}
+      />
     </div>
   );
 }

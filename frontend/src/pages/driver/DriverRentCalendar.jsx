@@ -1,9 +1,9 @@
 import { useState, useEffect } from "react";
-import { ChevronLeft, ChevronRight, Calendar, CheckCircle2, Clock, AlertCircle, Sparkles, Loader2, LayoutGrid, ListFilter } from "lucide-react";
+import { ChevronLeft, ChevronRight, Calendar, CheckCircle2, Clock, AlertCircle, Sparkles, Loader2, LayoutGrid, ListFilter, ImagePlus } from "lucide-react";
 import dapi from "../../lib/driverApi";
 import { inr } from "../../lib/format";
 
-export default function DriverRentCalendar() {
+export default function DriverRentCalendar({ onPayDay = null }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState(null);
@@ -273,7 +273,7 @@ export default function DriverRentCalendar() {
                   </div>
                 </div>
               ) : selectedDay.status === "rejected" ? (
-                <div className="rounded-xl bg-red-50 border border-red-300 p-3 space-y-1.5 text-xs text-red-900" data-testid="cal-day-rejected-alert">
+                <div className="rounded-xl bg-red-50 border border-red-300 p-3 space-y-2 text-xs text-red-900" data-testid="cal-day-rejected-alert">
                   <div className="flex items-center gap-1.5 text-red-700 font-extrabold text-sm">
                     <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
                     <span>Payment Receipt Rejected</span>
@@ -281,9 +281,20 @@ export default function DriverRentCalendar() {
                   <div className="text-xs text-red-800">
                     Accounts Team Reason: <span className="font-bold underline">{selectedDay.reason || selectedDay.rejection_reason || "Receipt invalid"}</span>
                   </div>
-                  <div className="text-[11px] text-slate-600 pt-1">
+                  <div className="text-[11px] text-slate-600">
                     Please upload a fresh, valid UPI payment screenshot for this date to clear your dues.
                   </div>
+                  {onPayDay && (
+                    <button
+                      type="button"
+                      onClick={() => onPayDay(selectedDay)}
+                      data-testid="cal-day-reupload-btn"
+                      className="w-full py-2.5 px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-sm"
+                    >
+                      <ImagePlus className="w-4 h-4" />
+                      <span>Re-upload Payment Screenshot</span>
+                    </button>
+                  )}
                 </div>
               ) : selectedDay.status === "pending" ? (
                 <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-xs text-amber-800 font-semibold flex items-center gap-2">
@@ -291,8 +302,19 @@ export default function DriverRentCalendar() {
                   <span>Payment screenshot submitted · Pending Accounts verification.</span>
                 </div>
               ) : selectedDay.status === "due" ? (
-                <div className="rounded-xl bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800 font-semibold">
-                  Payment is due for this date. Upload receipt screenshot to clear dues.
+                <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 space-y-2 text-xs text-rose-800 font-semibold">
+                  <div>Payment is due for this date ({inr(selectedDay.daily_rate || 750)}). Upload payment receipt screenshot to clear dues.</div>
+                  {onPayDay && (
+                    <button
+                      type="button"
+                      onClick={() => onPayDay(selectedDay)}
+                      data-testid="cal-day-upload-btn"
+                      className="w-full py-2.5 px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-sm"
+                    >
+                      <ImagePlus className="w-4 h-4" />
+                      <span>Upload Payment Screenshot</span>
+                    </button>
+                  )}
                 </div>
               ) : selectedDay.reason ? (
                 <div className="text-[11px] text-slate-600 bg-slate-200/50 p-2 rounded-xl">

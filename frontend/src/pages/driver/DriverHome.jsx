@@ -898,13 +898,13 @@ export default function DriverHome() {
 }
 
 // Shared modal launcher reused across pages
-export function PayModals({ pay, setPay, data, refresh, lockRent = false }) {
+export function PayModals({ pay, setPay, data, refresh, lockRent = false, selectedDay = null }) {
   const { rental, account, deposit, driver } = data || {};
   const isSalary = driver?.payment_type === "salary";
   const isCommission = driver?.payment_type === "commission";
   const freeRent = data?.free_rent;
-  const isTodayFree = !isSalary && !isCommission && !!(account?.is_free_today || freeRent?.is_free_today);
-  const todayDateStr = account?.today_date || new Date().toISOString().split("T")[0];
+  const isTodayFree = !selectedDay && !isSalary && !isCommission && !!(account?.is_free_today || freeRent?.is_free_today);
+  const todayDateStr = selectedDay ? selectedDay.date : (account?.today_date || new Date().toISOString().split("T")[0]);
   const fmtToday = (() => {
     try {
       const [y, m, d] = todayDateStr.split("-").map(Number);
@@ -915,7 +915,9 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false }) {
   })();
   const common = { driverName: driver?.name, driverPhone: driver?.phone, onClose: () => setPay(null), onDone: () => refresh() };
 
-  const dailyTitle = isSalary
+  const dailyTitle = selectedDay
+    ? `Pay Rent (${fmtToday})`
+    : isSalary
     ? "Submit Daily Trip Collection"
     : isCommission
     ? `Submit Commission / Collection (${driver?.commission_pct || 50}%)`
@@ -923,13 +925,17 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false }) {
     ? "No Rent Required Today"
     : "Pay Today's Daily Rent";
 
-  const dailyAmount = isSalary || isCommission
+  const dailyAmount = selectedDay
+    ? (selectedDay.daily_rate || driver?.daily_rent || 0)
+    : isSalary || isCommission
     ? 0
     : isTodayFree
     ? 0
     : (account?.rent_due ?? driver?.daily_rent ?? 0);
 
-  const dailyLines = isSalary ? [
+  const dailyLines = selectedDay ? [
+    { label: `Rent for ${fmtToday}`, value: inr(dailyAmount), strong: true }
+  ] : isSalary ? [
     { label: `Today (${fmtToday}) - Daily Collection`, value: "Enter collection paid", strong: true }
   ] : isCommission ? [
     { label: `Today (${fmtToday}) - Commission (${driver?.commission_pct || 50}%)`, value: "Enter amount paid", strong: true }
@@ -944,6 +950,7 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false }) {
         kind={isSalary ? "salary" : isCommission ? "commission" : "daily"}
         title={dailyTitle}
         amount={dailyAmount}
+        extraParams={selectedDay ? { payment_date: selectedDay.date } : {}}
         allowZero={isSalary || isCommission || isTodayFree}
         dismissible={true}
         lines={dailyLines}
