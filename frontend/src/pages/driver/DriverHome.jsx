@@ -404,19 +404,29 @@ export default function DriverHome() {
             <p className="text-slate-500 text-xs leading-relaxed mb-4">
               {isTodayFree
                 ? (freeRent?.reason || "Today is an official App Launch Free Rent day! You can drive without paying daily rent.")
-                : `Pay today's daily rent to activate your vehicle and start taking trips for today (${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}).`}
+                : (driver?.payment_type === "salary")
+                ? "You are working on Salary Basis. No vehicle rent is charged. Ready to start driving today?"
+                : (driver?.payment_type === "commission")
+                ? `You are working on Commission Basis (${driver?.commission_pct || 50}%). Ready to start your shift today?`
+                : `Pay today's daily rent (${inr(data?.account?.rent_due || driver?.daily_rent || 0)}) to activate your vehicle and start taking trips today.`}
             </p>
 
             <div className="bg-slate-50 rounded-2xl p-3.5 mb-5 border border-slate-100 flex items-center justify-between text-left">
               <div>
-                <div className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider">Today's Daily Rent</div>
-                <div className="text-xs text-slate-600 font-medium">{driver?.package_name || rental?.package_name || "Daily Rental Plan"}</div>
+                <div className="text-[11px] text-slate-400 font-semibold uppercase tracking-wider">
+                  {driver?.payment_type === "salary" ? "Salary Employment" : driver?.payment_type === "commission" ? "Commission Scheme" : "Today's Daily Rent"}
+                </div>
+                <div className="text-xs text-slate-600 font-medium">
+                  {driver?.payment_type === "salary" ? "Fixed Monthly Salary Driver" : driver?.payment_type === "commission" ? `Commission (${driver?.commission_pct || 50}%)` : (driver?.package_name || "Daily Rental Plan")}
+                </div>
               </div>
               <div className="text-right">
-                <div className={`text-xl font-black ${isTodayFree ? "text-emerald-600" : "text-red-600"}`}>
-                  {isTodayFree ? "₹0 (Waived)" : inr(data?.account?.rent_due || driver?.daily_rent || 0)}
+                <div className={`text-xl font-black ${isTodayFree || driver?.payment_type === "salary" ? "text-emerald-600" : "text-red-600"}`}>
+                  {isTodayFree ? "₹0 (Waived)" : driver?.payment_type === "salary" ? "₹0 Rent (Salary)" : inr(data?.account?.rent_due || driver?.daily_rent || 0)}
                 </div>
-                <div className="text-[10px] text-emerald-600 font-semibold">{isTodayFree ? "Free Day" : "Today only"}</div>
+                <div className="text-[10px] text-emerald-600 font-semibold">
+                  {isTodayFree ? "Free Day" : driver?.payment_type === "salary" ? "Salary Plan" : "Today only"}
+                </div>
               </div>
             </div>
 
@@ -426,13 +436,21 @@ export default function DriverHome() {
               onClick={() => {
                 permissionDismissedRef.current = true;
                 setShowStartPermission(false);
-                if (!isTodayFree) {
+                if (!isTodayFree && driver?.payment_type === "rent") {
                   setPay("daily");
                 }
               }}
               className="w-full h-13 py-3.5 bg-gradient-to-r from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 text-white rounded-2xl font-bold shadow-lg shadow-red-500/25 transition-all flex items-center justify-center gap-2 text-sm"
             >
-              <span>{isTodayFree ? "Allow & Start Shift (₹0 Free Rent)" : `Allow & Pay Today's Rent (${inr(data?.account?.rent_due || driver?.daily_rent || 0)})`}</span>
+              <span>
+                {isTodayFree
+                  ? "Allow & Start Shift (₹0 Free Rent)"
+                  : driver?.payment_type === "salary"
+                  ? "Allow & Start Shift (Salary Basis)"
+                  : driver?.payment_type === "commission"
+                  ? "Allow & Start Shift (Commission Basis)"
+                  : `Allow & Pay Today's Rent (${inr(data?.account?.rent_due || driver?.daily_rent || 0)})`}
+              </span>
               <ArrowRight className="w-4 h-4" />
             </button>
 
@@ -618,14 +636,26 @@ export default function DriverHome() {
           </span>
         </div>
         
-        <h2 className="text-4xl font-extrabold tracking-tight mb-1 relative z-10">{driver?.package_name || rental?.package_name || "Daily Rent"}</h2>
+        <h2 className="text-4xl font-extrabold tracking-tight mb-1 relative z-10">
+          {driver?.payment_type === "salary" ? "Salary Basis" : driver?.payment_type === "commission" ? "Commission Basis" : (driver?.package_name || rental?.package_name || "Daily Rent")}
+        </h2>
         <p className="text-xs text-red-300 font-bold tracking-widest uppercase mb-3 relative z-10">
           {driver?.name || "UNKNOWN"} - {driver?.city || "Bangalore"}
         </p>
 
-        {/* Today's Rent Status Pill */}
+        {/* Today's Rent / Scheme Status Pill */}
         <div className="relative z-10 mb-5">
-          {isTodayFree ? (
+          {driver?.payment_type === "salary" ? (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/30 border border-emerald-300/60 text-emerald-100 rounded-full text-xs font-bold shadow-sm" data-testid="salary-status-pill">
+              <CheckCircle className="w-3.5 h-3.5 text-emerald-300" />
+              <span>Salary Basis Driver (Fixed Salary Plan · ₹0 Vehicle Rent)</span>
+            </div>
+          ) : driver?.payment_type === "commission" ? (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-blue-500/30 border border-blue-300/60 text-blue-100 rounded-full text-xs font-bold shadow-sm" data-testid="commission-status-pill">
+              <Clock className="w-3.5 h-3.5 text-blue-300" />
+              <span>Commission Plan ({driver?.commission_pct || 50}% Collection)</span>
+            </div>
+          ) : isTodayFree ? (
             <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/30 border border-emerald-300/60 text-emerald-100 rounded-full text-xs font-bold shadow-sm" data-testid="free-rent-status-pill">
               <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
               <span>Today: No Rent Required (Free Day · ₹0)</span>
@@ -633,12 +663,12 @@ export default function DriverHome() {
           ) : account?.today_paid ? (
             <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 rounded-full text-xs font-bold shadow-sm">
               <CheckCircle className="w-3.5 h-3.5 text-emerald-300" />
-              <span>Today's Rent Paid ({inr(driver?.daily_rent || 750)})</span>
+              <span>Today's Rent Paid ({inr(driver?.daily_rent ?? 0)})</span>
             </div>
           ) : (
             <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-500/25 border border-amber-400/50 text-amber-200 rounded-full text-xs font-bold shadow-sm">
               <Clock className="w-3.5 h-3.5 text-amber-300" />
-              <span>Today's Rent: {inr(account?.rent_due || driver?.daily_rent || 750)} (Due)</span>
+              <span>Today's Rent: {inr(account?.rent_due ?? driver?.daily_rent ?? 0)} (Due)</span>
             </div>
           )}
         </div>
@@ -654,12 +684,33 @@ export default function DriverHome() {
           </div>
           <div>
             <div className="text-red-300/80 mb-0.5 text-xs">Package Pattern</div>
-            <div className="font-semibold">{rental?.package_category === "commission" ? "Commission package" : rental?.package_category === "salary" ? "Salary package" : "Daily Rent"}</div>
+            <div className="font-semibold">
+              {driver?.payment_type === "commission" ? `Commission (${driver?.commission_pct || 50}%)` : driver?.payment_type === "salary" ? "Salary Plan" : "Daily Rent"}
+            </div>
           </div>
           <div>
             <div className="text-red-300/80 mb-0.5 text-xs">Value</div>
-            <div className="font-semibold">{rental?.package_category === "commission" ? (rental?.commission_percent != null ? `${rental.commission_percent}%` : "—") : rental?.package_category === "salary" ? "Collected amount" : inr(rental?.daily_rate || driver?.package_rate || 0)}</div>
+            <div className="font-semibold">
+              {driver?.payment_type === "commission"
+                ? `${driver?.commission_pct || 50}% Collection`
+                : driver?.payment_type === "salary"
+                ? (driver?.salary ? inr(driver.salary) + "/mo" : "Fixed Monthly Salary")
+                : inr(driver?.daily_rent ?? rental?.daily_rate ?? 0)}
+            </div>
           </div>
+
+          {(driver?.payment_type === "salary" || driver?.payment_type === "commission") && (
+            <div className="col-span-2 pt-3 border-t border-red-600/30">
+              <button
+                onClick={() => setPay("daily")}
+                data-testid="submit-collection-btn"
+                className="w-full py-2.5 px-4 rounded-xl bg-white text-red-700 hover:bg-red-50 font-bold text-xs flex items-center justify-center gap-2 shadow transition-all"
+              >
+                <span>{driver?.payment_type === "salary" ? "Submit Daily Collection / Fare" : "Submit Commission / Collection"}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           
           <div className="hidden col-span-2 mt-2 pt-4 border-t border-red-600/30">
             <div className="grid grid-cols-1 gap-3">
@@ -849,8 +900,10 @@ export default function DriverHome() {
 // Shared modal launcher reused across pages
 export function PayModals({ pay, setPay, data, refresh, lockRent = false }) {
   const { rental, account, deposit, driver } = data || {};
+  const isSalary = driver?.payment_type === "salary";
+  const isCommission = driver?.payment_type === "commission";
   const freeRent = data?.free_rent;
-  const isTodayFree = !!(account?.is_free_today || freeRent?.is_free_today);
+  const isTodayFree = !isSalary && !isCommission && !!(account?.is_free_today || freeRent?.is_free_today);
   const todayDateStr = account?.today_date || new Date().toISOString().split("T")[0];
   const fmtToday = (() => {
     try {
@@ -861,13 +914,41 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false }) {
     }
   })();
   const common = { driverName: driver?.name, driverPhone: driver?.phone, onClose: () => setPay(null), onDone: () => refresh() };
+
+  const dailyTitle = isSalary
+    ? "Submit Daily Trip Collection"
+    : isCommission
+    ? `Submit Commission / Collection (${driver?.commission_pct || 50}%)`
+    : isTodayFree
+    ? "No Rent Required Today"
+    : "Pay Today's Daily Rent";
+
+  const dailyAmount = isSalary || isCommission
+    ? 0
+    : isTodayFree
+    ? 0
+    : (account?.rent_due ?? driver?.daily_rent ?? 0);
+
+  const dailyLines = isSalary ? [
+    { label: `Today (${fmtToday}) - Daily Collection`, value: "Enter collection paid", strong: true }
+  ] : isCommission ? [
+    { label: `Today (${fmtToday}) - Commission (${driver?.commission_pct || 50}%)`, value: "Enter amount paid", strong: true }
+  ] : [
+    { label: isTodayFree ? `Today (${fmtToday}) - Free Rent Day` : `Today's Daily Rent (${fmtToday})`, value: isTodayFree ? "₹0 (Waived)" : inr(dailyAmount), strong: true }
+  ];
+
   return (
     <>
-      <PayModal open={pay === "daily"} kind="daily" title={isTodayFree ? "No Rent Required Today" : "Pay Today's Daily Rent"} amount={isTodayFree ? 0 : (account?.rent_due || driver?.daily_rent || 750)}
+      <PayModal
+        open={pay === "daily" || pay === "rent"}
+        kind={isSalary ? "salary" : isCommission ? "commission" : "daily"}
+        title={dailyTitle}
+        amount={dailyAmount}
+        allowZero={isSalary || isCommission || isTodayFree}
         dismissible={true}
-        lines={[
-          { label: isTodayFree ? `Today (${fmtToday}) - Free Rent Day` : `Today's Daily Rent (${fmtToday})`, value: isTodayFree ? "₹0 (Waived)" : inr(account?.rent_due || 0), strong: true }
-        ]} {...common} />
+        lines={dailyLines}
+        {...common}
+      />
       <PayModal open={pay === "extra_km"} kind="extra_km" title="Pay Extra KM Charges" amount={account?.extra_km_due || 0}
         lines={[
           { label: "Extra KM Overage", value: inr(account?.extra_km_due || 0) },

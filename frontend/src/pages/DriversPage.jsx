@@ -241,7 +241,19 @@ export default function DriversPage() {
                   <td className="font-mono text-xs">{d.mobile}</td>
                   <td>{d.city}</td>
                   <td className="font-mono text-xs">{d.joining_date || "—"}</td>
-                  <td className="font-semibold">{inr(d.daily_rent)}</td>
+                  <td className="font-semibold">
+                    {d.payment_type === "salary" ? (
+                      <span className="text-emerald-700 font-bold text-xs bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                        Salary {d.salary ? `(${inr(d.salary)})` : ""}
+                      </span>
+                    ) : d.payment_type === "commission" ? (
+                      <span className="text-blue-700 font-bold text-xs bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
+                        Comm ({d.commission_pct || 50}%)
+                      </span>
+                    ) : (
+                      inr(d.daily_rent)
+                    )}
+                  </td>
                   <td className="whitespace-nowrap text-right">
                     <Button size="icon" variant="ghost" className="h-8 w-8" title="Open calendar" onClick={(e) => { e.stopPropagation(); nav(`/calendar?driver=${d.id}`); }} data-testid={`driver-calendar-${d.id}`}>
                       <CalendarDays className="h-4 w-4" />

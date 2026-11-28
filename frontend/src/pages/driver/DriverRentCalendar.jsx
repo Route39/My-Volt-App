@@ -242,12 +242,16 @@ export default function DriverRentCalendar() {
               </div>
 
               <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-200">
-                <span className="text-slate-600 font-medium">Daily Rent Amount:</span>
+                <span className="text-slate-600 font-medium">Daily Rent / Plan:</span>
                 <span className="font-black text-sm text-slate-900">
-                  {selectedDay.is_free ? (
+                  {selectedDay.payment_type === "salary" ? (
+                    <span className="text-emerald-700 font-extrabold">Salary Plan (₹0 Rent)</span>
+                  ) : selectedDay.payment_type === "commission" ? (
+                    <span className="text-blue-700 font-extrabold">Commission Plan</span>
+                  ) : selectedDay.is_free ? (
                     <span className="text-purple-700 font-extrabold">₹0 (Waived · Free)</span>
                   ) : (
-                    inr(selectedDay.daily_rate || 750)
+                    inr(selectedDay.daily_rate ?? 0)
                   )}
                 </span>
               </div>

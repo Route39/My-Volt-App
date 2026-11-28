@@ -1,11 +1,19 @@
 import { useEffect, useState } from "react";
-import { Receipt, Sparkles, Calendar } from "lucide-react";
+import { Receipt, Sparkles, PlusCircle } from "lucide-react";
 import { useDriver } from "../../context/DriverAuthContext";
 import dapi from "../../lib/driverApi";
 import { inr, fmtDate } from "../../lib/format";
 import DriverRentCalendar from "./DriverRentCalendar";
+import { PayModals } from "./DriverHome";
 
-const KIND_LABEL = { deposit: "Security Deposit", daily: "Daily Rent", extra_km: "Extra KM Charges", outstanding: "Outstanding" };
+const KIND_LABEL = {
+  deposit: "Security Deposit",
+  daily: "Daily Rent",
+  extra_km: "Extra KM Charges",
+  outstanding: "Outstanding",
+  salary: "Daily Collection",
+  commission: "Commission / Collection"
+};
 const STATUS_UI = {
   paid: "bg-emerald-100 text-emerald-800 border border-emerald-200",
   verified: "bg-emerald-100 text-emerald-800 border border-emerald-200",
@@ -15,16 +23,36 @@ const STATUS_UI = {
 };
 
 export default function DriverPayments() {
-  const { data } = useDriver();
+  const { data, refresh } = useDriver();
   const [items, setItems] = useState(null);
-  useEffect(() => { dapi.get("/driver/payments").then((r) => setItems(r.data)).catch(() => setItems([])); }, []);
+  const [pay, setPay] = useState(null);
+
+  const loadPayments = () => {
+    dapi.get("/driver/payments").then((r) => setItems(r.data)).catch(() => setItems([]));
+  };
+
+  useEffect(() => {
+    loadPayments();
+  }, []);
 
   const freeRent = data?.free_rent;
   const isTodayFree = !!(data?.account?.is_free_today || freeRent?.is_free_today);
+  const isSalary = data?.driver?.payment_type === "salary";
+  const isCommission = data?.driver?.payment_type === "commission";
 
   return (
     <div className="px-5 pt-6 space-y-4" data-testid="driver-payments">
-      <h1 className="text-2xl font-extrabold text-slate-900">Payments</h1>
+      <div className="flex items-center justify-between">
+        <h1 className="text-2xl font-extrabold text-slate-900">Payments</h1>
+        <button
+          onClick={() => setPay("daily")}
+          data-testid="driver-submit-payment-btn"
+          className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-all shadow-sm flex items-center gap-1.5"
+        >
+          <PlusCircle className="w-3.5 h-3.5" />
+          <span>{isSalary ? "Submit Collection" : isCommission ? "Submit Commission" : "Submit Payment"}</span>
+        </button>
+      </div>
 
       {isTodayFree && (
         <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 flex items-start gap-3 shadow-sm" data-testid="free-rent-payment-banner">
@@ -85,6 +113,8 @@ export default function DriverPayments() {
           ))}
         </div>
       )}
+
+      <PayModals pay={pay} setPay={setPay} data={data} refresh={() => { refresh?.(); loadPayments(); }} />
     </div>
   );
 }

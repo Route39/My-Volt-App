@@ -10,17 +10,24 @@ import { Camera as CapCamera, CameraResultType, CameraSource } from "@capacitor/
 // Tomorrow's date in IST (YYYY-MM-DD) - earliest date allowed for the 2nd half payment
 const tomorrowIST = () => new Date(Date.now() + 5.5 * 3600 * 1000 + 24 * 3600 * 1000).toISOString().slice(0, 10);
 
-export default function PayModal({ open, onClose, kind, title, amount, lines = [], driverName, driverPhone, onDone, extraParams = {}, askNextDate = false, dismissible = true, allowZero = false, createOrderFn = null, children = null, payDisabled = false }) {
+export default function PayModal({ open, onClose, kind, title, amount, lines = [], driverName, driverPhone, onDone, extraParams = {}, askNextDate = false, dismissible = true, allowZero = true, createOrderFn = null, children = null, payDisabled = false }) {
   const [nextDate, setNextDate] = useState("");
   const [phase, setPhase] = useState("confirm"); // confirm | processing | success
   const [result, setResult] = useState(null);
   const [receipt, setReceipt] = useState(null);        // chosen receipt screenshot (File)
   const [receiptPreview, setReceiptPreview] = useState(null);
   const [utrInput, setUtrInput] = useState("");
+  const [amountInput, setAmountInput] = useState(amount !== undefined && amount !== null && amount !== "" ? String(amount) : "");
   const [uploadError, setUploadError] = useState(null);
   const [uploading, setUploading] = useState(false);
   const camRef = useRef(null);                          // browser: opens the camera
   const galRef = useRef(null);                          // browser: opens the phone's gallery / files
+
+  useEffect(() => {
+    if (amount !== undefined && amount !== null && amount !== "") {
+      setAmountInput(String(amount));
+    }
+  }, [amount]);
 
   useEffect(() => {
     if (!receipt) { setReceiptPreview(null); return undefined; }
@@ -29,14 +36,7 @@ export default function PayModal({ open, onClose, kind, title, amount, lines = [
     return () => URL.revokeObjectURL(url);
   }, [receipt]);
 
-  // Nothing to pay (amount is 0) and no payment just completed -> close the popup.
-  useEffect(() => {
-    if (open && phase === "confirm" && kind !== "deposit" && !allowZero && !(Number(amount) > 0)) onClose();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, amount, phase, kind]);
-
   if (!open) return null;
-  if (phase === "confirm" && kind !== "deposit" && !allowZero && !(Number(amount) > 0)) return null;
 
   const close = () => { setPhase("confirm"); setResult(null); onClose(); };
 
@@ -73,6 +73,10 @@ export default function PayModal({ open, onClose, kind, title, amount, lines = [
 
   const submitReceipt = async () => {
     if (!receipt) return toast.error("Please add the payment receipt screenshot.");
+    const parsedAmount = Number(amountInput);
+    if (!parsedAmount || parsedAmount <= 0) {
+      return toast.error("Please enter the amount paid.");
+    }
     if (askNextDate && (!nextDate || nextDate < tomorrowIST())) {
       return toast.error("Select a date for the next half payment (from tomorrow).");
     }
@@ -81,10 +85,11 @@ export default function PayModal({ open, onClose, kind, title, amount, lines = [
     try {
       const order = createOrderFn
         ? await createOrderFn()
-        : (await dapi.post("/driver/payments/create-order", { kind, ...extraParams, ...(askNextDate ? { next_payment_date: nextDate } : {}) })).data;
+        : (await dapi.post("/driver/payments/create-order", { kind, amount: parsedAmount, ...extraParams, ...(askNextDate ? { next_payment_date: nextDate } : {}) })).data;
       const fd = new FormData();
       fd.append("payment_id", order.payment_id);
       fd.append("image", receipt);
+      fd.append("amount_input", String(parsedAmount));
       if (utrInput.trim()) {
         fd.append("utr_input", utrInput.trim());
       }
@@ -117,11 +122,12 @@ export default function PayModal({ open, onClose, kind, title, amount, lines = [
               <CheckCircle2 className="w-9 h-9 text-red-600" />
             </div>
             <h3 className="text-xl font-bold text-slate-900">Payment Confirmed</h3>
-            <div className="text-3xl font-extrabold text-slate-900 mt-2">{inr(result?.amount || amount)}</div>
+            <div className="text-3xl font-extrabold text-slate-900 mt-2">{inr(result?.amount || amountInput || amount)}</div>
             <div className="mt-4 rounded-2xl bg-slate-50 p-4 text-left space-y-2 text-sm">
               <div className="flex justify-between"><span className="text-slate-500">Transaction ID</span><span className="font-semibold text-slate-800" data-testid="pay-txn">{result?.scanned_txn_id !== undefined ? (result.scanned_txn_id || "Not detected") : result?.transaction_id}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">Amount Paid</span><span className="font-bold text-slate-900">{inr(result?.amount || amountInput || amount)}</span></div>
               <div className="flex justify-between"><span className="text-slate-500">Date &amp; Time</span><span className="font-medium text-slate-800">{fmtDate(result?.paid_at, true)}</span></div>
-              {result?.account && <div className="flex justify-between"><span className="text-slate-500">Rental Status</span><span className="font-semibold text-red-600 uppercase">{result.account.status}</span></div>}
+              {result?.account && <div className="flex justify-between"><span className="text-slate-500">Status</span><span className="font-semibold text-red-600 uppercase">{result.account.status}</span></div>}
             </div>
             {kind === "outstanding" && result?.account?.status === "active" && (
               <div className="mt-4 text-sm text-red-600 font-semibold space-y-1" data-testid="pay-reactivated">
@@ -133,32 +139,59 @@ export default function PayModal({ open, onClose, kind, title, amount, lines = [
         ) : (
           <>
             <h3 className="text-lg font-bold text-slate-900">{title}</h3>
-            <div className="mt-4 rounded-2xl bg-slate-50 p-4 space-y-2.5 text-sm">
-              {lines.map((l, i) => (
-                <div key={i} className={`flex justify-between ${l.strong ? "text-slate-900 font-bold text-base pt-2 border-t border-slate-200" : "text-slate-600"}`}>
-                  <span>{l.label}</span><span>{l.value}</span>
-                </div>
-              ))}
-            </div>
+            {lines.length > 0 && (
+              <div className="mt-4 rounded-2xl bg-slate-50 p-4 space-y-2.5 text-sm">
+                {lines.map((l, i) => (
+                  <div key={i} className={`flex justify-between ${l.strong ? "text-slate-900 font-bold text-base pt-2 border-t border-slate-200" : "text-slate-600"}`}>
+                    <span>{l.label}</span><span>{l.value}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             {children}
 
-            <div className="mt-5" data-testid="pay-receipt-section">
-              <label className="block text-xs font-semibold text-slate-600 mb-1.5">Payment receipt screenshot *</label>
-              {receiptPreview && <img src={receiptPreview} alt="Receipt preview" className="w-full h-40 object-contain rounded-xl border border-slate-200 bg-slate-50 mb-2" />}
-              <div className="flex gap-2">
-                <button type="button" onClick={() => pickReceipt("camera")} disabled={uploading} data-testid="pay-take-photo"
-                  className="flex-1 h-11 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 flex items-center justify-center gap-2 hover:bg-slate-50 disabled:opacity-60">
-                  <Camera className="w-4 h-4" /> Take Photo
-                </button>
-                <button type="button" onClick={() => pickReceipt("photos")} disabled={uploading} data-testid="pay-upload-screenshot"
-                  className="flex-1 h-11 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 flex items-center justify-center gap-2 hover:bg-slate-50 disabled:opacity-60">
-                  <ImagePlus className="w-4 h-4" /> Upload Screenshot
-                </button>
+            <div className="mt-4 space-y-3" data-testid="pay-receipt-section">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Amount Paid (₹) *
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-black text-slate-400 text-base">₹</span>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    required
+                    value={amountInput}
+                    onChange={(e) => setAmountInput(e.target.value)}
+                    placeholder="Enter amount paid"
+                    className="w-full h-12 pl-8 pr-3.5 rounded-xl border border-slate-200 text-lg font-black text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500"
+                    data-testid="pay-amount-input"
+                  />
+                </div>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Enter the exact amount paid on your UPI screenshot receipt.
+                </p>
               </div>
-              <input ref={camRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onReceiptFile} />
-              <input ref={galRef} type="file" accept="image/*" className="hidden" onChange={onReceiptFile} />
 
-              <div className="mt-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">Payment receipt screenshot *</label>
+                {receiptPreview && <img src={receiptPreview} alt="Receipt preview" className="w-full h-40 object-contain rounded-xl border border-slate-200 bg-slate-50 mb-2" />}
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => pickReceipt("camera")} disabled={uploading} data-testid="pay-take-photo"
+                    className="flex-1 h-11 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 flex items-center justify-center gap-2 hover:bg-slate-50 disabled:opacity-60">
+                    <Camera className="w-4 h-4" /> Take Photo
+                  </button>
+                  <button type="button" onClick={() => pickReceipt("photos")} disabled={uploading} data-testid="pay-upload-screenshot"
+                    className="flex-1 h-11 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 flex items-center justify-center gap-2 hover:bg-slate-50 disabled:opacity-60">
+                    <ImagePlus className="w-4 h-4" /> Upload Screenshot
+                  </button>
+                </div>
+                <input ref={camRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onReceiptFile} />
+                <input ref={galRef} type="file" accept="image/*" className="hidden" onChange={onReceiptFile} />
+              </div>
+
+              <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   UPI Ref / UTR Number (Optional or Confirm)
                 </label>
@@ -185,7 +218,7 @@ export default function PayModal({ open, onClose, kind, title, amount, lines = [
 
               <button onClick={submitReceipt} disabled={uploading || !receipt || payDisabled || (askNextDate && !nextDate)} data-testid="pay-submit-receipt"
                 className="mt-3 w-full h-12 rounded-2xl bg-red-500 hover:bg-red-600 text-white font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-70">
-                {uploading ? <><Loader2 className="w-4 h-4 animate-spin" /> Uploading…</> : <>Submit Receipt</>}
+                {uploading ? <><Loader2 className="w-4 h-4 animate-spin" /> Uploading…</> : <>Submit Receipt ({inr(Number(amountInput) || 0)})</>}
               </button>
             </div>
             {askNextDate && (
@@ -193,7 +226,7 @@ export default function PayModal({ open, onClose, kind, title, amount, lines = [
                 <label className="block text-xs font-semibold text-slate-600 mb-1.5">Select date for next half payment</label>
                 <input type="date" min={tomorrowIST()} value={nextDate} onChange={(e) => setNextDate(e.target.value)}
                   className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-red-500" />
-                <div className="text-[11px] text-slate-400 mt-1">Pick a date from tomorrow onwards to enable the Pay button.</div>
+                <div className="text-[11px] text-slate-400 mt-1">Pick a date from tomorrow onwards.</div>
               </div>
             )}
             <div className="mt-3 flex items-center justify-center gap-1.5 text-[11px] text-slate-400">

@@ -53,7 +53,17 @@ export const DriverCard = ({ driver, onChangeVehicle, onEdit }) => (
     <div className="mt-4 grid grid-cols-1 gap-x-4 w375:grid-cols-2 gap-y-3">
       <Field label="Mobile" value={driver.mobile} mono testId="driver-card-mobile" />
       <Field label="City" value={driver.city} testId="driver-card-city" />
-      <Field label="Daily rent" value={inr(driver.daily_rent)} testId="driver-card-rent" />
+      <Field
+        label="Daily rent / Scheme"
+        value={
+          driver.payment_type === "salary"
+            ? `Salary Plan ${driver.salary ? `(${inr(driver.salary)}/mo)` : ""}`
+            : driver.payment_type === "commission"
+            ? `Commission (${driver.commission_pct || 50}%)`
+            : inr(driver.daily_rent)
+        }
+        testId="driver-card-rent"
+      />
       <Field label="Joining date" value={fmtDate(driver.joining_date)} testId="driver-card-joining" />
       <Field label="Vehicle handover" value={fmtDate(driver.handover_date)} testId="driver-card-handover" />
       <Field label="Rent starts" value={fmtDate(driver.rent_start_date)} testId="driver-card-rent-start" />

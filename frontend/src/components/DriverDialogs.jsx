@@ -12,7 +12,7 @@ import { useUser } from "@/context/UserContext";
 import { VehicleSelect, useVehicles } from "@/components/Vehicles";
 import { fmtDate, fmtDateTime, inr, FLEET_CITIES, normalizeCity } from "@/lib/format";
 
-const EMPTY = { name: "", mobile: "", city: "Bangalore", joining_date: "", handover_date: "", rent_start_date: "", daily_rent: "", driver_code: "", status: "Active" };
+const EMPTY = { name: "", mobile: "", city: "Bangalore", joining_date: "", handover_date: "", rent_start_date: "", payment_type: "rent", daily_rent: "", salary: "", commission_pct: "50", driver_code: "", status: "Active" };
 
 const F = ({ label, children }) => <div className="space-y-1"><Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{label}</Label>{children}</div>;
 
@@ -35,11 +35,14 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
               joining_date: driver.joining_date || "",
               handover_date: driver.handover_date || driver.joining_date || "",
               rent_start_date: driver.rent_start_date || driver.handover_date || driver.joining_date || "",
+              payment_type: driver.payment_type || "rent",
               daily_rent: driver.daily_rent !== undefined && driver.daily_rent !== null ? String(driver.daily_rent) : "",
+              salary: driver.salary !== undefined && driver.salary !== null ? String(driver.salary) : "",
+              commission_pct: driver.commission_pct !== undefined && driver.commission_pct !== null ? String(driver.commission_pct) : "50",
               driver_code: driver.driver_code || "",
               status: driver.status || "Active",
             }
-          : { ...EMPTY, joining_date: today, handover_date: today, rent_start_date: today, daily_rent: "850" }
+          : { ...EMPTY, joining_date: today, handover_date: today, rent_start_date: today, payment_type: "rent", daily_rent: "750" }
       );
       setConfirmDelete(false);
     }
@@ -67,7 +70,10 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
       joining_date: f.joining_date || null,
       handover_date: f.handover_date || f.joining_date || null,
       rent_start_date: f.rent_start_date || f.handover_date || f.joining_date || null,
-      daily_rent: Number(f.daily_rent) || 0,
+      payment_type: f.payment_type || "rent",
+      daily_rent: f.payment_type === "rent" ? (Number(f.daily_rent) || 0) : 0,
+      salary: f.payment_type === "salary" ? (Number(f.salary) || 0) : null,
+      commission_pct: f.payment_type === "commission" ? (Number(f.commission_pct) || 50) : null,
       status: f.status || "Active",
     };
     ["id", "summary", "adjustments", "created_at", "current_vehicle", "assignments", "vehicle_no", "package"].forEach((k) => delete body[k]);
@@ -150,17 +156,58 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
             <F label="RENT START DATE">
               <Input type="date" value={f.rent_start_date} onChange={set("rent_start_date")} data-testid="driver-form-rent-start" />
             </F>
-            <F label="RENT">
-              <Input
-                type="number"
-                min="1"
-                required
-                value={f.daily_rent}
-                onChange={set("daily_rent")}
-                placeholder="Daily rent (₹, e.g. 850)"
-                data-testid="driver-form-rent"
-              />
+            <F label="SCHEME / PAYMENT TYPE">
+              <Select value={f.payment_type} onValueChange={set("payment_type")}>
+                <SelectTrigger data-testid="driver-form-scheme">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="rent">Rental Basis (Daily Rent)</SelectItem>
+                  <SelectItem value="commission">Commission Basis</SelectItem>
+                  <SelectItem value="salary">Salary Basis (Fixed Monthly)</SelectItem>
+                </SelectContent>
+              </Select>
             </F>
+            {f.payment_type === "rent" && (
+              <F label="DAILY RENT (₹)">
+                <Input
+                  type="number"
+                  min="0"
+                  required
+                  value={f.daily_rent}
+                  onChange={set("daily_rent")}
+                  placeholder="Daily rent amount (₹, e.g. 750)"
+                  data-testid="driver-form-rent"
+                />
+              </F>
+            )}
+            {f.payment_type === "commission" && (
+              <F label="COMMISSION (%)">
+                <Input
+                  type="number"
+                  min="1"
+                  max="100"
+                  required
+                  value={f.commission_pct}
+                  onChange={set("commission_pct")}
+                  placeholder="Commission % (e.g. 50)"
+                  data-testid="driver-form-commission"
+                />
+              </F>
+            )}
+            {f.payment_type === "salary" && (
+              <F label="MONTHLY SALARY (₹)">
+                <Input
+                  type="number"
+                  min="0"
+                  required
+                  value={f.salary}
+                  onChange={set("salary")}
+                  placeholder="Monthly salary (₹, e.g. 20000)"
+                  data-testid="driver-form-salary"
+                />
+              </F>
+            )}
             <F label="STATUS">
               <Select value={f.status} onValueChange={set("status")}>
                 <SelectTrigger data-testid="driver-form-status">

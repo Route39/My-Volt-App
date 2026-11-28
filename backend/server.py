@@ -261,7 +261,10 @@ class DriverIn(BaseModel):
     joining_date: str
     handover_date: Optional[str] = None
     rent_start_date: Optional[str] = None
-    daily_rent: float = Field(gt=0)
+    daily_rent: Optional[float] = 0.0
+    payment_type: Literal["rent", "commission", "salary"] = "rent"
+    salary: Optional[float] = None
+    commission_pct: Optional[float] = None
     status: Literal["Active", "Inactive", "Suspended"] = "Active"
     rent_free_dates: List[str] = []
 
@@ -1541,19 +1544,24 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
 
         is_global_free = _is_date_in_free_rent(ds, settings)
 
+        pt = drv.get("payment_type") or "rent"
+        daily_rent = float(drv.get("daily_rent", 0.0) or 0.0) if pt == "rent" else 0.0
+
         if is_joining:
             # Joining date: NO rent charged, displays gray
             status = "joining" if not active else ("verified" if approved else "pending")
         elif any(t["status"] == "pending" for t in active):
             status = "pending"
         elif approved:
-            status = "verified" if approved >= drv["daily_rent"] else "partial"
+            status = "verified" if (pt == "salary" or approved >= daily_rent) else "partial"
         elif day_txns:
             status = "rejected"
         elif ds_info and ds_info.get("no_ride"):
             status = ds_info["type"]
         elif is_global_free:
             status = "rent_free"
+        elif pt == "salary":
+            status = "salary"
         else:
             status = "none"
 
@@ -3315,8 +3323,16 @@ async def driver_logout(response: Response):
 
 # ---------- driver app: rent account (computed from MyVolt rent rules) ----------
 def _driver_day_due(drv, ds):
+    ptype = drv.get("payment_type") or "rent"
+    if ptype == "salary":
+        return 0.0
+    if ptype == "commission":
+        expected = (drv.get("day_expected") or {}).get(ds)
+        if expected is not None:
+            return float(expected)
+        return float(drv.get("daily_rent") or 0.0)
     adj = sum(a["amount"] for a in drv.get("adjustments") or [] if a["date"] == ds)
-    return max(float(drv.get("daily_rent") or 0) - adj, 0.0)
+    return max(float(drv.get("daily_rent") or 0.0) - adj, 0.0)
 
 
 async def _driver_account(drv):
@@ -3346,6 +3362,8 @@ async def _driver_account(drv):
                 free.add(cur_str)
             cur += timedelta(days=1)
 
+    ptype = drv.get("payment_type") or "rent"
+
     txns = await db.transactions.find({"driver_id": drv["id"], "status": {"$ne": "rejected"}},
                                       {"_id": 0, "payment_date": 1, "amount": 1}).to_list(20000)
     paid = {}
@@ -3363,8 +3381,7 @@ async def _driver_account(drv):
                 unpaid.append(ds)
                 by_date[ds] = short
         d += timedelta(days=1)
-    # Extra paid on any day (overpayment, or paid on a rent-free day) clears the oldest unpaid days first,
-    # same as MyVolt's summary (expected - submitted).
+
     lo = min(join or start.isoformat(), start.isoformat())
     credit = round(sum(v for k, v in paid.items() if lo <= k <= today.isoformat()) - applied, 2)
     for ds in list(unpaid):
@@ -3379,20 +3396,41 @@ async def _driver_account(drv):
     due = round(sum(by_date.values()), 2)
     overdue_days = sum(1 for x in unpaid if x < today.isoformat())
 
-    # Daily App Rental: Drivers pay only today's rent on a daily basis to use the app.
-    # Old past pending rent days are never forced or demanded on app startup.
-    today_is_free = (today_str in free) or is_today_free
-    today_due = 0.0 if today_is_free else _driver_day_due(drv, today_str)
-    today_paid_amt = paid.get(today_str, 0.0)
-    today_short = max(round(today_due - today_paid_amt, 2), 0.0) if not today_is_free else 0.0
-    today_paid = today_is_free or (today_short <= 0.0)
-
-    app_rent_due = today_short
-    app_unpaid_dates = [today_str] if today_short > 0 else []
-    app_rent_by_date = {today_str: today_short} if today_short > 0 else {}
+    # Daily App Rental / Shift status:
+    # If driver is on salary basis, no vehicle daily rent is owed
+    if ptype == "salary":
+        today_is_free = True
+        today_due = 0.0
+        today_short = 0.0
+        today_paid = True
+        app_rent_due = 0.0
+        app_unpaid_dates = []
+        app_rent_by_date = {}
+    elif ptype == "commission":
+        today_is_free = (today_str in free) or is_today_free
+        today_due = 0.0 if today_is_free else _driver_day_due(drv, today_str)
+        today_paid_amt = paid.get(today_str, 0.0)
+        today_short = max(round(today_due - today_paid_amt, 2), 0.0) if not today_is_free else 0.0
+        today_paid = today_is_free or (today_paid_amt > 0)
+        app_rent_due = today_short
+        app_unpaid_dates = [today_str] if today_short > 0 else []
+        app_rent_by_date = {today_str: today_short} if today_short > 0 else {}
+    else:
+        today_is_free = (today_str in free) or is_today_free
+        today_due = 0.0 if today_is_free else _driver_day_due(drv, today_str)
+        today_paid_amt = paid.get(today_str, 0.0)
+        today_short = max(round(today_due - today_paid_amt, 2), 0.0) if not today_is_free else 0.0
+        today_paid = today_is_free or (today_short <= 0.0)
+        app_rent_due = today_short
+        app_unpaid_dates = [today_str] if today_short > 0 else []
+        app_rent_by_date = {today_str: today_short} if today_short > 0 else {}
 
     return {
         "status": "blocked" if drv.get("status") == "Suspended" else ("overdue" if not today_paid else "active"),
+        "payment_type": ptype,
+        "scheme_label": "Salary Basis" if ptype == "salary" else ("Commission Basis" if ptype == "commission" else "Rental Basis"),
+        "salary": float(drv.get("salary") or 0.0),
+        "commission_pct": float(drv.get("commission_pct") or 50.0),
         "rent_due": app_rent_due,
         "outstanding_amount": app_rent_due,
         "extra_km_due": 0,
@@ -3416,12 +3454,27 @@ async def _driver_account(drv):
 
 
 def _driver_rental(drv):
-    if not drv.get("daily_rent"):
-        return None
-    return {"package_name": drv.get("app_package_name") or "Daily Rent", "package_category": "rental",
-            "daily_rate": drv.get("daily_rent"), "start_date": rent_start(drv), "start": rent_start(drv),
-            "vehicle_reg": drv.get("vehicle_no"), "vehicle_number": drv.get("vehicle_no"),
-            "vehicle_id": drv.get("current_vehicle_id")}
+    ptype = drv.get("payment_type") or "rent"
+    if ptype == "salary":
+        pkg = "Salary Basis Driver"
+    elif ptype == "commission":
+        pct = drv.get("commission_pct") or 50
+        pkg = f"Commission ({pct}%)"
+    else:
+        pkg = drv.get("app_package_name") or (f"Daily Rent ({inr(drv.get('daily_rent') or 0)})" if drv.get("daily_rent") else "Daily Rent")
+    return {
+        "package_name": pkg,
+        "package_category": ptype,
+        "payment_type": ptype,
+        "daily_rate": float(drv.get("daily_rent") or 0) if ptype == "rent" else 0.0,
+        "salary": float(drv.get("salary") or 0.0),
+        "commission_pct": float(drv.get("commission_pct") or 50.0),
+        "start_date": rent_start(drv),
+        "start": rent_start(drv),
+        "vehicle_reg": drv.get("vehicle_no"),
+        "vehicle_number": drv.get("vehicle_no"),
+        "vehicle_id": drv.get("current_vehicle_id"),
+    }
 
 
 @api.get("/driver/me")
@@ -3475,12 +3528,18 @@ async def driver_me(drv=Depends(current_app_driver)):
         "driver": {
             "id": drv["id"], "driver_code": drv.get("driver_code"), "name": drv.get("name"),
             "phone": drv.get("mobile"), "city": drv.get("city"), "status": drv.get("status"),
+            "payment_type": drv.get("payment_type") or "rent",
+            "daily_rent": float(drv.get("daily_rent") or 0),
+            "salary": float(drv.get("salary") or 0),
+            "commission_pct": float(drv.get("commission_pct") or 50),
+            "scheme_label": "Salary Basis" if (drv.get("payment_type") == "salary") else ("Commission Basis" if (drv.get("payment_type") == "commission") else "Rental Basis"),
             "kyc_status": "approved",
             "kyc_approved_seen": True,
             "kyc_snoozed_until": None,
             "vehicle_id": drv.get("current_vehicle_id"),
             "vehicle_reg": drv.get("vehicle_no"), "vehicle_plate": drv.get("vehicle_no"),
-            "package_name": drv.get("app_package_name") or "Daily Rent", "package_rate": drv.get("daily_rent"),
+            "package_name": drv.get("app_package_name") or ("Salary Basis Driver" if drv.get("payment_type") == "salary" else ("Commission Plan" if drv.get("payment_type") == "commission" else "Daily Rent")),
+            "package_rate": float(drv.get("daily_rent") or 0) if (drv.get("payment_type") or "rent") == "rent" else 0.0,
             "joining_date": drv.get("joining_date"), "rent_start_date": drv.get("rent_start_date"),
             "paid_leaves": drv.get("paid_leaves", []),
         },
@@ -3505,6 +3564,9 @@ class DriverOrderIn(BaseModel):
     kind: str = "daily"
     reading: Optional[int] = None
     next_payment_date: Optional[str] = None
+    amount: Optional[float] = None
+    payment_type: Optional[str] = None
+    earnings: Optional[float] = None
 
 
 @api.get("/driver/payments")
@@ -3516,6 +3578,7 @@ async def driver_payments(drv=Depends(current_app_driver)):
             "id": t.get("app_payment_id") or t["id"], "kind": "daily", "amount": 0.0, "covers_dates": [],
             "created_at": t.get("submitted_at"), "paid_at": t.get("submitted_at"),
             "payment_method": t.get("method"), "transaction_id": t.get("utr"), "receipt_txn_id": t.get("utr"),
+            "payment_type": t.get("payment_type") or drv.get("payment_type") or "rent",
             "payment_status": _STATUS_FOR_APP.get(t["status"], t["status"]),
             "rejection_reason": t.get("rejection_reason"), "daily_rate": drv.get("daily_rent")})
         g["amount"] = round(g["amount"] + float(t["amount"]), 2)
@@ -3532,22 +3595,38 @@ async def driver_payments(drv=Depends(current_app_driver)):
 @api.post("/driver/payments/create-order")
 async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_driver)):
     if body.kind not in ("daily", "outstanding"):
-        raise HTTPException(400, "This payment type is not available. Please pay your daily rent.")
+        raise HTTPException(400, "This payment type is not available.")
     acct = await _driver_account(drv)
-    if acct["rent_due"] <= 0:
-        raise HTTPException(400, "No rent due right now.")
+    ptype = body.payment_type or drv.get("payment_type") or "rent"
+
+    # Allow flexible driver-entered amount
+    req_amt = float(body.amount) if (body.amount is not None and float(body.amount) > 0) else None
+    if req_amt is not None:
+        order_amount = req_amt
+    elif acct["rent_due"] > 0:
+        order_amount = acct["rent_due"]
+    elif ptype == "rent" and float(drv.get("daily_rent") or 0) > 0:
+        order_amount = float(drv.get("daily_rent"))
+    else:
+        order_amount = 0.0
+
+    dates = acct["unpaid_dates"] or [today_ist().isoformat()]
+    covers_amounts = acct["rent_by_date"] if acct["unpaid_dates"] else {today_ist().isoformat(): order_amount}
+
     oid_ = f"DPO-{uuid.uuid4().hex[:10].upper()}"
     await db.driver_payment_orders.insert_one({
-        "id": oid_, "driver_id": drv["id"], "kind": body.kind, "amount": acct["rent_due"],
-        "covers_dates": acct["unpaid_dates"], "covers_amounts": acct["rent_by_date"],
+        "id": oid_, "driver_id": drv["id"], "kind": body.kind, "amount": order_amount,
+        "payment_type": ptype, "earnings": body.earnings,
+        "covers_dates": dates, "covers_amounts": covers_amounts,
         "status": "awaiting_receipt", "created_at": now_iso()})
-    return {"payment_id": oid_, "gateway": "receipt", "kind": body.kind, "amount": acct["rent_due"],
-            "covers_dates": acct["unpaid_dates"]}
+    return {"payment_id": oid_, "gateway": "receipt", "kind": body.kind, "amount": order_amount,
+            "payment_type": ptype, "covers_dates": dates}
 
 
 @api.post("/driver/payments/receipt")
 async def driver_payment_receipt(payment_id: str = _Form(...), image: UploadFile = File(...),
                                  utr_input: Optional[str] = _Form(None),
+                                 amount_input: Optional[float] = _Form(None),
                                  drv=Depends(current_app_driver)):
     order = await db.driver_payment_orders.find_one({"id": payment_id, "driver_id": drv["id"]}, P)
     if not order:
@@ -3561,12 +3640,8 @@ async def driver_payment_receipt(payment_id: str = _Form(...), image: UploadFile
     data = await image.read()
     if not data or len(data) > 10 * 1024 * 1024:
         raise HTTPException(400, "Screenshot must be under 10 MB")
-    # Days paid since the order was created (e.g. by staff) are not charged twice.
     acct = await _driver_account(drv)
-    dates = [d for d in order["covers_dates"] if d in acct["rent_by_date"]]
-    if not dates:
-        await db.driver_payment_orders.update_one({"id": payment_id}, {"$set": {"status": "cancelled"}})
-        raise HTTPException(400, "These days are already paid. Please refresh the app.")
+    dates = order.get("covers_dates") or [today_ist().isoformat()]
     file_sha256 = hashlib.sha256(data).hexdigest()
     # Check for duplicate image file previously uploaded by any driver
     dup_file = await db.files.find_one({"sha256": file_sha256, "is_deleted": {"$ne": True}}, P)
@@ -3692,18 +3767,21 @@ async def driver_payment_receipt(payment_id: str = _Form(...), image: UploadFile
                                "owner_driver_id": drv["id"], "sha256": file_sha256, "is_deleted": False, "created_at": now_iso()})
     utr_store = utr
     veh = await db.vehicles.find_one({"vehicle_id": drv.get("current_vehicle_id")}, P) if drv.get("current_vehicle_id") else None
+    
+    submitted_amount = float(amount_input) if (amount_input is not None and float(amount_input) > 0) else float(order.get("amount") or drv.get("daily_rent") or 0.0)
+    per_day_amt = round(submitted_amount / max(len(dates), 1), 2)
     total = 0.0
     for d in dates:
-        amt = float(acct["rent_by_date"][d])
+        amt = per_day_amt if len(dates) > 1 else submitted_amount
         prior = await db.transactions.find_one({"driver_id": drv["id"], "payment_date": d, "status": {"$ne": "rejected"}})
         txn = {
             "id": f"TXN-APP-{uuid.uuid4().hex[:6].upper()}", "driver_id": drv["id"], "driver_name": drv["name"],
             "driver_code": drv.get("driver_code"), "vehicle_id": veh["vehicle_id"] if veh else None,
             "vehicle_no": veh["reg_no"] if veh else drv.get("vehicle_no"), "city": drv["city"], "payment_date": d,
             "amount": amt, "utr": utr_store, "method": "UPI", "file_id": fid, "file_sha256": file_sha256,
-            "vehicle_no": veh["reg_no"] if veh else drv.get("vehicle_no"), "city": drv["city"], "payment_date": d,
-            "amount": amt, "utr": utr_store, "method": "UPI", "file_id": fid,
             "remarks": "Paid from driver app",
+            "payment_type": order.get("payment_type") or drv.get("payment_type") or "rent",
+            "earnings": order.get("earnings"),
             "is_split": bool(prior), "status": "pending", "source": "driver_app", "app_payment_id": payment_id,
             "submitted_by": DRIVER_APP_USER["id"], "submitted_by_name": DRIVER_APP_USER["name"], "submitted_at": now_iso(),
             "verified_by": None, "verified_by_name": None, "verified_at": None, "rejection_reason": None,
@@ -3711,7 +3789,7 @@ async def driver_payment_receipt(payment_id: str = _Form(...), image: UploadFile
         }
         await db.transactions.insert_one(txn)
         await audit(DRIVER_APP_USER, "Transaction submitted", "transaction", txn["id"], None,
-                    f"{inr(amt)} · UTR {utr_store} · driver app", drv["id"])
+                    f"{inr(amt)} · UTR {utr_store} · driver app ({txn['payment_type']})", drv["id"])
         total += amt
     await db.driver_payment_orders.update_one({"id": payment_id}, {"$set": {
         "status": "submitted", "file_id": fid, "utr": utr_store, "submitted_at": now_iso(), "paid_dates": dates}})
@@ -3997,6 +4075,8 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         approved = sum(t["amount"] for t in active if t["status"] == "approved")
         
         is_global_free = _is_date_in_free_rent(ds, settings)
+        pt = drv.get("payment_type") or "rent"
+        daily_rent = float(drv.get("daily_rent", 0.0) or 0.0) if pt == "rent" else 0.0
 
         if is_joining:
             status = "joining" if not active else ("verified" if approved else "pending")
@@ -4007,7 +4087,13 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         elif any(t["status"] == "pending" for t in active):
             status = "pending"
             status_label = "Pending Verification"
-        elif approved >= drv.get("daily_rent", 750):
+        elif pt == "salary":
+            status = "paid" if approved > 0 else "salary"
+            status_label = "Collection Submitted" if approved > 0 else "Salary Plan (₹0 Rent)"
+        elif pt == "commission":
+            status = "paid" if approved > 0 else "commission"
+            status_label = "Collection Submitted" if approved > 0 else f"Commission Plan ({drv.get('commission_pct', 50)}%)"
+        elif approved >= daily_rent and daily_rent > 0:
             status = "paid"
             status_label = "Rent Paid"
         elif approved > 0:
@@ -4036,9 +4122,10 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             "weekday": d.strftime("%a"),
             "status": status,
             "status_label": status_label,
-            "is_free": is_joining or is_global_free or (ds in free),
+            "payment_type": pt,
+            "is_free": is_joining or is_global_free or (ds in free) or (pt == "salary"),
             "amount": sum(t["amount"] for t in active) if active else 0,
-            "daily_rate": 0 if (is_joining or is_global_free or (ds in free)) else drv.get("daily_rent", 750),
+            "daily_rate": 0 if (is_joining or is_global_free or (ds in free) or pt == "salary") else daily_rent,
             "reason": day_reason,
             "rejection_reason": rejected[-1].get("rejection_reason") if rejected else None
         })
@@ -4048,7 +4135,10 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         "month": m,
         "month_name": first.strftime("%B"),
         "days": days,
-        "daily_rent": drv.get("daily_rent", 750),
+        "payment_type": drv.get("payment_type") or "rent",
+        "daily_rent": drv.get("daily_rent", 0.0),
+        "salary": drv.get("salary"),
+        "commission_pct": drv.get("commission_pct"),
         "free_rent_enabled": free_enabled,
         "free_rent_from_date": settings.get("free_rent_from_date") or settings.get("free_rent_date"),
         "free_rent_to_date": settings.get("free_rent_to_date") or settings.get("free_rent_date"),
