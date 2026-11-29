@@ -2364,10 +2364,44 @@ async def resolve_fake_screenshot(aid: str, user=Depends(current_user)):
         raise HTTPException(404, "Alert not found")
     await db.fake_screenshots.update_one(
         {"id": aid},
-        {"$set": {"status": "resolved", "resolved_at": now_iso(), "resolved_by": user.get("name", user.get("id"))}}
+        {"$set": {"status": "resolved", "action": "resolved", "resolved_at": now_iso(), "resolved_by": user.get("name", user.get("id"))}}
     )
     await audit(user, "Fake screenshot alert resolved", "fake_screenshot", aid, "pending", "resolved", rec.get("driver_id"))
     return {"ok": True, "id": aid}
+
+
+class FakeScreenshotRejectIn(BaseModel):
+    reason: Optional[str] = "Fake / Duplicate Screenshot Rejected. Please upload a genuine payment receipt."
+
+
+@api.post("/fake-screenshots/{aid}/reject")
+async def reject_fake_screenshot(aid: str, body: Optional[FakeScreenshotRejectIn] = None, user=Depends(current_user)):
+    rec = await db.fake_screenshots.find_one({"id": aid})
+    if not rec:
+        raise HTTPException(404, "Alert not found")
+    reject_reason = (body.reason if body and body.reason else "").strip() or "Fake / Duplicate Screenshot Rejected. Do not upload duplicate receipts."
+    await db.fake_screenshots.update_one(
+        {"id": aid},
+        {"$set": {
+            "status": "rejected",
+            "action": "rejected",
+            "rejection_reason": reject_reason,
+            "resolved_at": now_iso(),
+            "resolved_by": user.get("name", user.get("id"))
+        }}
+    )
+    if rec.get("driver_id"):
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()),
+            "type": "payment_rejected",
+            "driver_id": rec["driver_id"],
+            "title": "Payment Screenshot Rejected - Warning",
+            "message": f"⚠️ Payment receipt rejected: {reject_reason}. Do not upload duplicate or invalid screenshots.",
+            "read": False,
+            "created_at": now_iso()
+        })
+    await audit(user, f"Fake screenshot alert rejected: {reject_reason}", "fake_screenshot", aid, "pending", "rejected", rec.get("driver_id"))
+    return {"ok": True, "id": aid, "status": "rejected", "rejection_reason": reject_reason}
 
                     # ---------- payment screenshot scan (offline OCR: checks it is a payment receipt + reads the UTR) ----------
 import tempfile
@@ -3779,11 +3813,30 @@ async def driver_payment_receipt(payment_id: str = _Form(...), image: UploadFile
             "created_at": now_iso()
         })
 
-        # Reject submission completely
-        raise HTTPException(
-            409,
-            f"Submission Blocked: {reason_label}. This screenshot/UTR has already been submitted in the system. Duplicate submissions are not allowed."
+        # Reject submission completely and tell the driver exactly who/when it was used
+        is_same_driver = bool(
+            (dup_file and dup_file.get("owner_driver_id") == drv["id"]) or
+            (dup_utr and dup_utr.get("driver_id") == drv["id"])
         )
+        if is_same_driver:
+            orig_info = "You already submitted this receipt"
+            if orig_date:
+                orig_info += f" on {orig_date}"
+            if utr:
+                orig_info += f" (UTR: {utr})"
+            detail_msg = f"Submission Blocked: Duplicate Receipt. {orig_info}. Duplicate submissions are strictly not allowed. Please upload a fresh, valid receipt."
+        else:
+            orig_info = "This screenshot/UTR was already submitted"
+            if orig_date:
+                orig_info += f" on {orig_date}"
+            orig_info += f" by {orig_driver_name}"
+            if orig_driver_code:
+                orig_info += f" ({orig_driver_code})"
+            if utr:
+                orig_info += f" with UTR {utr}"
+            detail_msg = f"Submission Blocked: Duplicate Screenshot / UTR. {orig_info}. Re-using another driver's payment receipt is strictly prohibited."
+
+        raise HTTPException(409, detail_msg)
 
     path = f"{APP_NAME}/screenshots/driver-app/{drv['id']}/{uuid.uuid4()}.{ext}"
     res = await asyncio.to_thread(storage.put_object, path, data, ALLOWED[ext])
