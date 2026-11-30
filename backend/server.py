@@ -309,7 +309,7 @@ class VehicleIn(BaseModel):
     reg_no: str = Field(min_length=4)
     city: str = Field(min_length=2)
     vehicle_type: str = ""
-    vin: str = Field("", max_length=12)
+    vin: str = Field("", max_length=17)
     rental_ends: str = ""
     rental_status: str = ""
     status: Literal["Active", "Inactive", "Maintenance"] = "Active"
@@ -320,7 +320,7 @@ class VehicleIn(BaseModel):
         if not v:
             return ""
         s = re.sub(r"[^A-Za-z0-9]", "", str(v).strip().upper())
-        return s[:12]
+        return s[:17]
 
 
 class AssignIn(BaseModel):
@@ -914,7 +914,7 @@ async def insert_vehicle(reg_no, city, vehicle_type="", status="Active", details
     if await db.vehicles.find_one({"reg_key": rk}):
         raise HTTPException(409, f"A vehicle with registration {reg_no.upper()} already exists")
     vin_raw = vin.strip().upper() if vin else ""
-    vin_clean = re.sub(r"[^A-Za-z0-9]", "", vin_raw)[:12] if vin_raw and vin_raw not in ("—", "(BLANK)", "NONE", "N/A") else vin_raw
+    vin_clean = re.sub(r"[^A-Za-z0-9]", "", vin_raw)[:17] if vin_raw and vin_raw not in ("—", "(BLANK)", "NONE", "N/A") else vin_raw
     if vin_clean and vin_clean not in ("", "—", "(BLANK)"):
         existing_vin = await db.vehicles.find_one({"vin": vin_clean})
         if existing_vin:
@@ -1088,7 +1088,7 @@ async def update_vehicle(vid: str, body: VehicleIn, user=Depends(require("staff"
         **dump,
         "reg_no": stored_reg,
         "reg_key": reg_key(stored_reg),
-        "vin": re.sub(r"[^A-Za-z0-9]", "", (body.vin or "").strip().upper())[:12] if (body.vin or "").strip() not in ("", "—", "(BLANK)", "NONE", "N/A") else (body.vin or "").strip().upper(),
+        "vin": re.sub(r"[^A-Za-z0-9]", "", (body.vin or "").strip().upper())[:17] if (body.vin or "").strip() not in ("", "—", "(BLANK)", "NONE", "N/A") else (body.vin or "").strip().upper(),
         "rental_ends": (body.rental_ends or "").strip(),
     }
     if new["reg_key"] != old["reg_key"] and await db.vehicles.find_one({"reg_key": new["reg_key"], "vehicle_id": {"$ne": vid}}):

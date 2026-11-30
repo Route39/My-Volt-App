@@ -192,7 +192,21 @@ export default function PayModal({
                 }
               })
               .catch((err) => {
-                reject(new Error(err?.message || "cancelled"));
+                // Razorpay returns a JSON error when the user cancels / backs out of the payment
+                let info = err;
+                try {
+                  const raw = err?.message ?? err?.response ?? err;
+                  info = typeof raw === "string" ? JSON.parse(raw) : raw;
+                } catch {
+                  // not JSON, keep original error
+                }
+                const desc = String(info?.description ?? "").toLowerCase();
+                const reason = String(info?.reason ?? "").toLowerCase();
+                const userCancelled =
+                  /cancel/.test(desc) ||
+                  /cancel/.test(reason) ||
+                  (info?.source === "customer" && (desc === "" || desc === "undefined"));
+                reject(new Error(userCancelled ? "cancelled" : (err?.message || "cancelled")));
               });
           });
         } else {

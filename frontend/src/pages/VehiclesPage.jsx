@@ -92,16 +92,16 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
           <div className="space-y-1">
             <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex justify-between">
               <span>VIN NUMBER</span>
-              <span className="text-[10px] text-muted-foreground font-normal lowercase">{f.vin ? `${f.vin.length}/12` : "max 12 alphanumeric"}</span>
+              <span className="text-[10px] text-muted-foreground font-normal lowercase">{f.vin ? `${f.vin.length}/17` : "max 17 alphanumeric"}</span>
             </Label>
             <Input
               value={f.vin}
               onChange={(e) => {
-                const clean = e.target.value.replace(/[^A-Za-z0-9]/g, "").slice(0, 12).toUpperCase();
+                const clean = e.target.value.replace(/[^A-Za-z0-9]/g, "").slice(0, 17).toUpperCase();
                 setF((prev) => ({ ...prev, vin: clean }));
               }}
-              maxLength={12}
-              placeholder="e.g. MBX007EF2B26 (12 chars)"
+              maxLength={17}
+              placeholder="e.g. MBX007EF2B26ABCDE (17 chars)"
               className="font-mono uppercase"
               data-testid="vehicle-form-vin"
             />
