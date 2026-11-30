@@ -102,6 +102,12 @@ let webpackConfig = {
       if (config.enableHealthCheck && healthPluginInstance) {
         webpackConfig.plugins.push(healthPluginInstance);
       }
+
+      // capacitor-razorpay ships source maps pointing at .ts files it doesn't publish; ignore those noisy warnings
+      webpackConfig.ignoreWarnings = [
+        ...(webpackConfig.ignoreWarnings || []),
+        /Failed to parse source map/,
+      ];
       return webpackConfig;
     },
   },

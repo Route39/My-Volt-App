@@ -2874,6 +2874,7 @@ async def delete_txn(tid: str, user=Depends(require("staff", "accounts", "admin"
     amt = t.get("amount", 0)
     driver_id = t.get("driver_id")
     await db.transactions.delete_one({"id": tid})
+    await db.notifications.delete_many({"txn_id": tid})
     if t.get("app_payment_id"):
         await db.driver_payment_orders.update_one(
             {"id": t["app_payment_id"]},
@@ -2985,6 +2986,14 @@ async def recent_app_payments(limit: int = Query(20, ge=1, le=100), user=Depends
 @api.get("/notifications")
 async def notifications(user=Depends(current_user)):
     items = await db.notifications.find({"user_id": user["id"]}, P).sort("created_at", -1).to_list(50)
+    # Hide notifications whose linked payment was deleted (prevents "Transaction not found" clicks)
+    linked = [n["txn_id"] for n in items if n.get("txn_id")]
+    if linked:
+        alive = {t["id"] for t in await db.transactions.find({"id": {"$in": linked}}, {"_id": 0, "id": 1}).to_list(len(linked))}
+        stale = [n["id"] for n in items if n.get("txn_id") and n["txn_id"] not in alive]
+        if stale:
+            await db.notifications.delete_many({"id": {"$in": stale}})
+            items = [n for n in items if n["id"] not in stale]
     return {"items": items, "unread": sum(1 for n in items if not n["read"])}
 
 

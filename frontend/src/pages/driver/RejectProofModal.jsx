@@ -26,6 +26,7 @@ export default function RejectProofModal({ target, onClose, onSubmitted }) {
     setFile(null);
     setErr("");
     setDone(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target?.payment_date, target?.date, target?.id, target?.rejected_txn_id]);
 
   useEffect(() => {

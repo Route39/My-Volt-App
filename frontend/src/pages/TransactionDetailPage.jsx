@@ -210,13 +210,23 @@ export default function TransactionDetailPage() {
   const [editUtr, setEditUtr] = useState(false);
   const [busy, setBusy] = useState(false);
   const [zoomPlat, setZoomPlat] = useState(null);
+  const [notFound, setNotFound] = useState(false);
 
-  const load = useCallback(() => api.get(`/transactions/${id}`).then((r) => setT(r.data)).catch((e) => toast.error(errMsg(e))), [id]);
+  const load = useCallback(() => {
+    setNotFound(false);
+    return api.get(`/transactions/${id}`)
+      .then((r) => setT(r.data))
+      .catch((e) => {
+        if (e?.response?.status === 404) { setT(null); setNotFound(true); }
+        else toast.error(errMsg(e));
+      });
+  }, [id]);
   useEffect(() => { load(); }, [load]);
 
   const [navCtx, setNavCtx] = useState(null);
   useEffect(() => { api.get("/user/state/txnNav").then((r) => setNavCtx(r.data?.value || null)).catch(() => {}); }, [id]);
   const navIds = navCtx?.ids || [];
+  const navIdsKey = navIds.join(",");
   const navIdx = navIds.indexOf(id);
   useEffect(() => {
     const onKey = (e) => {
@@ -257,7 +267,8 @@ export default function TransactionDetailPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [navIdx, navIds.join(","), nav, navCtx, id]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [navIdx, navIdsKey, nav, navCtx, id]);
 
   const act = async (path, body, msg) => {
     setBusy(true);
@@ -302,6 +313,23 @@ export default function TransactionDetailPage() {
     }
   };
 
+  if (notFound) {
+    return (
+      <div className="grid min-h-[50vh] place-items-center text-center fade-up" data-testid="txn-not-found">
+        <div className="max-w-sm space-y-3">
+          <Info className="mx-auto h-8 w-8 text-muted-foreground" />
+          <h2 className="text-lg font-semibold">Transaction not available</h2>
+          <p className="text-sm text-muted-foreground">
+            Payment <span className="font-mono">{id}</span> no longer exists. It may have been deleted as a wrong entry or removed test data.
+          </p>
+          <div className="flex justify-center gap-2">
+            <Button variant="outline" onClick={() => nav(-1)} data-testid="txn-not-found-back"><ArrowLeft className="mr-1 h-4 w-4" />Back</Button>
+            <Button onClick={() => nav("/verification")} data-testid="txn-not-found-verification">Go to Verification</Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
   if (!t) return null;
   const d = t.driver;
   return (

@@ -75,14 +75,14 @@ export default function DriverHome() {
     const msToMidnight = DAY_MS - ((nowMs + IST_MS) % DAY_MS) + 5000;
     const t = setTimeout(() => refresh(), msToMidnight);
     return () => clearTimeout(t);
-  }, [data?.account?.today_date]);
+  }, [data?.account?.today_date, refresh]);
 
   // Re-read the account whenever the app comes back to the foreground (covers phone sleep / background tabs)
   useEffect(() => {
     const onVis = () => { if (document.visibilityState === "visible") refresh(); };
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
-  }, []);
+  }, [refresh]);
 
   // Auto-show deposit popup if unpaid
   useEffect(() => {

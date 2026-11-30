@@ -59,6 +59,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedDay?.date, selectedDay?.receipt_url, selectedDay?.status]);
 
   useEffect(() => {
