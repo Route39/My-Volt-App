@@ -9,23 +9,26 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api, errMsg } from "@/lib/api";
 import { useUser } from "@/context/UserContext";
-import { VehicleSelect, useVehicles } from "@/components/Vehicles";
-import { fmtDate, fmtDateTime, inr, FLEET_CITIES, normalizeCity } from "@/lib/format";
+import { VehicleSelect, useVehicles, invalidateVehiclesCache } from "@/components/Vehicles";
+import { fmtDate, fmtDateTime, inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
 
-const EMPTY = { name: "", mobile: "", city: "Bangalore", joining_date: "", handover_date: "", rent_start_date: "", payment_type: "rent", daily_rent: "", salary: "", commission_pct: "50", driver_code: "", status: "Active" };
+const EMPTY = { name: "", mobile: "", city: "Bangalore", joining_date: "", handover_date: "", rent_start_date: "", payment_type: "rent", daily_rent: "", salary: "", commission_pct: "50", driver_code: "", status: "Active", current_vehicle_id: "" };
 
 const F = ({ label, children }) => <div className="space-y-1"><Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{label}</Label>{children}</div>;
+
+const RENT_PRESETS = ["850", "750", "700", "650", "600"];
 
 export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
   const { hasRole } = useUser();
   const isAdmin = hasRole("admin");
+  const vehicles = useVehicles(open);
   const [f, setF] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     if (open) {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = todayIso();
       setF(
         driver
           ? {
@@ -41,13 +44,21 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
               commission_pct: driver.commission_pct !== undefined && driver.commission_pct !== null ? String(driver.commission_pct) : "50",
               driver_code: driver.driver_code || "",
               status: driver.status || "Active",
+              current_vehicle_id: driver.current_vehicle_id || "",
             }
-          : { ...EMPTY, joining_date: today, handover_date: today, rent_start_date: today, payment_type: "rent", daily_rent: "750" }
+          : { ...EMPTY, joining_date: today, handover_date: today, rent_start_date: today, payment_type: "rent", daily_rent: "850", current_vehicle_id: "" }
       );
       setConfirmDelete(false);
     }
   }, [open, driver]);
   const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e?.target ? e.target.value : e }));
+  const onSchemeChange = (val) => {
+    setF((prev) => ({
+      ...prev,
+      payment_type: val,
+      daily_rent: val === "rent" && (!prev.daily_rent || Number(prev.daily_rent) <= 0) ? "850" : prev.daily_rent,
+    }));
+  };
   const onJoiningChange = (e) => {
     const val = e.target.value;
     setF((prev) => {
@@ -62,6 +73,10 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
 
   const save = async (e) => {
     e.preventDefault();
+    if (f.payment_type === "rent" && (!Number(f.daily_rent) || Number(f.daily_rent) <= 0)) {
+      toast.error("Enter a valid daily rent amount greater than ₹0");
+      return;
+    }
     setBusy(true);
     const body = {
       name: f.name.trim(),
@@ -75,6 +90,7 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
       salary: f.payment_type === "salary" ? (Number(f.salary) || 0) : null,
       commission_pct: f.payment_type === "commission" ? (Number(f.commission_pct) || 50) : null,
       status: f.status || "Active",
+      current_vehicle_id: f.current_vehicle_id || null,
     };
     ["id", "summary", "adjustments", "created_at", "current_vehicle", "assignments", "vehicle_no", "package"].forEach((k) => delete body[k]);
     if (driver) {
@@ -85,6 +101,7 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
     try {
       if (driver) await api.put(`/drivers/${driver.id}`, body);
       else await api.post("/drivers", body);
+      invalidateVehiclesCache();
       toast.success(driver ? "Driver updated" : "Driver added");
       onOpenChange(false);
       onSaved();
@@ -155,9 +172,12 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
             </F>
             <F label="RENT START DATE">
               <Input type="date" value={f.rent_start_date} onChange={set("rent_start_date")} data-testid="driver-form-rent-start" />
+              <p className="text-[11px] text-muted-foreground leading-tight">
+                Same as Joining Date = rent starts today; next day = joining day free.
+              </p>
             </F>
             <F label="SCHEME / PAYMENT TYPE">
-              <Select value={f.payment_type} onValueChange={set("payment_type")}>
+              <Select value={f.payment_type} onValueChange={onSchemeChange}>
                 <SelectTrigger data-testid="driver-form-scheme">
                   <SelectValue />
                 </SelectTrigger>
@@ -172,13 +192,30 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
               <F label="DAILY RENT (₹)">
                 <Input
                   type="number"
-                  min="0"
+                  min="1"
                   required
                   value={f.daily_rent}
                   onChange={set("daily_rent")}
-                  placeholder="Daily rent amount (₹, e.g. 750)"
+                  placeholder="Exact daily rent (₹, e.g. 850)"
                   data-testid="driver-form-rent"
                 />
+                <div className="flex flex-wrap gap-1.5 pt-1" data-testid="driver-form-rent-presets">
+                  {RENT_PRESETS.map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => setF((prev) => ({ ...prev, daily_rent: amt }))}
+                      data-testid={`driver-rent-preset-${amt}`}
+                      className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                        String(f.daily_rent) === amt
+                          ? "border-[#16A34A] bg-[#DCFCE7] text-[#15803D]"
+                          : "border-border bg-muted/50 text-muted-foreground hover:bg-muted"
+                      }`}
+                    >
+                      ₹{amt}
+                    </button>
+                  ))}
+                </div>
               </F>
             )}
             {f.payment_type === "commission" && (
@@ -220,6 +257,19 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
                 </SelectContent>
               </Select>
             </F>
+            <div className="sm:col-span-2">
+              <F label="ASSIGNED VEHICLE">
+                <VehicleSelect
+                  vehicles={vehicles}
+                  value={f.current_vehicle_id || null}
+                  onChange={(vid) => setF((prev) => ({ ...prev, current_vehicle_id: vid || "" }))}
+                  allowNone
+                  driver={{ ...(driver || {}), city: f.city, current_vehicle_id: driver?.current_vehicle_id }}
+                  placeholder="Select vehicle (optional — assign now or later)"
+                  testId="driver-form-vehicle"
+                />
+              </F>
+            </div>
           </div>
           <div className="flex flex-col-reverse gap-2 w425:flex-row w425:items-center w425:justify-between pt-2">
             {driver && isAdmin ? (
@@ -256,6 +306,7 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
               onClick={async () => {
                 try {
                   await api.delete(`/drivers/${driver.id}`);
+                  invalidateVehiclesCache();
                   toast.success(`Driver ${driver.name} deleted`);
                   setConfirmDelete(false);
                   onOpenChange(false);

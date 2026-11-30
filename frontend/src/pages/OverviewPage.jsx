@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import { ArrowRight, CalendarDays, ShieldCheck, Users } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
+import { ArrowRight, CalendarDays, ShieldCheck, Users, Zap } from "lucide-react";
 import { PageHeader, StatCard, Progress } from "@/components/kit";
+import { AuthImage } from "@/components/AuthImage";
 import { TrendChart } from "@/components/TrendChart";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useUser } from "@/context/UserContext";
 import { api } from "@/lib/api";
-import { inr, MONTHS } from "@/lib/format";
+import { inr, MONTHS, fmtDate, fmtDateTime } from "@/lib/format";
 import FleetDashboard from "@/components/FleetDashboard";
 
 const Quick = ({ to, icon: Icon, label, hint, testId }) => (
@@ -39,6 +40,106 @@ export const MonthKpis = ({ data }) => {
   );
 };
 
+const RecentAppPayments = () => {
+  const nav = useNavigate();
+  const [recent, setRecent] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    const load = () => {
+      api.get("/payments/recent-app", { params: { limit: 10 } }).then((r) => {
+        if (active) setRecent(r.data);
+      }).catch(() => {});
+    };
+    load();
+    const t = setInterval(load, 15000);
+    return () => { active = false; clearInterval(t); };
+  }, []);
+
+  if (!recent) return null;
+  const items = recent.items || [];
+
+  return (
+    <section className="r-card overflow-hidden" data-testid="recent-app-payments">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
+        <div className="flex items-center gap-2">
+          <span className="grid h-7 w-7 place-items-center rounded-md bg-emerald-50 text-emerald-700">
+            <Zap className="h-4 w-4" />
+          </span>
+          <div>
+            <h2 className="text-sm font-bold">Recent Driver App Payments (Razorpay)</h2>
+            <p className="text-[11px] text-[#64748B]">Auto-verified online payments with receipt screenshot &amp; exact UTR</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+            Today: {recent.today_count || 0} paid · {inr(recent.today_amount || 0)}
+          </span>
+          <Link to="/history" className="text-xs font-semibold text-[#B91C1C] hover:underline">
+            View Ledger →
+          </Link>
+        </div>
+      </div>
+      {!items.length ? (
+        <div className="px-4 py-6 text-center text-xs text-muted-foreground">
+          No online driver app payments recorded yet.
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="data-table w-full min-w-[760px] whitespace-nowrap">
+            <thead>
+              <tr>
+                <th>Receipt</th>
+                <th>Driver</th>
+                <th>Vehicle</th>
+                <th>Rent Date</th>
+                <th className="num">Amount Paid</th>
+                <th>UTR / Ref</th>
+                <th>Paid At</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((t) => (
+                <tr key={t.id} className="clickable" onClick={() => nav(`/transactions/${t.id}`)} data-testid={`recent-app-row-${t.id}`}>
+                  <td>
+                    {t.file_id ? (
+                      <AuthImage fileId={t.file_id} className="h-9 w-7 rounded border" />
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">Razorpay</span>
+                    )}
+                  </td>
+                  <td>
+                    <div className="font-medium">{t.driver_name}</div>
+                    <div className="font-mono text-[11px] text-muted-foreground">{t.driver_code}</div>
+                  </td>
+                  <td className="font-mono text-xs">{t.vehicle_no || "—"}</td>
+                  <td>{fmtDate(t.payment_date)}</td>
+                  <td className="num font-bold text-emerald-700">{inr(t.amount)}</td>
+                  <td className="font-mono text-xs">{t.utr}</td>
+                  <td className="text-xs text-muted-foreground">{fmtDateTime(t.verified_at || t.submitted_at)}</td>
+                  <td>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        nav(`/calendar?driver=${t.driver_id}&month=${t.payment_date.slice(0, 7)}`);
+                      }}
+                      className="rounded border px-2 py-1 text-[11px] font-semibold text-[#17212B] hover:bg-muted"
+                    >
+                      Calendar
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+};
+
 export default function OverviewPage() {
   const data = useOverview();
   const { hasRole } = useUser();
@@ -48,6 +149,7 @@ export default function OverviewPage() {
       <PageHeader title="Overview" subtitle={`Fleet rent collection for ${MONTHS[now.getMonth()]} ${now.getFullYear()} · only Accounts-verified payments count as collected`} />
       <FleetDashboard />
       <MonthKpis data={data} />
+      <RecentAppPayments />
       <div className="grid gap-4 w1200:grid-cols-[1fr_300px] w1440:grid-cols-[1fr_340px]">
         <section className="r-card min-w-0 p-4">
           <div className="mb-3 flex items-center justify-between"><h2 className="text-sm font-bold">Collection trend · last 14 days</h2></div>

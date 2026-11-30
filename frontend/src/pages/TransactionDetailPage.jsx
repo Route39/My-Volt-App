@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScreenshotViewer } from "@/components/ScreenshotViewer";
+import { AuthImage } from "@/components/AuthImage";
 import { StatusPill } from "@/components/StatusPill";
 import { PaymentDialog } from "@/components/PaymentDialog";
 import { UtrStatusLine, useUtrCheck } from "@/components/UtrCheck";
@@ -64,17 +65,17 @@ const RejectDialog = ({ open, onOpenChange, onConfirm, busy }) => {
   );
 };
 
-const EditUtrDialog = ({ open, onOpenChange, txnId, currentUtr, onSave, busy }) => {
+const EditUtrDialog = ({ open, onOpenChange, t, onSave, busy }) => {
   const [utr, setUtr] = useState("");
   const [reason, setReason] = useState("");
-  const utrCheck = useUtrCheck(utr, { excludeId: txnId, enabled: open });
+  const utrCheck = useUtrCheck(utr, { excludeId: t?.id, enabled: open });
 
   useEffect(() => {
     if (open) {
-      setUtr(currentUtr || "");
+      setUtr(t?.utr || "");
       setReason("");
     }
-  }, [open, currentUtr]);
+  }, [open, t?.utr]);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -84,36 +85,46 @@ const EditUtrDialog = ({ open, onOpenChange, txnId, currentUtr, onSave, busy }) 
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="edit-utr-dialog" className="sm:max-w-[420px]">
+      <DialogContent data-testid="edit-utr-dialog" className="max-h-[94vh] overflow-y-auto sm:max-w-[540px]">
         <DialogHeader>
-          <DialogTitle>Edit UTR / Transaction Reference</DialogTitle>
+          <DialogTitle className="text-base tracking-wide">UPDATE UTR / TRANSACTION REF.</DialogTitle>
           <DialogDescription>
             Update the reference number if there was a typo during entry or to match the bank statement.
           </DialogDescription>
         </DialogHeader>
+        {t && (
+          <div className="grid grid-cols-2 gap-3 rounded-md bg-[var(--surface)] p-3 text-sm sm:grid-cols-4">
+            <div><div className="text-[11px] text-muted-foreground">Driver</div><div className="truncate font-medium">{t.driver_name}</div></div>
+            <div><div className="text-[11px] text-muted-foreground">Driver ID</div><div className="truncate font-mono text-xs font-medium">{t.driver_code}</div></div>
+            <div><div className="text-[11px] text-muted-foreground">Date</div><div className="font-medium">{fmtDate(t.payment_date)}</div></div>
+            <div><div className="text-[11px] text-muted-foreground">Amount</div><div className="font-medium">{inr(t.amount)}</div></div>
+            <div className="col-span-2 sm:col-span-4"><span className="text-[11px] text-muted-foreground">Vehicle </span><span className="font-mono text-xs font-medium">{t.vehicle_id || "None"}{t.vehicle_no ? ` · ${t.vehicle_no}` : ""}</span></div>
+          </div>
+        )}
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
-            <Label htmlFor="edit-utr-input" className="text-xs font-semibold">UTR / Transaction Ref.</Label>
+            <Label htmlFor="edit-utr-input">UTR / Transaction ref.</Label>
             <Input
               id="edit-utr-input"
               data-testid="edit-utr-input"
               value={utr}
               onChange={(e) => setUtr(e.target.value.toUpperCase())}
               placeholder="e.g. 432198765012"
-              className="font-mono text-base font-semibold"
+              className="h-11 font-mono"
               required
               autoFocus
             />
             <UtrStatusLine utr={utr} status={utrCheck} testId="edit-utr-status" />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="edit-utr-reason" className="text-xs">Reason for change (optional)</Label>
+            <Label htmlFor="edit-utr-reason">Reason for change <span className="text-muted-foreground">(optional)</span></Label>
             <Input
               id="edit-utr-reason"
               data-testid="edit-utr-reason"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="e.g. Typo in staff entry / Bank statement match"
+              className="h-10"
             />
             <div className="flex flex-wrap gap-1.5 pt-1">
               {["Typo in staff entry", "Matched bank statement", "Corrected from screenshot"].map((r) => (
@@ -128,16 +139,17 @@ const EditUtrDialog = ({ open, onOpenChange, txnId, currentUtr, onSave, busy }) 
               ))}
             </div>
           </div>
-          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end pt-2">
+          <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
-              Cancel
+              CANCEL
             </Button>
             <Button
               type="submit"
-              disabled={busy || utrCheck.checking || !utrCheck.valid || utr.trim().toUpperCase() === (currentUtr || "").trim().toUpperCase()}
+              className="h-10"
+              disabled={busy || utrCheck.checking || !utrCheck.valid || utr.trim().toUpperCase() === (t?.utr || "").trim().toUpperCase()}
               data-testid="save-utr-button"
             >
-              {busy ? "Saving…" : "Save UTR"}
+              {busy ? "SAVING…" : "SAVE UTR"}
             </Button>
           </div>
         </form>
@@ -197,6 +209,7 @@ export default function TransactionDetailPage() {
   const [edit, setEdit] = useState(null);
   const [editUtr, setEditUtr] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [zoomPlat, setZoomPlat] = useState(null);
 
   const load = useCallback(() => api.get(`/transactions/${id}`).then((r) => setT(r.data)).catch((e) => toast.error(errMsg(e))), [id]);
   useEffect(() => { load(); }, [load]);
@@ -302,7 +315,32 @@ export default function TransactionDetailPage() {
         </Button>
       </div>
       <div className="grid gap-4 lg:grid-cols-[1.15fr_1fr] w1600:grid-cols-[1.3fr_1fr]">
-        <ScreenshotViewer fileId={t.file_id} filename={`${t.id}_${t.utr}.png`} />
+        <div className="space-y-4">
+          <ScreenshotViewer fileId={t.file_id} filename={`${t.id}_${t.utr}.png`} method={t.method} razorpayPaymentId={t.razorpay_payment_id || t.utr} razorpayOrderId={t.razorpay_order_id} />
+          {t.platform_screenshots && Object.keys(t.platform_screenshots).length > 0 && (
+            <section className="rounded-lg border bg-white p-3 sm:p-4" data-testid="txn-platform-screenshots">
+              <h3 className="mb-2.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                Ride Platform Earnings Screenshots (Rapido / Ola / Uber)
+              </h3>
+              <div className="grid grid-cols-3 gap-2.5">
+                {["rapido", "ola", "uber"].map((plat) =>
+                  t.platform_screenshots[plat] ? (
+                    <button
+                      key={plat}
+                      type="button"
+                      onClick={() => setZoomPlat({ label: plat.charAt(0).toUpperCase() + plat.slice(1), fileId: t.platform_screenshots[plat] })}
+                      data-testid={`txn-platform-${plat}`}
+                      className="rounded-lg border bg-slate-50 p-1.5 text-left hover:border-slate-400 transition-colors"
+                    >
+                      <AuthImage fileId={t.platform_screenshots[plat]} className="h-28 w-full rounded object-cover bg-white" />
+                      <div className="mt-1.5 text-center text-xs font-bold capitalize text-slate-800">{plat}</div>
+                    </button>
+                  ) : null
+                )}
+              </div>
+            </section>
+          )}
+        </div>
         <div className="space-y-4">
           <section className="rounded-lg border bg-white p-3 sm:p-4">
             <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -322,8 +360,14 @@ export default function TransactionDetailPage() {
               <Row label="City">{t.city}</Row>
               <Row label="Joining date">{fmtDate(d?.joining_date)}</Row>
               <Row label="Payment date" testId="txn-payment-date">{fmtDate(t.payment_date)}</Row>
-              <Row label="Daily rent">{inr(d?.daily_rent)}{d && t.amount < d.daily_rent && <span className="ml-2 text-xs text-[oklch(0.44_0.1_245)]">(partial)</span>}</Row>
-              <Row label="UTR" testId="txn-utr">
+              {(t.payment_type === "commission" || d?.payment_type === "commission") ? (
+                <Row label="Payment plan">Commission Basis ({d?.commission_pct || 50}% / {100 - (d?.commission_pct || 50)}%)</Row>
+              ) : (t.payment_type === "salary" || d?.payment_type === "salary") ? (
+                <Row label="Payment plan">Salary Basis{d?.salary ? ` (${inr(d.salary)}/mo)` : ""}</Row>
+              ) : (
+                <Row label="Daily rent">{inr(d?.daily_rent)}{d && t.amount < d.daily_rent && <span className="ml-2 text-xs text-[oklch(0.44_0.1_245)]">(partial)</span>}</Row>
+              )}
+              <Row label="UTR / Payment ID" testId="txn-utr">
                 <div className="flex items-center justify-end gap-2">
                   <span className="font-mono">{t.utr}</span>
                   {["staff", "accounts", "admin"].includes(user?.role) && (
@@ -340,6 +384,7 @@ export default function TransactionDetailPage() {
                   )}
                 </div>
               </Row>
+              {t.razorpay_order_id && <Row label="Razorpay Order ID"><span className="font-mono">{t.razorpay_order_id}</span></Row>}
               <Row label="Payment method">{t.method}{t.is_split ? " · split" : ""}</Row>
               <Row label="Entered by">{t.submitted_by_name}</Row>
               <Row label="Entry time">{fmtDateTime(t.submitted_at)}</Row>
@@ -397,8 +442,21 @@ export default function TransactionDetailPage() {
         </AlertDialogContent>
       </AlertDialog>
       <RejectDialog open={reject} onOpenChange={setReject} busy={busy} onConfirm={(remarks) => act("reject", { remarks }, "Payment rejected — staff notified")} />
-      <EditUtrDialog open={editUtr} onOpenChange={setEditUtr} txnId={t.id} currentUtr={t.utr} onSave={handleSaveUtr} busy={busy} />
+      <EditUtrDialog open={editUtr} onOpenChange={setEditUtr} t={t} onSave={handleSaveUtr} busy={busy} />
       <PaymentDialog open={!!edit} onOpenChange={(o) => !o && setEdit(null)} mode={edit} driver={d} date={t.payment_date} txn={t} onDone={load} />
+      <Dialog open={!!zoomPlat} onOpenChange={(o) => !o && setZoomPlat(null)}>
+        <DialogContent className="sm:max-w-[540px]" data-testid="platform-screenshot-zoom-dialog">
+          <DialogHeader>
+            <DialogTitle>{zoomPlat?.label} Earnings Screenshot</DialogTitle>
+            <DialogDescription>Uploaded by driver with Commission payment ({t.driver_name})</DialogDescription>
+          </DialogHeader>
+          {zoomPlat?.fileId && (
+            <div className="flex justify-center bg-slate-50 rounded-lg p-2">
+              <AuthImage fileId={zoomPlat.fileId} className="max-h-[70vh] w-auto rounded object-contain" />
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

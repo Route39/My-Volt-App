@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { KeyRound, Loader2, LogOut, Gift, ImagePlus, Trash2, Sparkles, Clock } from "lucide-react";
+import { KeyRound, Loader2, LogOut, Gift, ImagePlus, Trash2, Clock, Rocket } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -42,6 +42,75 @@ const RentRules = () => {
   );
 };
 
+const AppLaunchConfigCard = () => {
+  const [s, setS] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api.get("/settings").then((r) => setS(r.data));
+  }, []);
+
+  if (!s) return null;
+  const launchDate = s.app_launch_date || "2026-12-01";
+  const todayIst = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const isLive = todayIst >= launchDate;
+
+  const saveLaunchDate = async (val) => {
+    const nextDate = val || "2026-12-01";
+    setS({ ...s, app_launch_date: nextDate });
+    setBusy(true);
+    try {
+      await api.put("/settings", { app_launch_date: nextDate });
+      toast.success(`App Launch Date set to ${nextDate}`);
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="r-card p-3 sm:p-5 border border-emerald-200 bg-gradient-to-br from-white to-emerald-50/30" data-testid="app-launch-card">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shadow-sm">
+            <Rocket className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="text-[14px] font-bold text-slate-900">App Online Payment Launch Date</div>
+            <div className="text-xs text-[#64748B]">All drivers start fresh Razorpay payments from this date (no old arrears)</div>
+          </div>
+        </div>
+        <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${isLive ? "bg-emerald-100 text-emerald-800 border border-emerald-300" : "bg-amber-100 text-amber-800 border border-amber-300"}`}>
+          {isLive ? "LIVE" : `LAUNCHING ${launchDate}`}
+        </span>
+      </div>
+      <div className="mt-4 flex flex-wrap items-end gap-3">
+        <div className="min-w-[200px] flex-1">
+          <Label className="text-xs font-semibold text-slate-700">Launch Date (IST)</Label>
+          <Input
+            type="date"
+            value={launchDate}
+            onChange={(e) => setS({ ...s, app_launch_date: e.target.value })}
+            className="mt-1 h-9 bg-white"
+            data-testid="app-launch-date-input"
+          />
+        </div>
+        <Button
+          size="sm"
+          disabled={busy}
+          onClick={() => saveLaunchDate(launchDate)}
+          className="bg-emerald-600 hover:bg-emerald-700 text-white"
+          data-testid="app-launch-save-btn"
+        >
+          {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+          Save Launch Date
+        </Button>
+      </div>
+    </section>
+  );
+};
+
 const FreeRentConfigCard = () => {
   const [s, setS] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -57,11 +126,10 @@ const FreeRentConfigCard = () => {
     setBusy(true);
     try {
       await api.put("/settings", {
-        allow_future_dates: !!next.allow_future_dates,
-        allow_multiple_per_date: !!next.allow_multiple_per_date,
-        delayed_days: Number(next.delayed_days) || 0,
         free_rent_enabled: !!next.free_rent_enabled,
-        free_rent_date: next.free_rent_date || new Date().toISOString().split("T")[0],
+        free_rent_date: next.free_rent_from_date || next.free_rent_date || new Date().toISOString().split("T")[0],
+        free_rent_from_date: next.free_rent_from_date || next.free_rent_date || new Date().toISOString().split("T")[0],
+        free_rent_to_date: next.free_rent_to_date || next.free_rent_from_date || next.free_rent_date || new Date().toISOString().split("T")[0],
         free_rent_until: next.free_rent_until !== false,
         free_rent_reason: next.free_rent_reason || "App Launch Celebration - Free Rent Day!",
         free_rent_image_fid: next.free_rent_image_fid || null,
@@ -395,6 +463,7 @@ export default function SettingsPage() {
       <ChangePasswordCard />
       {hasRole("admin") ? (
         <>
+          <AppLaunchConfigCard />
           <FreeRentConfigCard />
           <RentRules />
         </>

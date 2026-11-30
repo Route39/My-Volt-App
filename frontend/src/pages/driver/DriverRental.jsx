@@ -27,7 +27,13 @@ export default function DriverRental() {
             <span>{rental?.vehicle_reg || rental?.vehicle_number || "Route39 Electric Auto"}</span>
           </div>
           <h2 className="text-xl font-extrabold">{rental?.package_name || "Daily Rental Plan"}</h2>
-          <p className="text-xs text-red-200 mt-0.5">{inr(rental?.daily_rate || 750)} / day</p>
+          <p className="text-xs text-red-200 mt-0.5">
+            {rental?.package_category === "salary"
+              ? "Fixed Monthly Salary Plan"
+              : rental?.package_category === "commission"
+              ? `Commission (${driver?.commission_pct || rental?.commission_pct || 50}% / ${100 - (driver?.commission_pct || rental?.commission_pct || 50)}% Split)`
+              : `${inr(driver?.daily_rent ?? rental?.daily_rate ?? 0)} / day`}
+          </p>
         </div>
         <div className="w-28 h-24 shrink-0 relative z-10 flex items-center justify-center">
           <img 
@@ -41,10 +47,10 @@ export default function DriverRental() {
 
       <div className="rounded-3xl bg-white border border-slate-100 p-5 shadow-sm space-y-3">
         <Row icon={Package} label="Package" value={`${rental?.package_name || rental?.plan_name || "Daily Rent"}${driver?.employment_type === "part_time" ? " (Part-time)" : ""}`} />
-        <Row icon={Car} label="Vehicle Plate" value={rental?.vehicle_reg || rental?.vehicle_number || "KA-01-EA-1234"} />
+        <Row icon={Car} label="Vehicle Plate" value={rental?.vehicle_reg || rental?.vehicle_number || "Not assigned yet"} />
         <Row label="Rental Start" value={(rental?.start_date || rental?.start) ? fmtDate(rental.start_date || rental.start) : fmtDate(driver?.joining_date)} />
         {rental?.package_category !== "commission" && rental?.package_category !== "salary" && (
-          <Row label="Daily Rent" value={isTodayFree ? `${inr(rental?.daily_rate || 750)} / day (Today is Free: ₹0)` : `${inr(rental?.daily_rate || 750)} / day`} />
+          <Row label="Daily Rent" value={isTodayFree ? `${inr(driver?.daily_rent ?? rental?.daily_rate ?? 0)} / day (Today is Free: ₹0)` : `${inr(driver?.daily_rent ?? rental?.daily_rate ?? 0)} / day`} />
         )}
       </div>
 

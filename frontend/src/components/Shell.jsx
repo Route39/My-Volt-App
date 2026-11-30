@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { LayoutDashboard, Users, CalendarDays, ShieldCheck, BookText, BarChart3, IdCard, Car, UserCog, Settings, LifeBuoy, Menu, PanelLeftClose, PanelLeftOpen, Zap, LogOut, ShieldAlert } from "lucide-react";
+import { LayoutDashboard, Users, CalendarDays, ShieldCheck, BookText, BarChart3, IdCard, Car, UserCog, Settings, LifeBuoy, Menu, PanelLeftClose, PanelLeftOpen, Zap, LogOut } from "lucide-react";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { NotificationBell } from "@/components/NotificationBell";
 import { DriverSearch } from "@/components/DriverSearch";
-import { FakeScreenshotNotifier } from "@/components/FakeScreenshotNotifier";
+import { DriverPaymentNotifier } from "@/components/DriverPaymentNotifier";
 import { useUser } from "@/context/UserContext";
 import { ROLE_LABEL } from "@/lib/format";
 import { api } from "@/lib/api";
@@ -25,7 +25,6 @@ const SECTIONS = [
     { to: "/drivers", label: "Driver Management", icon: IdCard, roles: ALL, id: "drivers" },
     { to: "/vehicles", label: "Vehicle Management", icon: Car, roles: ALL, id: "vehicles" },
     { to: "/staff", label: "Staff Management", icon: UserCog, roles: ["admin"], id: "staff" },
-    { to: "/fake-screenshots", label: "Fake Screenshots", icon: ShieldAlert, roles: ALL, id: "fake-screenshots" },
   ] },
 ];
 const BOTTOM = [
@@ -53,38 +52,23 @@ const Brand = ({ collapsed }) => (
   </div>
 );
 
-const Item = ({ item, collapsed, onNavigate, fakeAlertCount = 0 }) => {
+const Item = ({ item, collapsed, onNavigate }) => {
   const Icon = item.icon;
-  const isFake = item.id === "fake-screenshots";
   return (
     <NavLink to={item.to} onClick={onNavigate} data-testid={`nav-${item.id}`} title={collapsed ? item.label : undefined}
       className={({ isActive }) => `group relative flex items-center gap-2.5 rounded-md px-2.5 py-[7px] text-[13px] font-medium transition-colors ${isActive ? "bg-[#EF4444]/[0.12] text-white" : "text-[#A3B0BC] hover:bg-white/[0.05] hover:text-white"} ${collapsed ? "justify-center" : ""}`}>
       {({ isActive }) => (
         <>
           {isActive && <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-[#EF4444]" />}
-          <div className="relative">
-            <Icon className={`h-[17px] w-[17px] shrink-0 ${isActive || (isFake && fakeAlertCount > 0) ? "text-[#EF4444]" : ""}`} />
-            {collapsed && isFake && fakeAlertCount > 0 && (
-              <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-red-500 animate-ping" />
-            )}
-          </div>
-          {!collapsed && (
-            <div className="flex flex-1 items-center justify-between min-w-0">
-              <span className="truncate">{item.label}</span>
-              {isFake && fakeAlertCount > 0 && (
-                <span className="ml-1.5 grid h-4 min-w-4 place-items-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white animate-pulse">
-                  {fakeAlertCount}
-                </span>
-              )}
-            </div>
-          )}
+          <Icon className={`h-[17px] w-[17px] shrink-0 ${isActive ? "text-[#EF4444]" : ""}`} />
+          {!collapsed && <span className="truncate">{item.label}</span>}
         </>
       )}
     </NavLink>
   );
 };
 
-const SideNav = ({ collapsed, onNavigate, fakeAlertCount = 0 }) => {
+const SideNav = ({ collapsed, onNavigate }) => {
   const { user, hasRole, logout } = useUser();
   const handleLogout = async () => {
     if (onNavigate) onNavigate();
@@ -101,13 +85,13 @@ const SideNav = ({ collapsed, onNavigate, fakeAlertCount = 0 }) => {
           return (
             <div key={s.title}>
               {!collapsed && <div className="mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#5D6B78]">{s.title}</div>}
-              <div className="space-y-0.5">{items.map((i) => <Item key={i.to} item={i} collapsed={collapsed} onNavigate={onNavigate} fakeAlertCount={fakeAlertCount} />)}</div>
+              <div className="space-y-0.5">{items.map((i) => <Item key={i.to} item={i} collapsed={collapsed} onNavigate={onNavigate} />)}</div>
             </div>
           );
         })}
       </nav>
       <div className="space-y-0.5 border-t border-white/[0.06] px-2.5 py-3">
-        {BOTTOM.map((i) => <Item key={i.to} item={i} collapsed={collapsed} onNavigate={onNavigate} fakeAlertCount={fakeAlertCount} />)}
+        {BOTTOM.map((i) => <Item key={i.to} item={i} collapsed={collapsed} onNavigate={onNavigate} />)}
         <div className={`mt-2 flex items-center gap-2 rounded-md bg-white/[0.04] px-2.5 py-2 ${collapsed ? "justify-center" : ""}`} data-testid="sidebar-user-profile">
           <div className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-[#EF4444]/20 text-[11px] font-bold text-[#EF4444]">{initials(user.name)}</div>
           {!collapsed && (
@@ -148,7 +132,6 @@ const UserIdentityPill = () => {
 export const Shell = () => {
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
-  const [fakeAlertCount, setFakeAlertCount] = useState(0);
   const { logout } = useUser();
   const { pathname } = useLocation();
   const nav = useNavigate();
@@ -174,9 +157,9 @@ export const Shell = () => {
   };
   return (
     <div className="min-h-screen bg-[#F4F6F8]">
-      <FakeScreenshotNotifier onCountChange={setFakeAlertCount} />
+      <DriverPaymentNotifier />
       <aside className={`fixed inset-y-0 left-0 z-40 hidden transition-[width] duration-200 lg:block ${collapsed ? "w-[68px]" : "w-[236px]"}`} data-testid="sidebar">
-        <SideNav collapsed={collapsed} fakeAlertCount={fakeAlertCount} />
+        <SideNav collapsed={collapsed} />
       </aside>
       <div className={`transition-[padding] duration-200 ${collapsed ? "lg:pl-[68px]" : "lg:pl-[236px]"}`}>
         <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-[#E5E7EB] bg-white/95 px-3 backdrop-blur sm:px-5">
@@ -184,7 +167,7 @@ export const Shell = () => {
             <SheetTrigger asChild><Button variant="ghost" size="icon" className="lg:hidden" data-testid="mobile-menu-button"><Menu className="h-5 w-5" /></Button></SheetTrigger>
             <SheetContent side="left" className="w-[248px] border-0 p-0">
               <SheetTitle className="sr-only">Navigation</SheetTitle>
-              <SideNav collapsed={false} onNavigate={() => setOpen(false)} fakeAlertCount={fakeAlertCount} />
+              <SideNav collapsed={false} onNavigate={() => setOpen(false)} />
             </SheetContent>
           </Sheet>
           <Button variant="ghost" size="icon" className="hidden h-8 w-8 text-[#64748B] lg:inline-flex" onClick={toggle} data-testid="sidebar-collapse-button">

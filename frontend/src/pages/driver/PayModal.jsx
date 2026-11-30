@@ -1,236 +1,502 @@
 import { useState, useEffect, useRef } from "react";
-import { X, Loader2, CheckCircle2, ShieldCheck, Camera, ImagePlus, AlertTriangle } from "lucide-react";
+import { X, Loader2, CheckCircle2, ShieldCheck, AlertTriangle, Ticket, Camera } from "lucide-react";
 import { toast } from "sonner";
 import dapi from "../../lib/driverApi";
 import { inr, fmtDate } from "../../lib/format";
 import { Capacitor } from "@capacitor/core";
-import { Camera as CapCamera, CameraResultType, CameraSource } from "@capacitor/camera";
+import { Checkout } from "capacitor-razorpay";
 
-// Reusable payment receipt upload sheet. kind: deposit | daily | outstanding
+const PLATFORMS = [
+  { key: "rapido", label: "Rapido" },
+  { key: "ola", label: "Ola" },
+  { key: "uber", label: "Uber" },
+];
+
+function loadRazorpay() {
+  return new Promise((resolve) => {
+    if (window.Razorpay) return resolve(true);
+    const s = document.createElement("script");
+    s.src = "https://checkout.razorpay.com/v1/checkout.js";
+    s.onload = () => resolve(true);
+    s.onerror = () => resolve(false);
+    document.body.appendChild(s);
+  });
+}
+
+// Reusable Razorpay payment sheet. kind: deposit | daily | outstanding | extra_km | salary | commission | catchup
 // Tomorrow's date in IST (YYYY-MM-DD) - earliest date allowed for the 2nd half payment
 const tomorrowIST = () => new Date(Date.now() + 5.5 * 3600 * 1000 + 24 * 3600 * 1000).toISOString().slice(0, 10);
 
-export default function PayModal({ open, onClose, kind, title, amount, lines = [], driverName, driverPhone, onDone, extraParams = {}, askNextDate = false, dismissible = true, allowZero = true, createOrderFn = null, children = null, payDisabled = false }) {
+export default function PayModal({
+  open,
+  onClose,
+  kind,
+  title,
+  amount,
+  lines = [],
+  driverName,
+  driverPhone,
+  vehicleLabel = "",
+  onDone,
+  extraParams = {},
+  askNextDate = false,
+  dismissible = true,
+  allowZero = false,
+  commissionPct = 50,
+  createOrderFn = null,
+  children = null,
+  payDisabled = false,
+}) {
   const [nextDate, setNextDate] = useState("");
   const [phase, setPhase] = useState("confirm"); // confirm | processing | success
   const [result, setResult] = useState(null);
-  const [receipt, setReceipt] = useState(null);        // chosen receipt screenshot (File)
-  const [receiptPreview, setReceiptPreview] = useState(null);
-  const [utrInput, setUtrInput] = useState("");
-  const [amountInput, setAmountInput] = useState(amount !== undefined && amount !== null && amount !== "" ? String(amount) : "");
-  const [uploadError, setUploadError] = useState(null);
-  const [uploading, setUploading] = useState(false);
-  const camRef = useRef(null);                          // browser: opens the camera
-  const galRef = useRef(null);                          // browser: opens the phone's gallery / files
+  const [error, setError] = useState(null);
+  const showPlatformUploads = kind === "commission" || kind === "salary";
+  const needsCustomAmount = kind === "salary" || kind === "commission" || (allowZero && !(Number(amount) > 0));
+  const [customAmount, setCustomAmount] = useState("");
+  const [platformFiles, setPlatformFiles] = useState({ rapido: null, ola: null, uber: null });
+  const platformFilesRef = useRef(platformFiles);
+  platformFilesRef.current = platformFiles;
+
+  const revokeAllPlatformPreviews = (map) => {
+    Object.values(map || {}).forEach((item) => {
+      if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+    });
+  };
 
   useEffect(() => {
-    if (amount !== undefined && amount !== null && amount !== "") {
-      setAmountInput(String(amount));
+    if (open) {
+      setPhase("confirm");
+      setResult(null);
+      setError(null);
+      setNextDate("");
+      setCustomAmount(kind === "commission" || kind === "salary" ? "" : (Number(amount) > 0 ? String(amount) : ""));
+      revokeAllPlatformPreviews(platformFilesRef.current);
+      setPlatformFiles({ rapido: null, ola: null, uber: null });
     }
-  }, [amount]);
+  }, [open, amount, kind]);
 
   useEffect(() => {
-    if (!receipt) { setReceiptPreview(null); return undefined; }
-    const url = URL.createObjectURL(receipt);
-    setReceiptPreview(url);
-    return () => URL.revokeObjectURL(url);
-  }, [receipt]);
+    return () => revokeAllPlatformPreviews(platformFilesRef.current);
+  }, []);
+
+  const handlePlatformSelect = (platKey, file) => {
+    if (!file) return;
+    setPlatformFiles((prev) => {
+      if (prev[platKey]?.previewUrl) URL.revokeObjectURL(prev[platKey].previewUrl);
+      return {
+        ...prev,
+        [platKey]: { file, previewUrl: URL.createObjectURL(file) },
+      };
+    });
+  };
+
+  const handlePlatformRemove = (platKey) => {
+    setPlatformFiles((prev) => {
+      if (prev[platKey]?.previewUrl) URL.revokeObjectURL(prev[platKey].previewUrl);
+      return { ...prev, [platKey]: null };
+    });
+  };
+
+  // Nothing to pay (amount is 0) and no payment just completed -> close the popup.
+  useEffect(() => {
+    if (open && phase === "confirm" && kind !== "deposit" && !allowZero && !(Number(amount) > 0)) onClose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, amount, phase, kind]);
 
   if (!open) return null;
+  if (phase === "confirm" && kind !== "deposit" && !allowZero && !(Number(amount) > 0)) return null;
 
-  const close = () => { setPhase("confirm"); setResult(null); onClose(); };
-
-  // source: "camera" = Take Photo, "photos" = Upload Screenshot (from the phone)
-  const pickReceipt = async (source) => {
-    if (Capacitor.isNativePlatform()) {            // Android + iOS app
-      try {
-        const image = await CapCamera.getPhoto({
-          quality: 80, width: 1600, allowEditing: false, saveToGallery: false,
-          resultType: CameraResultType.DataUrl,
-          source: source === "camera" ? CameraSource.Camera : CameraSource.Photos,
-        });
-        if (!image?.dataUrl) return;
-        const [head, b64] = image.dataUrl.split(",");
-        const mime = (head.match(/:(.*?);/) || [])[1] || "image/jpeg";
-        const bin = atob(b64);
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        const ext = image.format || "jpeg";
-        setReceipt(new File([bytes], `receipt_${Date.now()}.${ext}`, { type: mime }));
-      } catch (e) {
-        if (!/cancel/i.test(e?.message || "")) toast.error("Could not open the camera/gallery. Please allow permission and try again.");
-      }
-    } else {                                        // mobile browser / desktop
-      const el = source === "camera" ? camRef.current : galRef.current;
-      if (el) { el.value = ""; el.click(); }
-    }
+  const payableAmount = needsCustomAmount ? Number(customAmount) : Number(amount || 0);
+  const close = () => {
+    setPhase("confirm");
+    setResult(null);
+    setError(null);
+    revokeAllPlatformPreviews(platformFilesRef.current);
+    setPlatformFiles({ rapido: null, ola: null, uber: null });
+    onClose();
   };
 
-  const onReceiptFile = (e) => {
-    const f = e.target.files && e.target.files[0];
-    if (f) setReceipt(f);
-  };
-
-  const submitReceipt = async () => {
-    if (!receipt) return toast.error("Please add the payment receipt screenshot.");
-    const parsedAmount = Number(amountInput);
-    if (!parsedAmount || parsedAmount <= 0) {
-      return toast.error("Please enter the amount paid.");
+  const pay = async () => {
+    if (!(payableAmount > 0)) {
+      return toast.error("Please enter a valid payment amount.");
     }
     if (askNextDate && (!nextDate || nextDate < tomorrowIST())) {
       return toast.error("Select a date for the next half payment (from tomorrow).");
     }
-    setUploading(true);
-    setUploadError(null);
+    setError(null);
+    setPhase("processing");
     try {
+      let uploadedScreenshots;
+      if (showPlatformUploads) {
+        const entries = PLATFORMS.map((p) => [p.key, platformFiles[p.key]?.file]).filter(([, f]) => !!f);
+        if (entries.length > 0) {
+          uploadedScreenshots = {};
+          for (const [platKey, file] of entries) {
+            const fd = new FormData();
+            fd.append("platform", platKey);
+            fd.append("file", file);
+            const up = await dapi.post("/driver/payments/platform-screenshot", fd);
+            uploadedScreenshots[platKey] = up.data.file_id;
+          }
+        }
+      }
+
       const order = createOrderFn
         ? await createOrderFn()
-        : (await dapi.post("/driver/payments/create-order", { kind, amount: parsedAmount, ...extraParams, ...(askNextDate ? { next_payment_date: nextDate } : {}) })).data;
-      const fd = new FormData();
-      fd.append("payment_id", order.payment_id);
-      fd.append("image", receipt);
-      fd.append("amount_input", String(parsedAmount));
-      if (utrInput.trim()) {
-        fd.append("utr_input", utrInput.trim());
+        : (
+            await dapi.post("/driver/payments/create-order", {
+              kind,
+              amount: payableAmount,
+              ...(showPlatformUploads ? { payment_type: kind } : {}),
+              ...(uploadedScreenshots ? { platform_screenshots: uploadedScreenshots } : {}),
+              ...extraParams,
+              ...(askNextDate ? { next_payment_date: nextDate } : {}),
+            })
+          ).data;
+
+      let verifyRes;
+      if (order.gateway === "razorpay") {
+        const isAndroidNative = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
+        if (isAndroidNative) {
+          verifyRes = await new Promise((resolve, reject) => {
+            Checkout.open({
+              key: order.key_id,
+              amount: order.amount_paise,
+              currency: "INR",
+              name: "Route39 EV Rental",
+              description: title,
+              order_id: order.order_id,
+              prefill: { name: driverName, contact: driverPhone },
+              theme: { color: "#DC2626" },
+            })
+              .then(async (data) => {
+                try {
+                  let resObj = data.response;
+                  if (typeof resObj === "string") {
+                    try {
+                      resObj = JSON.parse(resObj);
+                    } catch {
+                      // keep raw object if parse fails
+                    }
+                  }
+                  const verifyData = await dapi.post("/driver/payments/verify", {
+                    payment_id: order.payment_id,
+                    razorpay_order_id: resObj.razorpay_order_id,
+                    razorpay_payment_id: resObj.razorpay_payment_id,
+                    razorpay_signature: resObj.razorpay_signature,
+                  });
+                  resolve(verifyData.data);
+                } catch (err) {
+                  reject(err);
+                }
+              })
+              .catch((err) => {
+                reject(new Error(err?.message || "cancelled"));
+              });
+          });
+        } else {
+          const ok = await loadRazorpay();
+          if (!ok) throw new Error("Could not load Razorpay payment gateway");
+          verifyRes = await new Promise((resolve, reject) => {
+            const rz = new window.Razorpay({
+              key: order.key_id,
+              amount: order.amount_paise,
+              currency: "INR",
+              name: "Route39 EV Rental",
+              description: title,
+              order_id: order.order_id,
+              prefill: { name: driverName, contact: driverPhone },
+              theme: { color: "#DC2626" },
+              handler: async (res) => {
+                try {
+                  const { data } = await dapi.post("/driver/payments/verify", {
+                    payment_id: order.payment_id,
+                    razorpay_order_id: res.razorpay_order_id,
+                    razorpay_payment_id: res.razorpay_payment_id,
+                    razorpay_signature: res.razorpay_signature,
+                  });
+                  resolve(data);
+                } catch (e) {
+                  reject(e);
+                }
+              },
+              modal: { ondismiss: () => reject(new Error("cancelled")) },
+            });
+            rz.open();
+          });
+        }
+      } else {
+        const { data } = await dapi.post("/driver/payments/verify", {
+          payment_id: order.payment_id,
+          sandbox_token: order.sandbox_token,
+        });
+        verifyRes = data;
       }
-      const { data: done } = await dapi.post("/driver/payments/receipt", fd);
-      setReceipt(null);
-      setUtrInput("");
-      setUploadError(null);
-      setResult(done);
-      setPhase("success");          // shows the same "Payment Confirmed" screen with the transaction id
-      toast.success("Payment submitted ✓");
-      onDone && onDone(done);       // continues the flow exactly like a normal successful payment
+
+      setResult(verifyRes);
+      setPhase("success");
+      toast.success("Payment successful ✓");
+      onDone && onDone(verifyRes);
     } catch (e) {
-      const msg = e.response?.data?.detail || "Could not upload the receipt. Please try again.";
-      setUploadError(msg);
-      toast.error(msg);
-    } finally { setUploading(false); }
+      setPhase("confirm");
+      if (e.message !== "cancelled") {
+        const msg = e.response?.data?.detail || e.message || "Payment failed. Please try again.";
+        setError(msg);
+        toast.error(msg);
+      }
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center" data-testid="pay-modal">
-      <div className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm" onClick={phase !== "processing" && kind !== "deposit" && (dismissible || phase === "success") ? close : undefined} />
-      <div className="relative w-full sm:max-w-sm max-h-[90vh] overflow-y-auto bg-white rounded-t-3xl sm:rounded-3xl p-6 shadow-2xl animate-[rise_.25s_ease]">
+    <div className="fixed inset-0 z-[80] flex items-center justify-center p-4" data-testid="pay-modal">
+      <div
+        className="absolute inset-0 bg-slate-900/50 backdrop-blur-sm"
+        onClick={phase !== "processing" && kind !== "deposit" && (dismissible || phase === "success") ? close : undefined}
+      />
+      <div className="relative w-full max-w-sm max-h-[90vh] overflow-y-auto bg-white rounded-3xl p-6 shadow-2xl animate-[rise_.25s_ease]">
         {phase !== "processing" && kind !== "deposit" && (dismissible || phase === "success") && (
-          <button onClick={close} data-testid="pay-close" className="absolute top-4 right-4 text-slate-400 hover:text-slate-700"><X className="w-5 h-5" /></button>
+          <button onClick={close} data-testid="pay-close" className="absolute top-4 right-4 text-slate-400 hover:text-slate-700">
+            <X className="w-5 h-5" />
+          </button>
         )}
 
         {phase === "success" ? (
           <div className="text-center py-2" data-testid="pay-success">
-            <div className="w-16 h-16 rounded-full bg-red-100 flex items-center justify-center mx-auto mb-4">
-              <CheckCircle2 className="w-9 h-9 text-red-600" />
+            <div className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4 ${result?.pending_verification || result?.txn_status === "pending" ? "bg-amber-100" : "bg-emerald-100"}`}>
+              <CheckCircle2 className={`w-9 h-9 ${result?.pending_verification || result?.txn_status === "pending" ? "text-amber-600" : "text-emerald-600"}`} />
             </div>
-            <h3 className="text-xl font-bold text-slate-900">Payment Confirmed</h3>
-            <div className="text-3xl font-extrabold text-slate-900 mt-2">{inr(result?.amount || amountInput || amount)}</div>
+            <h3 className="text-xl font-bold text-slate-900">
+              {result?.pending_verification || result?.txn_status === "pending" ? "Payment Submitted" : "Payment Confirmed"}
+            </h3>
+            <div className="text-3xl font-extrabold text-slate-900 mt-2">{inr(result?.amount || payableAmount)}</div>
             <div className="mt-4 rounded-2xl bg-slate-50 p-4 text-left space-y-2 text-sm">
-              <div className="flex justify-between"><span className="text-slate-500">Transaction ID</span><span className="font-semibold text-slate-800" data-testid="pay-txn">{result?.scanned_txn_id !== undefined ? (result.scanned_txn_id || "Not detected") : result?.transaction_id}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Amount Paid</span><span className="font-bold text-slate-900">{inr(result?.amount || amountInput || amount)}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500">Date &amp; Time</span><span className="font-medium text-slate-800">{fmtDate(result?.paid_at, true)}</span></div>
-              {result?.account && <div className="flex justify-between"><span className="text-slate-500">Status</span><span className="font-semibold text-red-600 uppercase">{result.account.status}</span></div>}
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Bank UTR / Ref</span>
+                <span className="font-mono font-semibold text-slate-800 break-all text-right" data-testid="pay-txn">
+                  {result?.utr || result?.transaction_id}
+                </span>
+              </div>
+              {result?.razorpay_payment_id && result.razorpay_payment_id !== (result?.utr || result?.transaction_id) && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Razorpay ID</span>
+                  <span className="font-mono text-xs font-medium text-slate-700 break-all text-right">
+                    {result.razorpay_payment_id}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-slate-500">Payment Method</span>
+                <span className="font-semibold text-slate-800">{result?.method || "Razorpay"}</span>
+              </div>
+              {result?.payment_date && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Payment Date</span>
+                  <span className="font-medium text-slate-800">{fmtDate(result.payment_date)}</span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span className="text-slate-500">Date &amp; Time</span>
+                <span className="font-medium text-slate-800">{fmtDate(result?.paid_at, true)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Verification</span>
+                <span className={`font-semibold uppercase ${result?.pending_verification || result?.txn_status === "pending" ? "text-amber-600" : "text-emerald-600"}`}>
+                  {result?.pending_verification || result?.txn_status === "pending" ? "Pending Accounts" : "Verified"}
+                </span>
+              </div>
+              {result?.account && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Rental Status</span>
+                  <span className="font-semibold text-emerald-600 uppercase">{result.account.status}</span>
+                </div>
+              )}
             </div>
+            <div className={`mt-3 rounded-xl px-3 py-2 text-xs font-semibold border ${result?.pending_verification || result?.txn_status === "pending" ? "bg-amber-50 border-amber-200 text-amber-800" : "bg-emerald-50 border-emerald-200 text-emerald-700"}`} data-testid="pay-receipt-saved">
+              {result?.pending_verification || result?.txn_status === "pending"
+                ? "✓ Receipt saved to your calendar & sent to Accounts team for verification"
+                : "✓ Receipt automatically saved to your calendar & admin ledger"}
+            </div>
+            {result?.platform_screenshots && Object.keys(result.platform_screenshots).length > 0 && (
+              <div className="mt-2 flex flex-wrap justify-center gap-1.5" data-testid="pay-success-platforms">
+                {Object.keys(result.platform_screenshots).map((pk) => (
+                  <span key={pk} className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-bold text-blue-800 capitalize">
+                    {pk} ✓
+                  </span>
+                ))}
+              </div>
+            )}
             {kind === "outstanding" && result?.account?.status === "active" && (
-              <div className="mt-4 text-sm text-red-600 font-semibold space-y-1" data-testid="pay-reactivated">
+              <div className="mt-4 text-sm text-emerald-600 font-semibold space-y-1" data-testid="pay-reactivated">
                 <div>✓ Payment Confirmed</div>
               </div>
             )}
-            <button onClick={close} data-testid="pay-continue" className="mt-5 w-full h-12 rounded-2xl bg-red-500 hover:bg-red-600 text-white font-semibold transition-colors">Continue</button>
+            <button
+              onClick={close}
+              data-testid="pay-continue"
+              className="mt-5 w-full h-12 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-semibold transition-colors"
+            >
+              Continue
+            </button>
           </div>
         ) : (
           <>
+            {vehicleLabel && (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-red-50 text-red-700 rounded-full text-xs font-bold mb-2">
+                <Ticket className="w-3.5 h-3.5" />
+                <span>{vehicleLabel}</span>
+              </div>
+            )}
             <h3 className="text-lg font-bold text-slate-900">{title}</h3>
             {lines.length > 0 && (
-              <div className="mt-4 rounded-2xl bg-slate-50 p-4 space-y-2.5 text-sm">
+              <div className={`mt-3 rounded-2xl bg-slate-50 px-4 py-3 space-y-2 ${showPlatformUploads ? "text-xs" : "text-sm"}`}>
                 {lines.map((l, i) => (
-                  <div key={i} className={`flex justify-between ${l.strong ? "text-slate-900 font-bold text-base pt-2 border-t border-slate-200" : "text-slate-600"}`}>
-                    <span>{l.label}</span><span>{l.value}</span>
+                  <div
+                    key={i}
+                    className={`flex justify-between ${l.strong ? "text-slate-900 font-bold text-base pt-2 border-t border-slate-200" : "text-slate-600 font-medium"}`}
+                  >
+                    <span>{l.label}</span>
+                    <span className="text-slate-900 font-semibold">{l.value}</span>
                   </div>
                 ))}
               </div>
             )}
             {children}
 
-            <div className="mt-4 space-y-3" data-testid="pay-receipt-section">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Amount Paid (₹) *
-                </label>
-                <div className="relative">
-                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 font-black text-slate-400 text-base">₹</span>
-                  <input
-                    type="number"
-                    min="1"
-                    step="1"
-                    required
-                    value={amountInput}
-                    onChange={(e) => setAmountInput(e.target.value)}
-                    placeholder="Enter amount paid"
-                    className="w-full h-12 pl-8 pr-3.5 rounded-xl border border-slate-200 text-lg font-black text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500"
-                    data-testid="pay-amount-input"
-                  />
+            {needsCustomAmount && (
+              <div className="mt-4 space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    {kind === "commission"
+                      ? "Commission Amount (₹)"
+                      : kind === "salary"
+                      ? "Earnings Amount (₹)"
+                      : "Amount to Pay (₹)"}
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-4 top-1/2 -translate-y-1/2 font-black text-slate-400 text-lg">₹</span>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      required
+                      value={customAmount}
+                      onChange={(e) => setCustomAmount(e.target.value)}
+                      placeholder={kind === "commission" ? "0" : kind === "salary" ? "0" : "0"}
+                      className="w-full h-12 pl-9 pr-4 rounded-2xl border border-slate-200 bg-slate-50/50 text-xl font-black text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-red-500/30 focus:border-red-500 transition-colors"
+                      data-testid="pay-amount-input"
+                    />
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-slate-500">
+                    {kind === "commission"
+                      ? `Type your ${commissionPct}/${100 - commissionPct} commission share to pay`
+                      : kind === "salary"
+                      ? "Type today's earned amount to pay"
+                      : "Enter the exact payable amount"}
+                  </p>
                 </div>
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Enter the exact amount paid on your UPI screenshot receipt.
-                </p>
-              </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1.5">Payment receipt screenshot *</label>
-                {receiptPreview && <img src={receiptPreview} alt="Receipt preview" className="w-full h-40 object-contain rounded-xl border border-slate-200 bg-slate-50 mb-2" />}
-                <div className="flex gap-2">
-                  <button type="button" onClick={() => pickReceipt("camera")} disabled={uploading} data-testid="pay-take-photo"
-                    className="flex-1 h-11 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 flex items-center justify-center gap-2 hover:bg-slate-50 disabled:opacity-60">
-                    <Camera className="w-4 h-4" /> Take Photo
-                  </button>
-                  <button type="button" onClick={() => pickReceipt("photos")} disabled={uploading} data-testid="pay-upload-screenshot"
-                    className="flex-1 h-11 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700 flex items-center justify-center gap-2 hover:bg-slate-50 disabled:opacity-60">
-                    <ImagePlus className="w-4 h-4" /> Upload Screenshot
-                  </button>
-                </div>
-                <input ref={camRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onReceiptFile} />
-                <input ref={galRef} type="file" accept="image/*" className="hidden" onChange={onReceiptFile} />
+                {showPlatformUploads && (
+                  <div className="space-y-2" data-testid="commission-platform-uploads">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-slate-700">Ride Screenshots</label>
+                      <span className="text-[11px] font-medium text-slate-400">Optional</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2.5">
+                      {PLATFORMS.map((p) => {
+                        const sel = platformFiles[p.key];
+                        return (
+                          <div
+                            key={p.key}
+                            className={`relative h-[78px] rounded-2xl border transition-all overflow-hidden ${
+                              sel ? "border-emerald-400 bg-emerald-50/70" : "border-slate-200 bg-slate-50 hover:border-slate-300 hover:bg-slate-100/70"
+                            }`}
+                          >
+                            {sel ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePlatformRemove(p.key)}
+                                  className="absolute top-1 right-1 z-10 w-5 h-5 rounded-full bg-slate-900/85 text-white flex items-center justify-center shadow"
+                                  title={`Remove ${p.label}`}
+                                  data-testid={`commission-remove-${p.key}`}
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                                <img
+                                  src={sel.previewUrl}
+                                  alt={p.label}
+                                  className="w-full h-12 object-cover bg-white"
+                                />
+                                <div className="h-[26px] flex items-center justify-center text-[11px] font-bold text-emerald-800 px-1 truncate">
+                                  {p.label} ✓
+                                </div>
+                              </>
+                            ) : (
+                              <label className="w-full h-full flex flex-col items-center justify-center gap-1 cursor-pointer text-slate-700" data-testid={`commission-upload-${p.key}`}>
+                                <Camera className="w-4 h-4 text-slate-400" />
+                                <span className="text-xs font-bold">{p.label}</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (file) handlePlatformSelect(p.key, file);
+                                    e.target.value = "";
+                                  }}
+                                />
+                              </label>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
+            )}
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  UPI Ref / UTR Number (Optional or Confirm)
-                </label>
-                <input
-                  type="text"
-                  maxLength={16}
-                  placeholder="e.g. 412345678901 (12 digits)"
-                  value={utrInput}
-                  onChange={(e) => setUtrInput(e.target.value.replace(/\s+/g, ''))}
-                  className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-red-500 uppercase tracking-wider"
-                  data-testid="pay-utr-input"
-                />
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Verified automatically from screenshot or manually. Duplicate screenshots/UTRs are blocked.
-                </p>
+            {error && (
+              <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs flex items-start gap-2" data-testid="pay-error-banner">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <div className="font-semibold leading-relaxed">{error}</div>
               </div>
+            )}
 
-              {uploadError && (
-                <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs flex items-start gap-2" data-testid="pay-error-banner">
-                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                  <div className="font-semibold leading-relaxed">{uploadError}</div>
-                </div>
+            <button
+              onClick={pay}
+              disabled={phase === "processing" || payDisabled || !(payableAmount > 0) || (askNextDate && !nextDate)}
+              data-testid="pay-now-btn"
+              className="mt-5 w-full h-12 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+            >
+              {phase === "processing" ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" /> Processing…
+                </>
+              ) : needsCustomAmount && !(payableAmount > 0) ? (
+                <>Enter Amount to Pay</>
+              ) : (
+                <>Pay {inr(payableAmount || 0)}</>
               )}
+            </button>
 
-              <button onClick={submitReceipt} disabled={uploading || !receipt || payDisabled || (askNextDate && !nextDate)} data-testid="pay-submit-receipt"
-                className="mt-3 w-full h-12 rounded-2xl bg-red-500 hover:bg-red-600 text-white font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-70">
-                {uploading ? <><Loader2 className="w-4 h-4 animate-spin" /> Uploading…</> : <>Submit Receipt ({inr(Number(amountInput) || 0)})</>}
-              </button>
-            </div>
             {askNextDate && (
               <div className="mt-4" data-testid="pay-next-date">
                 <label className="block text-xs font-semibold text-slate-600 mb-1.5">Select date for next half payment</label>
-                <input type="date" min={tomorrowIST()} value={nextDate} onChange={(e) => setNextDate(e.target.value)}
-                  className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-red-500" />
-                <div className="text-[11px] text-slate-400 mt-1">Pick a date from tomorrow onwards.</div>
+                <input
+                  type="date"
+                  min={tomorrowIST()}
+                  value={nextDate}
+                  onChange={(e) => setNextDate(e.target.value)}
+                  className="w-full h-11 rounded-xl border border-slate-200 px-3 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-red-500"
+                />
+                <div className="text-[11px] text-slate-400 mt-1">Pick a date from tomorrow onwards to enable the Pay button.</div>
               </div>
             )}
+
             <div className="mt-3 flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
-              <ShieldCheck className="w-3.5 h-3.5" /> Secured payment · confirmed by server
+              <ShieldCheck className="w-3.5 h-3.5" /> Secured by Razorpay · confirmed by server
             </div>
           </>
         )}

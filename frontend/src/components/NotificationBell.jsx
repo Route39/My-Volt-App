@@ -25,7 +25,11 @@ export const NotificationBell = () => {
     await api.post(`/notifications/${n.id}/read`);
     setOpen(false);
     load();
-    nav(`/calendar?driver=${n.driver_id}&month=${n.payment_date.slice(0, 7)}`);
+    if (n.type === "driver_payment_received" && n.txn_id) {
+      nav(`/transactions/${n.txn_id}`);
+    } else if (n.driver_id && n.payment_date) {
+      nav(`/calendar?driver=${n.driver_id}&month=${n.payment_date.slice(0, 7)}`);
+    }
   };
 
   return (
@@ -53,7 +57,7 @@ export const NotificationBell = () => {
             <button key={n.id} onClick={() => openItem(n)} data-testid={`notification-item-${n.id}`}
               className={`block w-full border-b px-3 py-2.5 text-left text-[13px] transition-colors hover:bg-muted ${n.read ? "text-muted-foreground" : ""}`}>
               <div className="flex gap-2">
-                {!n.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[oklch(0.56_0.19_25)]" />}
+                {!n.read && <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${n.type === "driver_payment_received" ? "bg-emerald-500" : "bg-[oklch(0.56_0.19_25)]"}`} />}
                 <div>
                   <div>{n.message}</div>
                   <div className="mt-0.5 text-[11px] text-muted-foreground">{fmtDateTime(n.created_at)}</div>

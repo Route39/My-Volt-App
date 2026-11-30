@@ -1,37 +1,89 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { Loader2, Search, ChevronRight, FileSpreadsheet } from "lucide-react";
+import { Loader2, Search, ChevronRight, FileSpreadsheet, Download, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PageHeader, StatCard, Progress, DateStepper, SortTh, Pager, SkeletonRows, EmptyState } from "@/components/kit";
 import { StatusPill } from "@/components/StatusPill";
 import { MonthlySheetDialog } from "@/components/MonthlySheetDialog";
-import { api } from "@/lib/api";
-import { inr, todayIso } from "@/lib/format";
+import { api, downloadBlob, errMsg } from "@/lib/api";
+import { inr, todayIso, FLEET_CITIES } from "@/lib/format";
 
-const STATUSES = [["all", "All statuses"], ["verified", "Verified"], ["pending", "Pending"], ["unpaid", "Unpaid"], ["rejected", "Rejected"], ["partial", "Partial"], ["inactive", "Inactive"], ["not_started", "Not started"], ["rent_free", "Rent free"]];
+const STATUSES = [
+  ["all", "All statuses"],
+  ["pending_all", "All Pending / Unpaid"],
+  ["verified", "Verified (Paid)"],
+  ["pending", "Pending Verification"],
+  ["unpaid", "Unpaid"],
+  ["rejected", "Rejected"],
+  ["partial", "Partial"],
+  ["issues", "Week Off / Issues"],
+  ["week_off", "Week Off"],
+  ["ev_issue", "EV Issue"],
+  ["other_issue", "Other Issue"],
+  ["inactive", "Inactive"],
+  ["not_started", "Not started"],
+  ["rent_free", "Rent free"],
+];
 
-const Kpis = ({ k }) => {
+const Kpis = ({ k, status, onToggleStatus }) => {
   const pct = k.expected ? (k.verified / k.expected) * 100 : 0;
+  const toggle = (target) => onToggleStatus(status === target ? "all" : target);
   return (
     <div className="grid grid-cols-1 gap-3 w375:grid-cols-2 md:grid-cols-4 w1600:grid-cols-8" data-testid="board-kpis">
-      <StatCard label="Eligible drivers" value={k.eligible} testId="kpi-eligible" />
-      <StatCard label="Paid" value={k.paid} tone="st-verified" hint={k.partial ? `+${k.partial} partial` : "Verified"} testId="kpi-paid" />
-      <StatCard label="Unpaid" value={k.unpaid} tone="st-unpaid" testId="kpi-unpaid" />
-      <StatCard label="Pending" value={k.pending} tone="st-pending" hint="Awaiting Accounts" testId="kpi-pending" />
-      <StatCard label="Rejected" value={k.rejected} tone="st-rejected" testId="kpi-rejected" />
-      <StatCard label="Expected rent" value={inr(k.expected)} testId="kpi-expected" />
-      <StatCard label="Verified collection" value={inr(k.verified)} tone="st-verified" hint={`${pct.toFixed(0)}% collected`} testId="kpi-verified"><Progress value={pct} testId="kpi-progress" /></StatCard>
-      <StatCard label="Outstanding" value={inr(k.outstanding)} tone="st-rejected" testId="kpi-outstanding" />
+      <StatCard label="Eligible drivers" value={k.eligible} hint={`of ${k.total_drivers ?? k.eligible} total`} testId="kpi-eligible" active={status === "all"} onClick={() => onToggleStatus("all")} />
+      <StatCard label="Paid" value={k.paid} tone="st-verified" hint={k.partial ? `+${k.partial} partial` : "Verified"} testId="kpi-paid" active={status === "verified"} onClick={() => toggle("verified")} />
+      <StatCard label="Unpaid" value={k.unpaid} tone="st-unpaid" hint="Not entered today" testId="kpi-unpaid" active={status === "unpaid"} onClick={() => toggle("unpaid")} />
+      <StatCard label="Pending" value={k.pending} tone="st-pending" hint="Awaiting Accounts" testId="kpi-pending" active={status === "pending"} onClick={() => toggle("pending")} />
+      <StatCard label="Rejected" value={k.rejected} tone="st-rejected" hint={k.issues_total ? `${k.issues_total} leave/issues` : "Needs retry"} testId="kpi-rejected" active={status === "rejected"} onClick={() => toggle("rejected")} />
+      <StatCard label="Expected rent" value={inr(k.expected)} hint="Rental fleet" testId="kpi-expected" />
+      <StatCard label="Verified collection" value={inr(k.verified)} tone="st-verified" hint={`${pct.toFixed(0)}% collected`} testId="kpi-verified">
+        <Progress value={pct} testId="kpi-progress" />
+      </StatCard>
+      <StatCard label="Outstanding" value={inr(k.outstanding)} tone="st-rejected" hint={k.rental_pending ? `${k.rental_pending} rental pending` : "Clear"} testId="kpi-outstanding" active={status === "pending_all"} onClick={() => toggle("pending_all")} />
     </div>
   );
 };
 
-const Filters = ({ f, setF, staff, cities, searching }) => {
-  const set = (key) => (v) => setF({ ...f, [key]: v?.target ? v.target.value : v });
-  const sel = (key, items, testId, w = "w-full w425:w-[calc(50%-4px)] sm:w-[150px]") => (
+const PlanTabs = ({ k, paymentType, onChange }) => {
+  const tabs = [
+    ["all", "All Plans", k?.total_drivers ?? 0],
+    ["rent", "Rental Basis", k?.rental_total ?? 0],
+    ["commission", "Commission (50/50)", k?.commission_total ?? 0],
+    ["salary", "Salary Basis", k?.salary_total ?? 0],
+  ];
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 border-b px-3 py-2.5 bg-[#F8FAFB]" data-testid="board-plan-tabs">
+      {tabs.map(([key, label, count]) => {
+        const active = paymentType === key;
+        return (
+          <button
+            key={key}
+            type="button"
+            onClick={() => onChange(key)}
+            data-testid={`board-plan-tab-${key}`}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+              active
+                ? "border-[#B91C1C] bg-[#FEF2F2] text-[#B91C1C]"
+                : "border-[#E5E7EB] bg-white text-[#475569] hover:bg-slate-50"
+            }`}
+          >
+            <span>{label}</span>
+            <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${active ? "bg-[#B91C1C] text-white" : "bg-slate-100 text-slate-600"}`}>
+              {count}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
+const Filters = ({ f, setF, staff, cities, searching, hasFilters, onClear }) => {
+  const set = (key) => (v) => setF((prev) => ({ ...prev, [key]: v?.target ? v.target.value : v }));
+  const sel = (key, items, testId, w = "w-full w425:w-[calc(50%-4px)] sm:w-[155px]") => (
     <Select value={f[key]} onValueChange={set(key)}>
       <SelectTrigger className={`h-9 ${w}`} data-testid={testId}><SelectValue /></SelectTrigger>
       <SelectContent>{items.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}</SelectContent>
@@ -39,26 +91,73 @@ const Filters = ({ f, setF, staff, cities, searching }) => {
   );
   return (
     <div className="flex w-full flex-wrap items-center gap-2 w1200:w-auto">
-      <div className="relative w-full sm:w-[280px]">
+      <div className="relative w-full sm:w-[270px]">
         <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-[#94A3B8]" />
-        <Input value={f.q} onChange={set("q")} placeholder="Name, Driver ID, mobile, vehicle…" className="h-9 pl-8" data-testid="board-search" />
-        {searching && <Loader2 className="absolute right-2.5 top-2.5 h-4 w-4 animate-spin text-[#94A3B8]" />}
+        <Input value={f.q} onChange={set("q")} placeholder="Name, Driver ID, mobile, vehicle…" className="h-9 pl-8 pr-8" data-testid="board-search" />
+        {searching ? (
+          <Loader2 className="absolute right-2.5 top-2.5 h-4 w-4 animate-spin text-[#94A3B8]" />
+        ) : f.q ? (
+          <button
+            type="button"
+            onClick={() => setF((prev) => ({ ...prev, q: "" }))}
+            className="absolute right-2.5 top-2.5 text-[#94A3B8] hover:text-slate-700"
+            title="Clear search"
+            data-testid="board-search-clear"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        ) : null}
       </div>
       {sel("city", [["all", "All cities"], ...cities.map((c) => [c, c])], "board-filter-city")}
-      {sel("status", STATUSES, "board-filter-status")}
+      {sel("status", STATUSES, "board-filter-status", "w-full w425:w-[calc(50%-4px)] sm:w-[175px]")}
       {sel("staff_id", [["all", "All staff"], ...staff.map((s) => [s.id, s.name])], "board-filter-staff")}
       {sel("active", [["all", "All drivers"], ["active", "Active only"], ["inactive", "Inactive only"]], "board-filter-active", "w-full w425:w-[calc(50%-4px)] sm:w-[130px]")}
+      {hasFilters && (
+        <Button type="button" variant="ghost" size="sm" className="h-9" onClick={onClear} data-testid="board-filters-clear">
+          <X className="mr-1 h-4 w-4" />Clear
+        </Button>
+      )}
     </div>
   );
 };
 
-const COLS = [["name", "Driver"], ["driver_code", "Driver ID"], ["mobile", "Mobile"], ["city", "City"], ["current_vehicle_id", "Vehicle ID"], ["vehicle_no", "Reg. No."],
-  ["daily_rent", "Daily rent", 1], ["expected", "Expected", 1], ["submitted", "Submitted", 1], ["verified", "Verified", 1], ["outstanding", "Outstanding", 1], ["status", "Status"], ["staff", "Staff"]];
+const COLS = [
+  ["name", "Driver"],
+  ["driver_code", "Driver ID"],
+  ["mobile", "Mobile"],
+  ["city", "City"],
+  ["current_vehicle_id", "Vehicle ID"],
+  ["vehicle_no", "Reg. No."],
+  ["payment_type", "Plan / Rate"],
+  ["expected", "Expected", 1],
+  ["submitted", "Submitted", 1],
+  ["verified", "Verified", 1],
+  ["outstanding", "Outstanding", 1],
+  ["status", "Status"],
+  ["staff", "Staff"],
+];
 
-// Imported vehicles look like "BLR10 - KA05AR1842": left = vehicle ID, right = reg no.
 const splitVeh = (no) => {
   const m = (no || "").trim().match(/^(\S+)\s+-\s+(.+)$/);
   return m ? [m[1], m[2].trim()] : ["", (no || "").trim()];
+};
+
+const PlanCell = ({ r }) => {
+  if (r.payment_type === "commission") {
+    return (
+      <span className="inline-flex items-center rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700">
+        Comm ({r.commission_pct || 50}%)
+      </span>
+    );
+  }
+  if (r.payment_type === "salary") {
+    return (
+      <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+        Salary{r.salary ? ` · ${inr(r.salary)}` : ""}
+      </span>
+    );
+  }
+  return <span className="font-semibold text-slate-900">Rent · {inr(r.daily_rent)}</span>;
 };
 
 export default function AllDriversPage() {
@@ -69,6 +168,7 @@ export default function AllDriversPage() {
     q: params.get("q") || "",
     city: params.get("city") || "all",
     status: params.get("status") || "all",
+    payment_type: params.get("payment_type") || "all",
     staff_id: "all",
     active: "all",
   }));
@@ -76,61 +176,107 @@ export default function AllDriversPage() {
   const [page, setPage] = useState(1);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [staff, setStaff] = useState([]);
-  const [cities, setCities] = useState([]);
+  const [cities, setCities] = useState(FLEET_CITIES);
 
   useEffect(() => {
-    api.get("/users/staff").then((r) => setStaff(r.data));
-    api.get("/drivers").then((r) => setCities([...new Set(r.data.map((d) => d.city))].sort()));
+    api.get("/users/staff").then((r) => setStaff(r.data)).catch(() => {});
+    api.get("/drivers").then((r) => {
+      const merged = [...new Set([...FLEET_CITIES, ...r.data.map((d) => d.city).filter(Boolean)])].sort();
+      setCities(merged);
+    }).catch(() => {});
   }, []);
   useEffect(() => { setPage(1); }, [f, day, sort]);
 
   const params_ = { date: day, ...Object.fromEntries(Object.entries(f).filter(([, v]) => v && v !== "all")), sort: sort.key, dir: sort.dir };
-  const key = JSON.stringify({ ...params_, page });
+  const key = JSON.stringify({ ...params_, page, refreshKey });
   useEffect(() => {
     setLoading(true);
     const t = setTimeout(() => {
-      api.get("/board", { params: { ...params_, page, page_size: 25 } }).then((r) => setData(r.data)).finally(() => setLoading(false));
-    }, 250);
+      api.get("/board", { params: { ...params_, page, page_size: 25 } })
+        .then((r) => setData(r.data))
+        .catch((e) => toast.error(errMsg(e)))
+        .finally(() => setLoading(false));
+    }, 200);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
+  const hasFilters = !!(f.q || f.city !== "all" || f.status !== "all" || f.payment_type !== "all" || f.staff_id !== "all" || f.active !== "all");
+  const clearFilters = () => setF({ q: "", city: "all", status: "all", payment_type: "all", staff_id: "all", active: "all" });
+
+  const exportXlsx = async () => {
+    setExporting(true);
+    try {
+      const r = await api.get("/board", { params: { ...params_, format: "xlsx" }, responseType: "blob" });
+      downloadBlob(r.data, `all_drivers_${day}.xlsx`);
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-4 fade-up">
-      <PageHeader title="ALL DRIVERS" subtitle="Daily fleet rent collection overview." actions={<DateStepper value={day} onChange={(d) => setParams({ date: d })} />} />
-      {data ? <Kpis k={data.kpis} /> : <div className="h-[92px]" />}
-      <section className="r-card">
+      <PageHeader title="ALL DRIVERS" subtitle="Daily fleet rent, commission & salary collection overview." actions={<DateStepper value={day} onChange={(d) => setParams({ date: d })} />} />
+      {data ? <Kpis k={data.kpis} status={f.status} onToggleStatus={(s) => setF((prev) => ({ ...prev, status: s }))} /> : <div className="h-[92px]" />}
+      <section className="r-card overflow-hidden">
+        <PlanTabs k={data?.kpis} paymentType={f.payment_type} onChange={(pt) => setF((prev) => ({ ...prev, payment_type: pt }))} />
         <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
-          <Filters f={f} setF={setF} staff={staff} cities={cities} searching={loading} />
-          <Button variant="outline" className="h-9 w-full sm:w-auto" onClick={() => setSheetOpen(true)} data-testid="board-monthly-sheet-button">
-            <FileSpreadsheet className="mr-1.5 h-4 w-4 text-[#047857]" />Monthly Excel Sheet
-          </Button>
+          <Filters f={f} setF={setF} staff={staff} cities={cities} searching={loading} hasFilters={hasFilters} onClear={clearFilters} />
+          <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+            <Button variant="outline" className="h-9 flex-1 sm:flex-none" onClick={exportXlsx} disabled={exporting} data-testid="board-export-button">
+              {exporting ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Download className="mr-1.5 h-4 w-4" />}
+              Export Excel
+            </Button>
+            <Button variant="outline" className="h-9 flex-1 sm:flex-none" onClick={() => setSheetOpen(true)} data-testid="board-monthly-sheet-button">
+              <FileSpreadsheet className="mr-1.5 h-4 w-4 text-[#047857]" />Monthly Excel Sheet
+            </Button>
+          </div>
         </div>
         <div className="max-h-[62vh] overflow-auto">
-          <table className="data-table w-full min-w-[1100px] whitespace-nowrap" data-testid="board-table">
-            <thead><tr>{COLS.map(([k, l, n]) => <SortTh key={k} k={k} label={l} sort={sort} onSort={setSort} className={n ? "num" : ""} />)}<th /></tr></thead>
+          <table className="data-table w-full min-w-[1180px] whitespace-nowrap" data-testid="board-table">
+            <thead>
+              <tr>
+                {COLS.map(([k, l, n]) => <SortTh key={k} k={k} label={l} sort={sort} onSort={setSort} className={n ? "num" : ""} />)}
+                <th />
+              </tr>
+            </thead>
             <tbody>
               {!data && <SkeletonRows cols={COLS.length + 1} />}
-              {data?.rows.map((r) => (
-                <tr key={r.id} className="clickable" onClick={() => nav(`/calendar?driver=${r.id}&month=${day.slice(0, 7)}`)} data-testid={`board-row-${r.id}`}>
-                  <td className="font-medium">{r.name}</td>
-                  <td className="font-mono text-xs">{r.driver_code}</td>
-                  <td className="font-mono text-xs text-[#64748B]">{r.mobile}</td>
-                  <td>{r.city}</td>
-                  <td className="font-mono text-xs font-semibold">{splitVeh(r.vehicle_no)[0] || "—"}</td>
-                  <td className="font-mono text-xs text-[#64748B]">{splitVeh(r.vehicle_no)[1] || "—"}</td>
-                  <td className="num">{inr(r.daily_rent)}</td>
-                  <td className="num">{inr(r.expected)}</td>
-                  <td className="num">{r.submitted ? inr(r.submitted) : "—"}</td>
-                  <td className="num font-semibold text-[#B91C1C]">{r.verified ? inr(r.verified) : "—"}</td>
-                  <td className={`num font-semibold ${r.outstanding ? "text-[#B91C1C]" : "text-[#64748B]"}`}>{r.outstanding ? inr(r.outstanding) : "—"}</td>
-                  <td><StatusPill status={r.status} testId={`board-status-${r.id}`} /></td>
-                  <td className="text-[#64748B]">{r.staff || "—"}</td>
-                  <td><ChevronRight className="h-4 w-4 text-[#94A3B8]" /></td>
-                </tr>
-              ))}
+              {data?.rows.map((r) => {
+                const vid = r.current_vehicle_id || splitVeh(r.vehicle_no)[0] || "—";
+                const reg = splitVeh(r.vehicle_no)[1] || r.vehicle_no || "—";
+                return (
+                  <tr key={r.id} className="clickable" onClick={() => nav(`/calendar?driver=${r.id}&month=${day.slice(0, 7)}`)} data-testid={`board-row-${r.id}`}>
+                    <td className="font-medium">{r.name}</td>
+                    <td className="font-mono text-xs">{r.driver_code}</td>
+                    <td className="font-mono text-xs text-[#64748B]">{r.mobile}</td>
+                    <td>{r.city}</td>
+                    <td className="font-mono text-xs font-semibold">{vid}</td>
+                    <td className="font-mono text-xs text-[#64748B]">{reg}</td>
+                    <td><PlanCell r={r} /></td>
+                    <td className="num">{r.expected ? inr(r.expected) : "—"}</td>
+                    <td className="num">{r.submitted ? inr(r.submitted) : "—"}</td>
+                    <td className="num">
+                      {r.verified ? (
+                        <div>
+                          <div className="font-semibold text-[#047857]">{inr(r.verified)}</div>
+                          {r.utr && <div className="font-mono text-[10px] text-[#64748B]">{r.utr}</div>}
+                        </div>
+                      ) : "—"}
+                    </td>
+                    <td className={`num font-semibold ${r.outstanding ? "text-[#B91C1C]" : "text-[#64748B]"}`}>{r.outstanding ? inr(r.outstanding) : "—"}</td>
+                    <td><StatusPill status={r.status} testId={`board-status-${r.id}`} /></td>
+                    <td className="text-[#64748B]">{r.staff || "—"}</td>
+                    <td><ChevronRight className="h-4 w-4 text-[#94A3B8]" /></td>
+                  </tr>
+                );
+              })}
               {data && !data.rows.length && <tr><td colSpan={COLS.length + 1}><EmptyState title="No drivers match these filters" testId="board-empty" /></td></tr>}
             </tbody>
           </table>
@@ -143,7 +289,7 @@ export default function AllDriversPage() {
         defaultScope="city"
         defaultCity={f.city !== "all" ? f.city : "Coimbatore"}
         defaultMonth={day.slice(0, 7)}
-        onApplied={() => setParams({ date: day })}
+        onApplied={() => setRefreshKey((k) => k + 1)}
       />
     </div>
   );

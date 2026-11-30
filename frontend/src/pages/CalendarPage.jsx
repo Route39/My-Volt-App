@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { CalendarSearch, FileSpreadsheet } from "lucide-react";
+import { CalendarSearch, FileSpreadsheet, ChevronRight, Search, Users, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { DriverSearch } from "@/components/DriverSearch";
 import { DriverCard } from "@/components/DriverCard";
 import { RentSummary } from "@/components/RentSummary";
@@ -12,9 +14,11 @@ import { MonthlySheetDialog } from "@/components/MonthlySheetDialog";
 import { TransactionsTable, HISTORY_COLS } from "@/components/TransactionsTable";
 import { VehicleAssignDialog, AssignmentHistory } from "@/components/Vehicles";
 import { DriverFormDialog } from "@/components/DriverDialogs";
+import { StatusPill } from "@/components/StatusPill";
 import { useUser } from "@/context/UserContext";
-import { PageHeader } from "@/components/kit";
+import { PageHeader, StatCard, EmptyState } from "@/components/kit";
 import { api, errMsg } from "@/lib/api";
+import { inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
 import { toast } from "sonner";
 
 const parseMonth = (s) => {
@@ -23,26 +27,38 @@ const parseMonth = (s) => {
   return y && m ? { y, m: m - 1 } : { y: now.getFullYear(), m: now.getMonth() };
 };
 
-const QuickPicks = ({ onPick }) => {
-  const [drivers, setDrivers] = useState([]);
-  useEffect(() => {
-    api.get("/drivers").then((r) => setDrivers(r.data.slice(0, 8)));
-  }, []);
-  return (
-    <div className="r-card p-5 text-center sm:p-8 fade-up" data-testid="calendar-empty-state">
-      <CalendarSearch className="mx-auto h-7 w-7 text-[var(--r39-green)]" />
-      <p className="mt-3 text-sm font-medium">Select a driver to open their rent calendar</p>
-      <p className="text-xs text-muted-foreground">Search above, or pick one below</p>
-      <div className="mx-auto mt-5 flex max-w-3xl flex-wrap justify-center gap-2">
-        {drivers.map((d) => (
-          <button key={d.id} onClick={() => onPick(d)} data-testid={`quick-pick-${d.id}`}
-            className="rounded-full border px-3 py-1.5 text-xs transition-colors hover:border-[var(--r39-green)] hover:bg-[var(--r39-green-bg)]">
-            <span className="font-medium">{d.name}</span> <span className="font-mono text-muted-foreground">{d.vehicle_no}</span>
-          </button>
-        ))}
-      </div>
-    </div>
-  );
+const SCHEME_TABS = [
+  ["all", "All Drivers"],
+  ["rent", "Rental Basis"],
+  ["commission", "Commission (50/50)"],
+  ["salary", "Salary Basis"],
+];
+
+const STATUS_PILLS = [
+  ["all", "All"],
+  ["pending_all", "Pending / Unpaid"],
+  ["verified", "Paid Today"],
+  ["pending", "Awaiting Verification"],
+  ["rejected", "Rejected"],
+  ["issues", "Week Off / Issues"],
+];
+
+const PlanBadge = ({ r }) => {
+  if (r.payment_type === "commission") {
+    return (
+      <span className="inline-flex rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700">
+        Comm ({r.commission_pct || 50}%)
+      </span>
+    );
+  }
+  if (r.payment_type === "salary") {
+    return (
+      <span className="inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
+        Salary{r.salary ? ` · ${inr(r.salary)}` : ""}
+      </span>
+    );
+  }
+  return <span className="font-semibold text-slate-900">Rent · {inr(r.daily_rent)}</span>;
 };
 
 export default function CalendarPage() {
@@ -61,7 +77,32 @@ export default function CalendarPage() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [selected, setSelected] = useState(null);
 
+  const [board, setBoard] = useState(null);
+  const [boardLoading, setBoardLoading] = useState(true);
+  const [showDirectory, setShowDirectory] = useState(!driverId);
+  const [schemeFilter, setSchemeFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("pending_all");
+  const [cityFilter, setCityFilter] = useState("all");
+  const [dirSearch, setDirSearch] = useState("");
+
+  useEffect(() => {
+    if (!driverId) setShowDirectory(true);
+  }, [driverId]);
+
   const monthKey = `${ym.y}-${String(ym.m + 1).padStart(2, "0")}`;
+
+  const loadBoard = useCallback(async () => {
+    setBoardLoading(true);
+    try {
+      const r = await api.get("/board", { params: { date: todayIso(), page_size: 500 } });
+      setBoard(r.data);
+    } catch {
+      // non-fatal
+    } finally {
+      setBoardLoading(false);
+    }
+  }, []);
+
   const load = useCallback(async () => {
     if (!driverId) return setCal(null);
     setLoading(true);
@@ -81,10 +122,23 @@ export default function CalendarPage() {
   }, [driverId, monthKey]);
 
   useEffect(() => {
+    loadBoard();
+  }, [loadBoard]);
+
+  useEffect(() => {
     load();
   }, [load]);
 
-  const go = (id, month = monthKey) => setParams({ driver: id, month });
+  const refreshAll = useCallback(() => {
+    load();
+    loadBoard();
+  }, [load, loadBoard]);
+
+  const go = (id, month = monthKey) => {
+    setParams({ driver: id, month });
+    setShowDirectory(false);
+  };
+
   const onDayClick = (day) => {
     setSelected(day.date);
     if (day.is_joining && !day.txns.length) {
@@ -94,33 +148,294 @@ export default function CalendarPage() {
     if (!hasRole("staff", "accounts", "admin")) return toast.info("No payment entered for this date");
     setEntry({ mode: "new", date: day.date });
   };
+
   const onRemoveStatus = async (day) => {
     try {
       await api.delete(`/drivers/${driver.id}/day-status/${day.date}`);
       toast.success("Day status removed");
       setDayOpen(null);
-      load();
+      refreshAll();
     } catch (e) {
       toast.error(errMsg(e));
     }
   };
+
   const driver = cal?.driver;
+  const k = board?.kpis || {};
+  const boardRows = useMemo(() => board?.rows || [], [board]);
+
+  const dirCities = useMemo(() => {
+    const set = new Set([...FLEET_CITIES, ...boardRows.map((r) => r.city).filter(Boolean)]);
+    return [...set].sort();
+  }, [boardRows]);
+
+  const filteredDirRows = useMemo(() => {
+    const q = dirSearch.trim().toLowerCase();
+    return boardRows.filter((r) => {
+      if (schemeFilter !== "all" && r.payment_type !== schemeFilter) return false;
+      if (cityFilter !== "all" && normalizeCity(r.city) !== normalizeCity(cityFilter)) return false;
+      if (statusFilter === "pending_all") {
+        if (!["unpaid", "partial", "pending", "rejected"].includes(r.status)) return false;
+      } else if (statusFilter === "issues") {
+        if (!["week_off", "ev_issue", "other_issue"].includes(r.status)) return false;
+      } else if (statusFilter !== "all" && r.status !== statusFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${r.name || ""} ${r.driver_code || ""} ${r.mobile || ""} ${r.current_vehicle_id || ""} ${r.vehicle_no || ""} ${r.city || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [boardRows, schemeFilter, cityFilter, statusFilter, dirSearch]);
+
+  const openReportPreset = (scheme, status) => {
+    setSchemeFilter(scheme);
+    setStatusFilter(status);
+    setShowDirectory(true);
+  };
+
+  const monthTracking = useMemo(() => {
+    if (!cal?.days) return null;
+    const today = todayIso();
+    let paidDays = 0;
+    let unpaidDays = 0;
+    let pendingDays = 0;
+    let weekOffs = 0;
+    let issueDays = 0;
+    cal.days.forEach((d) => {
+      if (d.status === "verified" || d.status === "partial") paidDays += 1;
+      else if (d.status === "pending") pendingDays += 1;
+      else if (d.status === "week_off") weekOffs += 1;
+      else if (d.status === "ev_issue" || d.status === "other_issue") issueDays += 1;
+      else if (d.status === "none" && !d.is_joining && !d.rent_free && !d.disabled && d.date <= today) unpaidDays += 1;
+    });
+    return { paidDays, unpaidDays, pendingDays, weekOffs, issueDays, collected: cal.month_summary?.verified || 0 };
+  }, [cal]);
 
   return (
     <div className="space-y-4 fade-up">
-      <PageHeader title="Rent Calendar" subtitle="Select a driver, click a date and record the payment for Accounts verification"
+      <PageHeader
+        title="Rent Calendar"
+        subtitle="Track Rental, Commission & Salary drivers, inspect pending reports, and manage daily calendars."
         actions={
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+            <Button
+              variant={showDirectory ? "default" : "outline"}
+              className="h-9 shrink-0"
+              onClick={() => setShowDirectory((v) => !v)}
+              data-testid="calendar-toggle-directory"
+            >
+              <Users className="mr-1.5 h-4 w-4" />
+              {showDirectory && driverId ? "Back to Calendar" : "Pending / Drivers List"}
+            </Button>
             {hasRole("staff", "accounts", "admin") && (
               <Button variant="outline" className="h-9 shrink-0" onClick={() => setSheetOpen(true)} data-testid="calendar-monthly-sheet-button">
                 <FileSpreadsheet className="mr-1.5 h-4 w-4 text-[#047857]" />Monthly Excel
               </Button>
             )}
-            <div className="w-full sm:w-[380px]"><DriverSearch value={driver && driver.id === driverId ? driver : null} onSelect={(d) => go(d.id)} /></div>
+            <div className="w-full sm:w-[360px]">
+              <DriverSearch value={driver && driver.id === driverId ? driver : null} onSelect={(d) => go(d.id)} />
+            </div>
           </div>
-        } />
-      {!driverId && <QuickPicks onPick={(d) => go(d.id)} />}
-      {cal && (
+        }
+      />
+
+      {/* 5 Interactive Top Fleet & Pending Report KPI Cards */}
+      <section className="grid grid-cols-1 gap-3 w375:grid-cols-2 lg:grid-cols-5" data-testid="calendar-top-kpis">
+        <StatCard
+          label="Total Drivers"
+          value={board ? (k.total_drivers ?? 0) : "—"}
+          hint={board ? `${k.rental_total ?? 0} Rent · ${k.commission_total ?? 0} Comm · ${k.salary_total ?? 0} Salary` : "Loading…"}
+          testId="cal-kpi-total-drivers"
+          active={showDirectory && schemeFilter === "all" && statusFilter === "all"}
+          onClick={() => openReportPreset("all", "all")}
+        />
+        <StatCard
+          label="Rental Pending Report"
+          value={board ? (k.rental_pending ?? 0) : "—"}
+          tone="st-unpaid"
+          hint={board ? `${inr(k.rental_outstanding || 0)} outstanding` : ""}
+          testId="cal-kpi-rental-pending"
+          active={showDirectory && schemeFilter === "rent" && statusFilter === "pending_all"}
+          onClick={() => openReportPreset("rent", "pending_all")}
+        />
+        <StatCard
+          label="Commission Pending"
+          value={board ? (k.commission_pending ?? 0) : "—"}
+          tone="st-pending"
+          hint={board ? `of ${k.commission_total ?? 0} · 50/50 Split` : ""}
+          testId="cal-kpi-commission-pending"
+          active={showDirectory && schemeFilter === "commission" && statusFilter === "pending_all"}
+          onClick={() => openReportPreset("commission", "pending_all")}
+        />
+        <StatCard
+          label="Salary Pending"
+          value={board ? (k.salary_pending ?? 0) : "—"}
+          tone="st-partial"
+          hint={board ? `of ${k.salary_total ?? 0} · Daily Collection` : ""}
+          testId="cal-kpi-salary-pending"
+          active={showDirectory && schemeFilter === "salary" && statusFilter === "pending_all"}
+          onClick={() => openReportPreset("salary", "pending_all")}
+        />
+        <StatCard
+          label="Paid Today (Verified)"
+          value={board ? (k.paid ?? 0) : "—"}
+          tone="st-verified"
+          hint={board ? `${inr(k.verified || 0)} collected today` : ""}
+          testId="cal-kpi-paid-today"
+          active={showDirectory && schemeFilter === "all" && statusFilter === "verified"}
+          onClick={() => openReportPreset("all", "verified")}
+        />
+      </section>
+
+      {/* Drivers & Pending Reports Directory */}
+      {(showDirectory || !driverId) && (
+        <section className="r-card overflow-hidden" data-testid="calendar-directory-panel">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-[#F8FAFB] px-3 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5" data-testid="calendar-scheme-tabs">
+              {SCHEME_TABS.map(([key, label]) => {
+                const count =
+                  key === "all" ? (k.total_drivers ?? boardRows.length)
+                  : key === "rent" ? (k.rental_total ?? 0)
+                  : key === "commission" ? (k.commission_total ?? 0)
+                  : (k.salary_total ?? 0);
+                const active = schemeFilter === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setSchemeFilter(key)}
+                    data-testid={`cal-scheme-tab-${key}`}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
+                      active
+                        ? "border-[#B91C1C] bg-[#FEF2F2] text-[#B91C1C]"
+                        : "border-[#E5E7EB] bg-white text-[#475569] hover:bg-slate-50"
+                    }`}
+                  >
+                    <span>{label}</span>
+                    <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${active ? "bg-[#B91C1C] text-white" : "bg-slate-100 text-slate-600"}`}>
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-xs font-medium text-[#64748B]">
+              Showing {filteredDirRows.length} driver{filteredDirRows.length !== 1 ? "s" : ""} · Click any row to open calendar
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 border-b p-3">
+            <div className="relative w-full sm:w-[260px]">
+              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-[#94A3B8]" />
+              <Input
+                value={dirSearch}
+                onChange={(e) => setDirSearch(e.target.value)}
+                placeholder="Search name, ID, phone, vehicle…"
+                className="h-9 pl-8 pr-8"
+                data-testid="cal-dir-search"
+              />
+              {dirSearch && (
+                <button
+                  type="button"
+                  onClick={() => setDirSearch("")}
+                  className="absolute right-2.5 top-2.5 text-[#94A3B8] hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+            <Select value={cityFilter} onValueChange={setCityFilter}>
+              <SelectTrigger className="h-9 w-full w425:w-[150px]" data-testid="cal-dir-city"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All cities</SelectItem>
+                {dirCities.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <div className="flex flex-wrap items-center gap-1" data-testid="cal-status-pills">
+              {STATUS_PILLS.map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setStatusFilter(key)}
+                  data-testid={`cal-status-pill-${key}`}
+                  className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    statusFilter === key
+                      ? "border-[#17212B] bg-[#17212B] text-white"
+                      : "border-[#E5E7EB] bg-white text-[#475569] hover:bg-slate-50"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="max-h-[420px] overflow-auto">
+            <table className="data-table w-full min-w-[820px] whitespace-nowrap" data-testid="cal-directory-table">
+              <thead>
+                <tr>
+                  <th>Driver</th>
+                  <th>Plan</th>
+                  <th>Vehicle</th>
+                  <th>City</th>
+                  <th>Today Status</th>
+                  <th className="num">Paid Today</th>
+                  <th className="num">Due</th>
+                  <th>UTR</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {boardLoading && !boardRows.length && (
+                  <tr><td colSpan={9} className="py-8 text-center text-sm text-muted-foreground">Loading fleet status…</td></tr>
+                )}
+                {filteredDirRows.map((r) => (
+                  <tr
+                    key={r.id}
+                    className={`clickable ${driverId === r.id ? "bg-[#FEF2F2]/60" : ""}`}
+                    onClick={() => go(r.id)}
+                    data-testid={`cal-dir-row-${r.id}`}
+                  >
+                    <td>
+                      <div className="font-medium text-foreground">{r.name}</div>
+                      <div className="font-mono text-[11px] text-[#64748B]">{r.driver_code} · {r.mobile}</div>
+                    </td>
+                    <td><PlanBadge r={r} /></td>
+                    <td>
+                      <div className="font-mono text-xs font-semibold">{r.current_vehicle_id || "—"}</div>
+                      {r.vehicle_no && <div className="font-mono text-[11px] text-[#64748B]">{r.vehicle_no}</div>}
+                    </td>
+                    <td>{r.city}</td>
+                    <td><StatusPill status={r.status} /></td>
+                    <td className="num font-semibold text-[#047857]">{r.verified ? inr(r.verified) : "—"}</td>
+                    <td className={`num font-semibold ${r.outstanding ? "text-[#B91C1C]" : "text-[#64748B]"}`}>
+                      {r.outstanding ? inr(r.outstanding) : "—"}
+                    </td>
+                    <td className="font-mono text-xs text-[#64748B]">{r.utr || "—"}</td>
+                    <td className="text-right">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B91C1C]">
+                        Calendar <ChevronRight className="h-4 w-4" />
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+                {!boardLoading && !filteredDirRows.length && (
+                  <tr>
+                    <td colSpan={9}>
+                      <EmptyState title="No drivers match this filter" hint="Try selecting All Drivers or clearing search filters" testId="cal-directory-empty" />
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Selected Driver Full Calendar + Tracking View */}
+      {cal && !showDirectory && (
         <div className="grid gap-4 w1200:grid-cols-[300px_1fr] w1440:grid-cols-[340px_1fr] w1920:grid-cols-[380px_1fr] w1200:grid-rows-[auto_1fr]">
           <DriverCard
             driver={driver}
@@ -128,32 +443,95 @@ export default function CalendarPage() {
             onEdit={hasRole("staff", "accounts", "admin") ? () => setEditDriver(true) : null}
           />
           <div className="order-last space-y-4 w1200:order-none w1200:col-start-1 w1200:row-start-2">
-            <RentSummary title="Monthly financial summary" summary={cal.month_summary} prefix="month" />
+            <RentSummary title="Monthly financial summary" summary={cal.month_summary} prefix="month" paymentType={driver?.payment_type} />
             <RentSummary
-              title="Since rent start"
+              title={
+                driver?.payment_type === "commission"
+                  ? "Since commission start"
+                  : driver?.payment_type === "salary"
+                  ? "Since salary start"
+                  : "Since rent start"
+              }
               subtitle={
-                driver?.joining_date
-                  ? `Rent counted from ${cal.rent_calc_start || "next day"} to today (joining date ${driver.joining_date} is rent-free)`
-                  : "From day after joining date to today"
+                driver?.payment_type === "commission"
+                  ? `Commission collections from ${cal.rent_calc_start || driver?.rent_start_date || driver?.joining_date || "start"} to today`
+                  : driver?.payment_type === "salary"
+                  ? `Daily collections from ${cal.rent_calc_start || driver?.rent_start_date || driver?.joining_date || "start"} to today`
+                  : cal.rent_calc_start && driver?.joining_date && cal.rent_calc_start > driver.joining_date
+                  ? `Rent counted from ${cal.rent_calc_start} to today (joining date ${driver.joining_date} is rent-free)`
+                  : `Rent counted from ${cal.rent_calc_start || driver?.rent_start_date || driver?.joining_date || "start"} to today`
               }
               summary={cal.overall_summary}
               prefix="overall"
+              paymentType={driver?.payment_type}
             />
           </div>
           <div className="min-w-0 space-y-4 w1200:col-start-2 w1200:row-span-2 w1200:row-start-1">
-            <RentCalendar ym={ym} loading={loading} days={cal.days} onDayClick={onDayClick} selectedDate={selected}
-              weekOffsUsed={cal.week_offs_used || 0} weekOffLimit={cal.week_off_limit || 3}
-              onMonthChange={(v) => go(driverId, `${v.y}-${String(v.m + 1).padStart(2, "0")}`)} />
+            {monthTracking && (
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-6" data-testid="cal-month-tracking-strip">
+                <div className="r-card px-3 py-2">
+                  <div className="text-[10px] font-bold uppercase text-[#64748B]">Paid Days</div>
+                  <div className="text-base font-bold text-[#047857]">{monthTracking.paidDays}</div>
+                </div>
+                <div className="r-card px-3 py-2">
+                  <div className="text-[10px] font-bold uppercase text-[#64748B]">Unpaid Days</div>
+                  <div className={`text-base font-bold ${monthTracking.unpaidDays > 0 ? "text-[#B91C1C]" : "text-slate-700"}`}>{monthTracking.unpaidDays}</div>
+                </div>
+                <div className="r-card px-3 py-2">
+                  <div className="text-[10px] font-bold uppercase text-[#64748B]">Pending Verif.</div>
+                  <div className="text-base font-bold text-amber-700">{monthTracking.pendingDays}</div>
+                </div>
+                <div className="r-card px-3 py-2">
+                  <div className="text-[10px] font-bold uppercase text-[#64748B]">Week Offs</div>
+                  <div className="text-base font-bold text-slate-800">{monthTracking.weekOffs}</div>
+                </div>
+                <div className="r-card px-3 py-2">
+                  <div className="text-[10px] font-bold uppercase text-[#64748B]">EV / Issues</div>
+                  <div className="text-base font-bold text-blue-700">{monthTracking.issueDays}</div>
+                </div>
+                <div className="r-card px-3 py-2">
+                  <div className="text-[10px] font-bold uppercase text-[#64748B]">Month Paid</div>
+                  <div className="text-base font-bold text-[#047857]">{inr(monthTracking.collected)}</div>
+                </div>
+              </div>
+            )}
+            <RentCalendar
+              ym={ym}
+              loading={loading}
+              days={cal.days}
+              onDayClick={onDayClick}
+              selectedDate={selected}
+              weekOffsUsed={cal.week_offs_used || 0}
+              weekOffLimit={cal.week_off_limit || 3}
+              onMonthChange={(v) => go(driverId, `${v.y}-${String(v.m + 1).padStart(2, "0")}`)}
+            />
             <section>
               <h3 className="mb-2 text-sm font-semibold">Payment history <span className="font-normal text-muted-foreground">· {history.length} transactions</span></h3>
-              <TransactionsTable rows={history} cols={HISTORY_COLS} testId="driver-history-table" onRowClick={(t) => { api.put("/user/state/txnNav", { value: { ids: ((history) || []).map((x) => x.id) } }).catch(() => {}).finally(() => nav(`/transactions/${t.id}`)); }} />
+              <TransactionsTable
+                rows={history}
+                cols={HISTORY_COLS}
+                testId="driver-history-table"
+                onRowClick={(t) => {
+                  api.put("/user/state/txnNav", { value: { ids: ((history) || []).map((x) => x.id) } })
+                    .catch(() => {})
+                    .finally(() => nav(`/transactions/${t.id}`));
+                }}
+              />
             </section>
             <AssignmentHistory items={driver.assignments || []} />
           </div>
         </div>
       )}
-      <VehicleAssignDialog open={changeVehicle} onOpenChange={setChangeVehicle} driver={driver} onSaved={load} />
-      <DriverFormDialog open={editDriver} onOpenChange={setEditDriver} driver={driver} onSaved={load} />
+
+      {!cal && !showDirectory && !loading && (
+        <div className="r-card p-8 text-center">
+          <CalendarSearch className="mx-auto h-7 w-7 text-[var(--r39-green)]" />
+          <p className="mt-3 text-sm font-medium">Select a driver from above to view their calendar.</p>
+        </div>
+      )}
+
+      <VehicleAssignDialog open={changeVehicle} onOpenChange={setChangeVehicle} driver={driver} onSaved={refreshAll} />
+      <DriverFormDialog open={editDriver} onOpenChange={setEditDriver} driver={driver} onSaved={refreshAll} />
       <MonthlySheetDialog
         open={sheetOpen}
         onOpenChange={setSheetOpen}
@@ -161,19 +539,37 @@ export default function CalendarPage() {
         defaultDriver={driver}
         defaultCity={driver?.city || "Coimbatore"}
         defaultMonth={monthKey}
-        onApplied={load}
+        onApplied={refreshAll}
       />
-      <PaymentDialog open={!!entry} onOpenChange={(o) => !o && setEntry(null)} mode={entry?.mode} driver={driver}
-        date={entry?.date} txn={entry?.txn} weekOffsUsed={cal?.week_offs_used || 0} weekOffLimit={cal?.week_off_limit || 3} onDone={load} />
-      <DayDialog open={!!dayOpen} onOpenChange={(o) => !o && setDayOpen(null)} day={dayOpen}
+      <PaymentDialog
+        open={!!entry}
+        onOpenChange={(o) => !o && setEntry(null)}
+        mode={entry?.mode}
+        driver={driver}
+        date={entry?.date}
+        txn={entry?.txn}
+        weekOffsUsed={cal?.week_offs_used || 0}
+        weekOffLimit={cal?.week_off_limit || 3}
+        onDone={refreshAll}
+      />
+      <DayDialog
+        open={!!dayOpen}
+        onOpenChange={(o) => !o && setDayOpen(null)}
+        day={dayOpen}
         onRemoveStatus={onRemoveStatus}
-        onDelete={load}
+        onDelete={refreshAll}
         onAddSplit={() => { setEntry({ mode: "split", date: dayOpen.date }); setDayOpen(null); }}
+        onEdit={async (t) => {
+          const { data } = await api.get(`/transactions/${t.id}`);
+          setEntry({ mode: "edit", date: dayOpen.date, txn: data });
+          setDayOpen(null);
+        }}
         onResubmit={async (t) => {
           const { data } = await api.get(`/transactions/${t.id}`);
           setEntry({ mode: "resubmit", date: dayOpen.date, txn: data });
           setDayOpen(null);
-        }} />
+        }}
+      />
     </div>
   );
 }

@@ -16,8 +16,14 @@ export const PageHeader = ({ title, subtitle, actions }) => (
   </div>
 );
 
-export const StatCard = ({ label, value, hint, tone, testId, children }) => (
-  <div className="r-card min-w-0 px-3 py-3 sm:px-4 sm:py-3.5 transition-shadow hover:shadow-md">
+export const StatCard = ({ label, value, hint, tone, testId, onClick, active = false, className = "", children }) => (
+  <div
+    onClick={onClick}
+    role={onClick ? "button" : undefined}
+    tabIndex={onClick ? 0 : undefined}
+    onKeyDown={onClick ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } : undefined}
+    className={`r-card min-w-0 px-3 py-3 sm:px-4 sm:py-3.5 transition-all hover:shadow-md ${onClick ? "cursor-pointer select-none" : ""} ${active ? "ring-2 ring-[#B91C1C] bg-[#FEF2F2]/40" : ""} ${className}`}
+  >
     <div className="flex items-center gap-1.5 r-label">
       {tone && <span className={`${tone} st-dot h-1.5 w-1.5 rounded-full`} />}
       {label}

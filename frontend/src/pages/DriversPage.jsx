@@ -64,6 +64,8 @@ export default function DriversPage() {
         res = (a.mobile || "").localeCompare(b.mobile || "");
       } else if (sort.key === "city") {
         res = (a.city || "").localeCompare(b.city || "");
+      } else if (sort.key === "current_vehicle_id") {
+        res = naturalCompare(a.current_vehicle_id, b.current_vehicle_id);
       } else if (sort.key === "joining_date") {
         res = (a.joining_date || "").localeCompare(b.joining_date || "");
       } else if (sort.key === "daily_rent") {
@@ -228,6 +230,7 @@ export default function DriversPage() {
                 <SortTh label="DRIVER NAME" k="name" sort={sort} onSort={setSort} />
                 <SortTh label="PHONE NUMBER" k="mobile" sort={sort} onSort={setSort} />
                 <SortTh label="CITY" k="city" sort={sort} onSort={setSort} />
+                <SortTh label="VEHICLE" k="current_vehicle_id" sort={sort} onSort={setSort} />
                 <SortTh label="JOINING DATE" k="joining_date" sort={sort} onSort={setSort} />
                 <SortTh label="RENT" k="daily_rent" sort={sort} onSort={setSort} />
                 <th></th>
@@ -240,6 +243,18 @@ export default function DriversPage() {
                   <td className="font-medium">{d.name}</td>
                   <td className="font-mono text-xs">{d.mobile}</td>
                   <td>{d.city}</td>
+                  <td>
+                    {d.current_vehicle_id ? (
+                      <div className="leading-tight">
+                        <div className="font-mono text-xs font-semibold text-foreground">{d.current_vehicle_id}</div>
+                        {d.vehicle_no && <div className="font-mono text-[11px] text-muted-foreground">{d.vehicle_no}</div>}
+                      </div>
+                    ) : (
+                      <span className="inline-flex rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-500">
+                        Unassigned
+                      </span>
+                    )}
+                  </td>
                   <td className="font-mono text-xs">{d.joining_date || "—"}</td>
                   <td className="font-semibold">
                     {d.payment_type === "salary" ? (
@@ -277,7 +292,7 @@ export default function DriversPage() {
               ))}
               {!paged.slice.length && (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-muted-foreground">No drivers found</td>
+                  <td colSpan={8} className="py-8 text-center text-muted-foreground">No drivers found</td>
                 </tr>
               )}
             </tbody>

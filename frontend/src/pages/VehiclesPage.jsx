@@ -10,6 +10,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { DriverSearch } from "@/components/DriverSearch";
 import { ImportDialog } from "@/components/ImportDialog";
+import { invalidateVehiclesCache } from "@/components/Vehicles";
 import { api, downloadBlob, errMsg } from "@/lib/api";
 import { useUser } from "@/context/UserContext";
 import { inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
@@ -55,6 +56,7 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
     }
     try {
       const { data } = vehicle ? await api.put(`/vehicles/${vehicle.vehicle_id}`, body) : await api.post("/vehicles", body);
+      invalidateVehiclesCache();
       toast.success(vehicle ? "Vehicle updated" : `Vehicle ${data.vehicle_id} added`);
       onOpenChange(false);
       onSaved();
@@ -118,6 +120,17 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
               </SelectContent>
             </Select>
           </div>
+          <div className="space-y-1 sm:col-span-2">
+            <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">STATUS</Label>
+            <Select value={f.status || "Active"} onValueChange={set("status")}>
+              <SelectTrigger data-testid="vehicle-form-status"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="Active">Active</SelectItem>
+                <SelectItem value="Maintenance">Maintenance</SelectItem>
+                <SelectItem value="Inactive">Inactive</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
           <div className="flex flex-col-reverse gap-2 w425:flex-row w425:items-center w425:justify-between sm:col-span-2 pt-2">
             {vehicle && isAdmin ? (
               <Button
@@ -153,6 +166,7 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
               onClick={async () => {
                 try {
                   await api.delete(`/vehicles/${vehicle.vehicle_id}`);
+                  invalidateVehiclesCache();
                   toast.success(`Vehicle ${vehicle.reg_no} deleted`);
                   setConfirmDelete(false);
                   onOpenChange(false);
@@ -181,6 +195,7 @@ const AssignDriverDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
   const save = async () => {
     try {
       await api.post(`/drivers/${driver.id}/assign-vehicle`, { vehicle_id: vehicle.vehicle_id, reason });
+      invalidateVehiclesCache();
       toast.success(`${vehicle.vehicle_id} assigned to ${driver.name}`);
       onOpenChange(false);
       onSaved();
@@ -416,23 +431,52 @@ export default function VehiclesPage() {
           )}
         </div>
         <div className="overflow-x-auto">
-          <table className="data-table w-full min-w-[700px] whitespace-nowrap" data-testid="vehicles-table">
+          <table className="data-table w-full min-w-[840px] whitespace-nowrap" data-testid="vehicles-table">
             <thead>
               <tr>
                 <SortTh label="VEHICLE ID" k="vehicle_id" sort={sort} onSort={setSort} />
                 <SortTh label="VEHICLE NUMBER" k="reg_no" sort={sort} onSort={setSort} />
                 <SortTh label="VIN NUMBER" k="vin" sort={sort} onSort={setSort} />
                 <SortTh label="CITY" k="city" sort={sort} onSort={setSort} />
+                <th>ASSIGNED DRIVER</th>
+                <th>STATUS</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              {paged.slice.map((v) => (
+              {paged.slice.map((v) => {
+                const isMaintenance = v.status === "Maintenance";
+                const isInactive = v.status === "Inactive";
+                const isRented = v.status === "Active" && !!v.current_driver;
+                return (
                 <tr key={v.vehicle_id} data-testid={`vehicle-row-${v.vehicle_id}`} onClick={() => setEdit(v)} className="cursor-pointer">
                   <td className="font-mono text-xs font-semibold">{v.vehicle_id}</td>
                   <td className="font-mono text-xs font-semibold text-[#17212B]">{v.reg_no}</td>
                   <td className="font-mono text-xs">{v.vin || "—"}</td>
                   <td>{v.city}</td>
+                  <td>
+                    {v.current_driver ? (
+                      <div className="leading-tight">
+                        <div className="text-xs font-medium text-foreground">{v.current_driver.name}</div>
+                        <div className="font-mono text-[11px] text-muted-foreground">{v.current_driver.driver_code}</div>
+                      </div>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    )}
+                  </td>
+                  <td>
+                    <span className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                      isRented
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                        : isMaintenance
+                        ? "border-amber-200 bg-amber-50 text-amber-700"
+                        : isInactive
+                        ? "border-slate-200 bg-slate-100 text-slate-500"
+                        : "border-sky-200 bg-sky-50 text-sky-700"
+                    }`}>
+                      {isRented ? "Rented" : isMaintenance ? "Maintenance" : isInactive ? "Inactive" : "Available"}
+                    </span>
+                  </td>
                   <td className="whitespace-nowrap text-right">
                     <Button size="icon" variant="ghost" className="h-8 w-8" title="Assign driver" onClick={(e) => { e.stopPropagation(); setAssign(v); }} data-testid={`vehicle-assign-${v.vehicle_id}`}>
                       <ArrowLeftRight className="h-4 w-4" />
@@ -447,10 +491,11 @@ export default function VehiclesPage() {
                     )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {!paged.slice.length && (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-muted-foreground">No vehicles found</td>
+                  <td colSpan={7} className="py-8 text-center text-muted-foreground">No vehicles found</td>
                 </tr>
               )}
             </tbody>
@@ -476,6 +521,7 @@ export default function VehiclesPage() {
               onClick={async () => {
                 try {
                   await api.delete(`/vehicles/${toDelete.vehicle_id}`);
+                  invalidateVehiclesCache();
                   toast.success(`Vehicle ${toDelete.reg_no} deleted`);
                   setToDelete(null);
                   load();

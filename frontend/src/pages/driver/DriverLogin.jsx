@@ -1,16 +1,12 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { Zap, Loader2, Smartphone } from "lucide-react";
+import { Loader2, Smartphone } from "lucide-react";
 import { useDriver } from "../../context/DriverAuthContext";
 
-import { useEffect } from "react";
-
 export default function DriverLogin() {
-  const { login, requestOtp, authed, loading: contextLoading } = useDriver();
+  const { login, authed, loading: contextLoading } = useDriver();
   const nav = useNavigate();
-  const [step, setStep] = useState(1);
   const [phone, setPhone] = useState("");
-  const [otp, setOtp] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -19,32 +15,32 @@ export default function DriverLogin() {
   }, [authed, nav]);
 
   if (contextLoading || authed) {
-    return <div className="min-h-screen flex items-center justify-center bg-white"><Loader2 className="w-6 h-6 animate-spin text-red-500" /></div>;
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white">
+        <Loader2 className="w-6 h-6 animate-spin text-red-500" />
+      </div>
+    );
   }
-
-  const handleRequestOtp = async (e) => {
-    e.preventDefault();
-    setError(""); setLoading(true);
-    try { 
-      await requestOtp(phone.replace(/\s+/g, "")); 
-      setStep(2);
-    }
-    catch (e2) {
-      const msg = e2.response?.data?.detail || e2.message || "Failed to send OTP";
-      setError(typeof msg === "string" ? msg : JSON.stringify(msg));
-    }
-    finally { setLoading(false); }
-  };
 
   const handleLogin = async (e) => {
     e.preventDefault();
-    setError(""); setLoading(true);
-    try { 
-      await login(phone.replace(/\s+/g, ""), otp); 
-      nav("/driver"); 
+    setError("");
+    const digits = phone.replace(/\D+/g, "");
+    const cleaned = digits.length >= 10 ? digits.slice(-10) : digits;
+    if (cleaned.length !== 10) {
+      setError("Enter a valid 10-digit registered mobile number");
+      return;
     }
-    catch (e2) { setError(e2.response?.data?.detail || "Login failed"); }
-    finally { setLoading(false); }
+    setLoading(true);
+    try {
+      await login(cleaned);
+      nav("/driver");
+    } catch (e2) {
+      const msg = e2.response?.data?.detail || e2.message || "Login failed";
+      setError(typeof msg === "string" ? msg : JSON.stringify(msg));
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -56,41 +52,41 @@ export default function DriverLogin() {
           <p className="text-slate-500 text-sm mt-1">Your daily EV rental, made simple..</p>
         </div>
 
-        <form onSubmit={step === 1 ? handleRequestOtp : handleLogin} className="space-y-4">
+        <form onSubmit={handleLogin} className="space-y-4">
           <div>
-            <label className="text-xs font-semibold text-slate-500 uppercase tracking-wide">Mobile Number</label>
+            <label htmlFor="driver-phone-input" className="text-xs font-semibold text-slate-500 uppercase tracking-wide">Mobile Number</label>
             <div className="mt-1.5 relative">
               <Smartphone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input value={phone} onChange={(e) => setPhone(e.target.value)} disabled={step === 2} required data-testid="driver-login-phone"
+              <input
+                id="driver-phone-input"
+                name="phone"
+                autoComplete="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                required
+                data-testid="driver-login-phone"
                 type="tel"
                 inputMode="numeric"
-                placeholder="98000 00275"
-                className="w-full h-12 pl-10 pr-3.5 rounded-2xl bg-white border border-slate-200 outline-none focus:border-red-500 transition-colors disabled:bg-slate-50 disabled:text-slate-500" />
+                placeholder="Enter registered 10-digit mobile"
+                className="w-full h-12 pl-10 pr-3.5 rounded-2xl bg-white border border-slate-200 outline-none focus:border-red-500 transition-colors"
+              />
             </div>
           </div>
-          
-          {step === 2 && (
-            <div>
-              <label className="text-xs font-semibold text-slate-500 uppercase tracking-wide">OTP Code</label>
-              <input value={otp} onChange={(e) => setOtp(e.target.value)} type="tel" inputMode="numeric" required data-testid="driver-login-otp"
-                placeholder="6-digit OTP"
-                maxLength={6}
-                className="mt-1.5 w-full h-12 px-3.5 text-center tracking-[0.5em] text-lg rounded-2xl bg-white border border-slate-200 outline-none focus:border-red-500 transition-colors" />
+
+          {error && (
+            <div data-testid="driver-login-error" className="text-sm text-red-600 bg-red-50 rounded-xl px-3 py-2">
+              {error}
             </div>
           )}
-          
-          {error && <div data-testid="driver-login-error" className="text-sm text-red-600 bg-red-50 rounded-xl px-3 py-2">{error}</div>}
-          
-          <button type="submit" disabled={loading} data-testid="driver-login-submit"
-            className="w-full h-12 rounded-2xl bg-red-500 hover:bg-red-600 text-white font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60">
-            {loading && <Loader2 className="w-4 h-4 animate-spin" />} {step === 1 ? "Get OTP" : "Verify & Sign In"}
+
+          <button
+            type="submit"
+            disabled={loading}
+            data-testid="driver-login-submit"
+            className="w-full h-12 rounded-2xl bg-red-500 hover:bg-red-600 text-white font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+          >
+            {loading && <Loader2 className="w-4 h-4 animate-spin" />} Sign In
           </button>
-          
-          {step === 2 && (
-            <button type="button" onClick={() => { setStep(1); setOtp(""); setError(""); }} disabled={loading} className="w-full text-center text-sm font-medium text-slate-500 hover:text-slate-800 transition-colors">
-              Change Mobile Number
-            </button>
-          )}
         </form>
         <p className="text-center text-xs text-slate-400 mt-8">MyEVRental · powered by Route39 EV Rental</p>
       </div>

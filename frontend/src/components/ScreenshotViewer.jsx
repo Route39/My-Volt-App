@@ -1,9 +1,9 @@
 import { useRef, useState } from "react";
-import { Download, Maximize2, ZoomIn, ZoomOut, Shrink, Loader2 } from "lucide-react";
+import { Download, Maximize2, ZoomIn, ZoomOut, Shrink, Loader2, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuthImage } from "@/components/AuthImage";
 
-export const ScreenshotViewer = ({ fileId, filename }) => {
+export const ScreenshotViewer = ({ fileId, filename, method, razorpayPaymentId, razorpayOrderId }) => {
   const url = useAuthImage(fileId);
   const [scale, setScale] = useState(1);
   const box = useRef();
@@ -27,7 +27,24 @@ export const ScreenshotViewer = ({ fileId, filename }) => {
         <Button size="icon" variant="ghost" className="h-8 w-8" disabled={!url || url === "error"} onClick={download} data-testid="screenshot-download"><Download className="h-4 w-4" /></Button>
       </div>
       <div ref={box} className="relative min-h-[420px] flex-1 overflow-auto bg-[#101820] p-4 lg:min-h-[560px]">
-        {!fileId && <div className="grid h-full min-h-[380px] place-items-center text-sm text-muted-foreground">No screenshot attached (cash payment)</div>}
+        {!fileId && method === "Razorpay" && (
+          <div className="grid h-full min-h-[380px] place-items-center p-6 text-center" data-testid="razorpay-verified-card">
+            <div className="max-w-sm rounded-2xl border border-emerald-500/30 bg-emerald-950/40 p-6 text-white shadow-lg">
+              <div className="mx-auto mb-3 grid h-14 w-14 place-items-center rounded-full bg-emerald-500/20 text-emerald-400">
+                <ShieldCheck className="h-7 w-7" />
+              </div>
+              <div className="text-base font-bold">Verified Online Payment (Razorpay)</div>
+              <div className="mt-2 space-y-1 text-xs text-slate-300">
+                {razorpayPaymentId && <div>Payment ID: <span className="font-mono text-white">{razorpayPaymentId}</span></div>}
+                {razorpayOrderId && <div>Order ID: <span className="font-mono text-white">{razorpayOrderId}</span></div>}
+              </div>
+              <div className="mt-3 text-[11px] text-emerald-300/90">
+                Cryptographically verified by Razorpay Gateway — no screenshot required.
+              </div>
+            </div>
+          </div>
+        )}
+        {!fileId && method !== "Razorpay" && <div className="grid h-full min-h-[380px] place-items-center text-sm text-muted-foreground">No screenshot attached (cash payment)</div>}
         {fileId && !url && <div className="grid h-full min-h-[380px] place-items-center"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>}
         {url === "error" && <div className="grid h-full min-h-[380px] place-items-center text-sm text-muted-foreground">Screenshot could not be loaded</div>}
         {url && url !== "error" && (
