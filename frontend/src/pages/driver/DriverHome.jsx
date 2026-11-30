@@ -527,7 +527,7 @@ export default function DriverHome() {
 
       {/* Hero Card */}
       <div className="rounded-[1.5rem] bg-gradient-to-br from-red-700 to-red-950 text-white p-6 shadow-xl relative overflow-hidden" data-testid="rental-card">
-        <div className="absolute right-3 top-3 w-24 h-20 pointer-events-none opacity-85 drop-shadow-xl flex items-center justify-center">
+        <div className="absolute right-4 top-5 w-24 h-20 pointer-events-none opacity-90 drop-shadow-xl flex items-center justify-center">
           <img 
             src={process.env.PUBLIC_URL + "/vehicle-auto.png"} 
             alt="Route39 Electric Auto" 
@@ -536,7 +536,7 @@ export default function DriverHome() {
           />
         </div>
 
-        <div className="flex items-center gap-2 mb-2 relative z-10">
+        <div className="flex items-center gap-2 mb-2 relative z-10 pr-24">
           <Ticket className="w-5 h-5 text-red-200" />
           <span className="text-sm font-medium text-red-100 tracking-wide">
             {rental?.vehicle_reg || "NO VEHICLE ASSIGNED"} 
@@ -544,7 +544,7 @@ export default function DriverHome() {
           </span>
         </div>
         
-        <h2 className="text-4xl font-extrabold tracking-tight mb-1 relative z-10">
+        <h2 className="text-3xl font-extrabold tracking-tight leading-tight mb-1 relative z-10 pr-24">
           {driver?.payment_type === "salary" ? "Salary Basis" : driver?.payment_type === "commission" ? "Commission Basis" : (driver?.package_name || rental?.package_name || "Daily Rent")}
         </h2>
         <p className="text-xs text-red-300 font-bold tracking-widest uppercase mb-3 relative z-10">

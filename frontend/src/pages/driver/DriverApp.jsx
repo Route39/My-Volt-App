@@ -142,7 +142,7 @@ function WeekOffLockScreen({ date }) {
 // One-time notice right after the admin approves (for week-off days that are still ahead)
 
 
-const SUPPORT_PHONE = "+919626499399"; // TODO: support number
+const SUPPORT_PHONE = "+918393943939"; // TODO: support number
 
 function AdminBlockedScreen({ type, reason }) {
   const { logout, refresh } = useDriver();

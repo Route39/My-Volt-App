@@ -257,7 +257,7 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
         </div>
         {isLegacyMonth && (
           <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900" data-testid="payment-legacy-banner">
-            Oct / Nov Historical Mode — No restrictions: UTR, screenshot, vehicle &amp; week-off limits are optional. Saved directly as Paid / Status.
+            Oct / Nov Historical Mode — No restrictions: UTR, screenshot, vehicle &amp; week-off limits are optional. Goes to Accounts for verification.
           </div>
         )}
         {showActionTabs && (

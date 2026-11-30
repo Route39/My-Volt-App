@@ -2279,7 +2279,7 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
                 "file_id": None,
                 "remarks": r["remarks"] or ("EV Issue · Replacement vehicle given" if act == "ev_issue_replacement" else ("Historical entry (Oct/Nov)" if is_legacy else "Bulk Excel upload")),
                 "is_split": False,
-                "status": "approved" if is_legacy else "pending",
+                "status": "pending",
                 "source": "monthly_excel",
                 "submitted_by": user["id"],
                 "submitted_by_name": user["name"],
@@ -2610,7 +2610,7 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
         "city": drv["city"], "payment_date": body.payment_date,
         "amount": body.amount, "utr": utr, "method": body.method, "file_id": body.file_id,
         "remarks": body.remarks.strip() or ("Historical entry (Oct/Nov)" if is_legacy else ""),
-        "is_split": body.is_split, "status": "approved" if is_legacy else "pending",
+        "is_split": body.is_split, "status": "pending",
         "payment_type": ptype, "earnings": body.earnings if (ptype != "rent" and body.earnings) else None, "due_amount": due,
         "submitted_by": user["id"], "submitted_by_name": user["name"], "submitted_at": ts_now,
         "verified_by": user["id"] if is_legacy else None,
@@ -4594,6 +4594,10 @@ async def driver_payments_webhook(request: Request):
 @api.get("/driver/files/{fid}")
 async def driver_file(fid: str, drv=Depends(current_app_driver)):
     rec = await db.files.find_one({"id": fid, "owner_driver_id": drv["id"], "is_deleted": False}, P)
+    if not rec:
+        ids = [x for x in (drv.get("id"), drv.get("driver_code")) if x]
+        if await db.transactions.find_one({"file_id": fid, "driver_id": {"$in": ids}}, {"_id": 1}):
+            rec = await db.files.find_one({"id": fid, "is_deleted": False}, P)
     if not rec:
         raise HTTPException(404, "File not found")
     data, _ = await asyncio.to_thread(storage.get_object, rec["storage_path"])
