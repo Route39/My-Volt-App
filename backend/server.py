@@ -2540,8 +2540,8 @@ async def get_txn_or_404(tid):
 async def validate_payment(method, utr, file_id, exclude_id=None):
     utr = (utr or "").strip().upper()
     utr_k = _utr_key(utr)
-    if len(utr_k) < 6:
-        raise HTTPException(400, "UTR / transaction reference is required (min 6 alphanumeric characters)")
+    if not (12 <= len(utr_k) <= 17):
+        raise HTTPException(400, "UTR must be 12 to 17 letters/digits (e.g. MBX0007EF2B267298)")
     dup = await find_duplicate_utr(utr, exclude_id=exclude_id)
     if dup:
         raise HTTPException(409, _dup_utr_msg(utr, dup))
@@ -2889,8 +2889,8 @@ async def delete_txn(tid: str, user=Depends(require("staff", "accounts", "admin"
 async def update_txn_utr(tid: str, body: UtrUpdateIn, user=Depends(require("staff", "accounts", "admin"))):
     t = await get_txn_or_404(tid)
     new_utr = (body.utr or "").strip().upper()
-    if len(_utr_key(new_utr)) < 6:
-        raise HTTPException(400, "Valid UTR / transaction reference is required (min 6 alphanumeric characters)")
+    if not (12 <= len(_utr_key(new_utr)) <= 17):
+        raise HTTPException(400, "UTR must be 12 to 17 letters/digits (e.g. MBX0007EF2B267298)")
     if new_utr != (t.get("utr") or "").strip().upper():
         dup = await find_duplicate_utr(new_utr, exclude_id=tid)
         if dup:

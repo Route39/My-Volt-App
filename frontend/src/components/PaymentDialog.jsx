@@ -143,8 +143,8 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
     if (submitting || uploading || scanning) return;
     setError("");
     const utrClean = form.utr.trim().replace(/[^A-Za-z0-9]/g, "");
-    if (!isLegacyMonth && utrClean.length < 6) {
-      setError("UTR / transaction reference is required (min 6 alphanumeric characters)");
+    if (!isLegacyMonth && (utrClean.length < 12 || utrClean.length > 17)) {
+      setError("UTR must be 12 to 17 letters/digits (e.g. MBX0007EF2B267298)");
       return;
     }
     const body = {
@@ -435,7 +435,7 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
               UTR / Transaction ref.
               {isLegacyMonth && <span className="font-normal text-muted-foreground"> (optional)</span>}
             </Label>
-            <Input id="utr" required={!isLegacyMonth} value={form.utr} onChange={(e) => setForm((f) => ({ ...f, utr: e.target.value.toUpperCase() }))} placeholder={isLegacyMonth ? "Optional (leave empty if unavailable)" : "e.g. 432198765012"} className="h-11 font-mono" data-testid="payment-utr-input" />
+            <Input id="utr" required={!isLegacyMonth} value={form.utr} maxLength={17} onChange={(e) => setForm((f) => ({ ...f, utr: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 17) }))} placeholder={isLegacyMonth ? "Optional (leave empty if unavailable)" : "e.g. 432198765012"} className="h-11 font-mono" data-testid="payment-utr-input" />
             {(!isLegacyMonth || form.utr.trim().length > 0) && (
               <UtrStatusLine utr={form.utr} status={utrCheck} testId="payment-utr-status" />
             )}
