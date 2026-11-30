@@ -3510,11 +3510,10 @@ async def _driver_account(drv):
     start = date.fromisoformat(rent_start(drv)) if (drv.get("rent_start_date") or drv.get("handover_date") or join) else today
     if join_free and join:
         start = max(start, date.fromisoformat(join) + timedelta(days=1))
-    if today_str >= launch_date_str:
-        try:
-            start = max(start, date.fromisoformat(launch_date_str))
-        except ValueError:
-            pass
+    try:
+        start = max(start, date.fromisoformat(launch_date_str))
+    except ValueError:
+        pass
     free = set(drv.get("rent_free_dates") or [])
     if join_free and join:
         free.add(join)
