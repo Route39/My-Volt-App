@@ -92,6 +92,23 @@ export default function DriverWeekOff() {
     } finally { setBusy(false); }
   };
 
+  const cancelDates = async (dates) => {
+    if (!dates.length || busy) return;
+    const label = dates.length === 1 ? dates[0] : `all ${dates.length} upcoming week-offs`;
+    if (!window.confirm(`Cancel week-off for ${label}?`)) return;
+    setBusy(true);
+    setMsg({ type: "", text: "" });
+    try {
+      await dapi.post("/driver/week-off/cancel", { dates });
+      setSel([]);
+      setMsg({ type: "ok", text: dates.length === 1 ? "Week-off cancelled." : "All selected week-offs cancelled." });
+      await load();
+    } catch (e) {
+      setMsg({ type: "error", text: e.response?.data?.detail || "Failed to cancel week-off" });
+    } finally { setBusy(false); }
+  };
+  const cancellable = info.cancellable_dates || [];
+
   return (
     <div className="p-5" data-testid="driver-week-off">
       <h1 className="text-xl font-extrabold text-slate-900 flex items-center gap-2">
@@ -138,6 +155,27 @@ export default function DriverWeekOff() {
           className="mt-2 w-full h-11 rounded-2xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 transition-colors">
           Cancel editing
         </button>
+      )}
+
+      {cancellable.length > 0 && (
+        <div className="mt-6" data-testid="week-off-cancel-list">
+          <div className="flex items-center justify-between mb-2">
+            <div className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Upcoming week-offs</div>
+            {cancellable.length > 1 && (
+              <button onClick={() => cancelDates(cancellable)} disabled={busy} data-testid="cancel-all-week-off"
+                className="text-[11px] font-bold px-2 py-0.5 rounded-md border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50">Cancel all</button>
+            )}
+          </div>
+          <div className="space-y-2">
+            {cancellable.map((d) => (
+              <div key={d} className="flex items-center justify-between rounded-xl bg-white border border-slate-100 px-3 py-2.5">
+                <span className="text-sm font-medium text-slate-700">{d}</span>
+                <button onClick={() => cancelDates([d])} disabled={busy} data-testid={`cancel-week-off-${d}`}
+                  className="text-[11px] font-bold px-2 py-0.5 rounded-md border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50">Cancel</button>
+              </div>
+            ))}
+          </div>
+        </div>
       )}
 
       {(info.requests || []).length > 0 && (

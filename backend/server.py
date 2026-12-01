@@ -4761,6 +4761,7 @@ async def driver_week_off(month: Optional[str] = None, drv=Depends(current_app_d
     taken = sorted(k for k, v in (full.get("day_statuses") or {}).items()
                    if k.startswith(month) and v.get("type") == "week_off")
     taken_set = set(taken)
+    cancellable = [k for k in taken if k >= today_iso and ((full.get("day_statuses") or {}).get(k) or {}).get("marked_by") == drv["id"]]
     clean = []
     for r in reqs:
         if r.get("status") == "approved":
@@ -4770,7 +4771,7 @@ async def driver_week_off(month: Optional[str] = None, drv=Depends(current_app_d
         clean.append(r)
     reqs = clean
     return {
-        "today": today_iso, "month": month, "months_allowed": [cur, nxt], "max_days": 3, "taken_dates": taken,
+        "today": today_iso, "month": month, "months_allowed": [cur, nxt], "max_days": 3, "taken_dates": taken, "cancellable_dates": cancellable,
         "leave_dates": sorted(x for x in (drv.get("paid_leaves") or []) if x.startswith(month)),
         "pending_dates": sorted({x for r in reqs if r.get("status") == "pending" for x in r.get("dates", [])}),
         "requests": reqs,
@@ -4830,6 +4831,38 @@ async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
     await db.week_off_requests.insert_one(doc)
     doc.pop("_id", None)
     return {"ok": True, "request": doc}
+
+
+@api.post("/driver/week-off/cancel")
+async def driver_cancel_week_off(body: dict, drv=Depends(current_app_driver)):
+    """Cancel one, several or all of the driver's own upcoming week-offs (today or later)."""
+    today_iso = today_ist().isoformat()
+    dates = sorted(set(body.get("dates") or []))
+    if not dates:
+        raise HTTPException(400, "Select at least one week-off to cancel")
+    full = await db.drivers.find_one({"id": drv["id"]}, P) or drv
+    ds_all = full.get("day_statuses") or {}
+    for d in dates:
+        e = ds_all.get(d)
+        if not e or e.get("type") != "week_off":
+            raise HTTPException(400, f"{d} is not a week-off")
+        if e.get("marked_by") != drv["id"]:
+            raise HTTPException(403, f"{d} was marked by the office and cannot be cancelled here")
+        if d < today_iso:
+            raise HTTPException(400, f"{d} is in the past and cannot be cancelled")
+    await db.drivers.update_one({"id": drv["id"]}, {
+        "$unset": {f"day_statuses.{d}": "" for d in dates},
+        "$pull": {"rent_free_dates": {"$in": dates}, "week_off_dates": {"$in": dates}},
+    })
+    for r in await db.week_off_requests.find({"driver_id": drv["id"], "dates": {"$in": dates}}, P).to_list(500):
+        left = [x for x in r.get("dates", []) if x not in dates]
+        if left:
+            await db.week_off_requests.update_one({"id": r["id"]}, {"$set": {"dates": left}})
+        else:
+            await db.week_off_requests.delete_one({"id": r["id"]})
+    await audit({"id": drv["id"], "name": full.get("name") or "Driver", "role": "driver"},
+                "Week-off cancelled by driver", "driver", drv["id"], ",".join(dates), None, drv["id"])
+    return {"ok": True, "cancelled": dates}
 
 
 @api.put("/driver/week-off/{rid}")
