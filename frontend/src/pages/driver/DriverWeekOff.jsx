@@ -66,7 +66,7 @@ export default function DriverWeekOff() {
     if (maxPick === 0) return true;
     const k = toKey(day);
     if (k < info.today || !(info.months_allowed || [info.today.slice(0, 7)]).includes(k.slice(0, 7))) return true;
-    if (k === info.today && info.today_rent_paid) return true;
+    if (k === info.today && (info.today_rent_paid || info.today_trip_started)) return true;
     if ((info.leave_dates || []).includes(k)) return true;   // already a paid leave day
     return used.has(k);
   };
@@ -118,6 +118,10 @@ export default function DriverWeekOff() {
       <p className="text-xs text-slate-400 mt-1">
         You can pick up to {maxPick} more day{maxPick === 1 ? "" : "s"} this month (maximum {info.max_days} per month).
         {info.today_rent_paid ? " Today's rent is already paid, so today cannot be selected." : ""}
+        {info.today_trip_started ? " A trip is already recorded today, so today cannot be marked as week-off." : ""}
+      </p>
+      <p className="text-[11px] text-slate-400 mt-1">
+        Week-offs can only be cancelled before the day begins (tomorrow or later). Today&apos;s and past week-offs are locked.
       </p>
       {info.rent_pending && (
         <div className="mt-3 rounded-xl bg-red-50 border border-red-100 px-3 py-2 text-xs font-semibold text-red-600" data-testid="week-off-rent-pending">

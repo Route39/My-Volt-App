@@ -4892,6 +4892,9 @@ async def driver_odometer_image_delete(image_id: str, drv=Depends(current_app_dr
 @api.post("/driver/odometer")
 async def driver_odometer_submit(photo: UploadFile = File(None), reading: Optional[int] = Form(None), drv=Depends(current_app_driver)):
     today = today_ist().isoformat()
+    today_status = (drv.get("day_statuses") or {}).get(today)
+    if today_status and today_status.get("no_ride"):
+        raise HTTPException(400, "Today is marked as Week-off / No-Ride on your calendar. You cannot start a trip today.")
     fid = None
     if photo:
         data = await photo.read()
@@ -4925,7 +4928,9 @@ async def driver_week_off(month: Optional[str] = None, drv=Depends(current_app_d
     taken = sorted(k for k, v in (full.get("day_statuses") or {}).items()
                    if k.startswith(month) and v.get("type") == "week_off")
     taken_set = set(taken)
-    cancellable = [k for k in taken if k >= today_iso and ((full.get("day_statuses") or {}).get(k) or {}).get("marked_by") == drv["id"]]
+    cancellable = [k for k in taken if k > today_iso and ((full.get("day_statuses") or {}).get(k) or {}).get("marked_by") == drv["id"]]
+    today_trip_started = bool(full.get("last_odometer_date") == today_iso or full.get("active_trip_id"))
+    today_rent_paid = bool(await db.transactions.find_one({"driver_id": drv["id"], "payment_date": today_iso, "status": {"$ne": "rejected"}}))
     clean = []
     for r in reqs:
         if r.get("status") == "approved":
@@ -4936,6 +4941,7 @@ async def driver_week_off(month: Optional[str] = None, drv=Depends(current_app_d
     reqs = clean
     return {
         "today": today_iso, "month": month, "months_allowed": [cur, nxt], "max_days": 3, "taken_dates": taken, "cancellable_dates": cancellable,
+        "today_trip_started": today_trip_started, "today_rent_paid": today_rent_paid,
         "leave_dates": sorted(x for x in (drv.get("paid_leaves") or []) if x.startswith(month)),
         "pending_dates": sorted({x for r in reqs if r.get("status") == "pending" for x in r.get("dates", [])}),
         "requests": reqs,
@@ -4971,6 +4977,8 @@ async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
         new_dates += add
     if not new_dates:
         raise HTTPException(400, "Selected date(s) are already marked as week off")
+    if today_iso in new_dates and (full.get("last_odometer_date") == today_iso or full.get("active_trip_id")):
+        raise HTTPException(400, "You have already started or recorded a trip today, so today cannot be marked as a week-off.")
     for d in new_dates:
         if d in day_statuses:
             raise HTTPException(400, f"{d} is already marked on the calendar")
@@ -4999,7 +5007,7 @@ async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
 
 @api.post("/driver/week-off/cancel")
 async def driver_cancel_week_off(body: dict, drv=Depends(current_app_driver)):
-    """Cancel one, several or all of the driver's own upcoming week-offs (today or later)."""
+    """Cancel one, several or all of the driver's own upcoming week-offs (strictly future: tomorrow or later)."""
     today_iso = today_ist().isoformat()
     dates = sorted(set(body.get("dates") or []))
     if not dates:
@@ -5012,8 +5020,8 @@ async def driver_cancel_week_off(body: dict, drv=Depends(current_app_driver)):
             raise HTTPException(400, f"{d} is not a week-off")
         if e.get("marked_by") != drv["id"]:
             raise HTTPException(403, f"{d} was marked by the office and cannot be cancelled here")
-        if d < today_iso:
-            raise HTTPException(400, f"{d} is in the past and cannot be cancelled")
+        if d <= today_iso:
+            raise HTTPException(400, f"{d} has already started or passed and cannot be cancelled. Contact Route39 office.")
     await db.drivers.update_one({"id": drv["id"]}, {
         "$unset": {f"day_statuses.{d}": "" for d in dates},
         "$pull": {"rent_free_dates": {"$in": dates}, "week_off_dates": {"$in": dates}},
@@ -5031,8 +5039,16 @@ async def driver_cancel_week_off(body: dict, drv=Depends(current_app_driver)):
 
 @api.put("/driver/week-off/{rid}")
 async def driver_edit_week_off(rid: str, body: dict, drv=Depends(current_app_driver)):
+    today_iso = today_ist().isoformat()
     dates = sorted(set(body.get("dates") or []))
-    await db.week_off_requests.update_one({"id": rid, "driver_id": drv["id"], "status": "pending"}, {"$set": {"dates": dates}})
+    if any(d <= today_iso for d in dates):
+        raise HTTPException(400, "Today's and past dates cannot be edited or cancelled once the day starts.")
+    res = await db.week_off_requests.update_one(
+        {"id": rid, "driver_id": drv["id"], "status": "pending"},
+        {"$set": {"dates": dates}},
+    )
+    if res.matched_count == 0:
+        raise HTTPException(400, "Only pending week-off requests can be edited")
     return {"ok": True}
 
 
