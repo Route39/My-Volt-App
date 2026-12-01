@@ -125,7 +125,7 @@ export default function DriverWeekOff() {
         </div>
       )}
 
-      <div className="mt-3 flex justify-center rounded-2xl bg-white border border-slate-100 py-2">
+      <div className="mt-3 rounded-2xl bg-white border border-slate-100 p-2 shadow-sm">
         <Calendar
           mode="multiple"
           selected={sel}
@@ -137,13 +137,30 @@ export default function DriverWeekOff() {
           fromMonth={toDate((info.months_allowed?.[0] || info.today.slice(0, 7)) + "-01")}
           toMonth={toDate((info.months_allowed?.[1] || info.today.slice(0, 7)) + "-01")}
           showOutsideDays={false}
+          className="w-full p-3"
+          classNames={{
+            months: "w-full",
+            month: "w-full space-y-4",
+            caption: "flex justify-center pt-1 relative items-center",
+            caption_label: "text-base font-bold text-slate-900",
+            head_cell: "text-slate-400 font-semibold text-xs text-center w-full py-1",
+            cell: "h-10 w-full relative p-0 text-center text-sm flex items-center justify-center",
+            day: "h-9 w-9 p-0 font-medium rounded-xl hover:bg-slate-100 transition-colors aria-selected:opacity-100",
+            day_selected: "bg-red-600 text-white hover:bg-red-700 hover:text-white focus:bg-red-600 focus:text-white rounded-xl font-bold",
+            day_today: "ring-1 ring-red-400 bg-red-50 text-red-700 font-bold rounded-xl",
+          }}
           modifiers={{ pending: otherPending.map(toDate), taken: (info.taken_dates || []).map(toDate) }}
-          modifiersClassNames={{ pending: "bg-amber-100 text-amber-700 rounded-md", taken: "bg-red-100 text-red-700 rounded-md" }}
+          modifiersClassNames={{ pending: "bg-amber-100 text-amber-700 rounded-xl", taken: "bg-red-100 text-red-700 rounded-xl" }}
         />
+        <div className="flex items-center justify-center gap-4 border-t border-slate-100 pt-2.5 pb-1 text-[11px] font-medium text-slate-500">
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-red-50 ring-1 ring-red-400 inline-block" />Today</span>
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-red-600 inline-block" />Selected</span>
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-red-100 border border-red-200 inline-block" />Applied</span>
+        </div>
       </div>
 
       {msg.text && (
-        <div className={`text-xs font-semibold mt-3 text-center ${msg.type === "ok" ? "text-red-600" : "text-red-600"}`}>{msg.text}</div>
+        <div className={`text-xs font-semibold mt-3 text-center ${msg.type === "ok" ? "text-emerald-600" : "text-red-600"}`}>{msg.text}</div>
       )}
 
       <button onClick={apply} disabled={busy || (!sel.length && !editId) || info.rent_pending} data-testid="apply-week-off-btn"
