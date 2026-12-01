@@ -924,6 +924,8 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false, select
     ? "Pay Today's Commission"
     : isTodayFree
     ? "No Rent Required Today"
+    : (account?.unpaid_dates || []).length > 1
+    ? "Pay Pending Rent"
     : "Pay Today's Daily Rent";
 
   const dailyAmount = isSalary || isCommission
@@ -942,6 +944,9 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false, select
     { label: "Plan", value: "Salary Basis" },
   ] : selectedDay ? [
     { label: `Rent for ${fmtToday}`, value: inr(dailyAmount), strong: true }
+  ] : (!isTodayFree && (account?.unpaid_dates || []).length > 1) ? [
+    ...(account.unpaid_dates).map((d) => ({ label: `Rent for ${d}`, value: inr((account.rent_by_date || {})[d] || 0) })),
+    { label: "Total Payable", value: inr(account?.rent_due || 0), strong: true },
   ] : [
     { label: isTodayFree ? `Today (${fmtToday}) - Free Rent Day` : `Today's Daily Rent (${fmtToday})`, value: isTodayFree ? "₹0 (Waived)" : inr(dailyAmount), strong: true }
   ];

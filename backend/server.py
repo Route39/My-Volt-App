@@ -3602,12 +3602,17 @@ async def _driver_account(drv):
         today_paid_amt = paid.get(today_str, 0.0)
         today_short = max(round(today_due - today_paid_amt, 2), 0.0) if not today_is_free else 0.0
         today_paid = today_is_free or (today_short <= 0.0)
-        app_rent_due = today_short
-        app_unpaid_dates = [today_str] if today_short > 0 else []
-        app_rent_by_date = {today_str: today_short} if today_short > 0 else {}
+        # Rent basis: every unpaid day from the Dec 1 launch up to today is asked together
+        # (missed yesterday + today). Days already paid / submitted (by the driver OR uploaded by
+        # staff with a UTR + screenshot) are skipped; rejected ones are asked again.
+        app_rent_by_date = {d: v for d, v in sorted(by_date.items()) if v > 0 and d <= today_str and d not in free}
+        if today_short > 0 and today_str not in app_rent_by_date and not today_is_free:
+            app_rent_by_date[today_str] = today_short
+        app_unpaid_dates = sorted(app_rent_by_date)
+        app_rent_due = round(sum(app_rent_by_date.values()), 2)
 
     return {
-        "status": "blocked" if drv.get("status") == "Suspended" else ("overdue" if not today_paid else "active"),
+        "status": "blocked" if drv.get("status") == "Suspended" else ("overdue" if (not today_paid or (app_rent_due > 0 and ptype == "rent")) else "active"),
         "payment_type": ptype,
         "scheme_label": "Salary Basis" if ptype == "salary" else ("Commission Basis" if ptype == "commission" else "Rental Basis"),
         "salary": float(drv.get("salary") or 0.0),
