@@ -4804,6 +4804,8 @@ async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
         if len(used) + len(add) > 3:
             raise HTTPException(400, f"Week off limit reached for {mon}: maximum 3 per month ({len(used)} already used).")
         new_dates += add
+    if not new_dates:
+        raise HTTPException(400, "Selected date(s) are already marked as week off")
     for d in new_dates:
         if d in day_statuses:
             raise HTTPException(400, f"{d} is already marked on the calendar")
@@ -4822,8 +4824,8 @@ async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
         })
     doc = {
         "id": f"wo_{uuid.uuid4().hex[:12]}",
-        "driver_id": drv["id"], "month": dates[0][:7],
-        "dates": dates, "status": "approved", "auto_marked": True, "created_at": now,
+        "driver_id": drv["id"], "month": new_dates[0][:7],
+        "dates": new_dates, "status": "approved", "auto_marked": True, "created_at": now,
     }
     await db.week_off_requests.insert_one(doc)
     doc.pop("_id", None)
