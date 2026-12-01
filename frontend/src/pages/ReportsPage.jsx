@@ -22,7 +22,10 @@ const REPORTS = [
   { id: "rejected", label: "Rejected Payments", desc: "With reason and submitting staff" },
   { id: "driver_history", label: "Driver Payment History", desc: "Full history for one driver" },
   { id: "staff_performance", label: "Staff Performance", desc: "Entries, approvals, delays per staff" },
+  { id: "app_usage", label: "Driver App Usage", desc: "Who logged in, active / inactive, rent due, KYC" },
+  { id: "pending_drivers", label: "Drivers With Pending Payments", desc: "Name, mobile, unpaid dates, amount due" },
 ];
+const NO_DATE_REPORTS = ["staff_performance", "app_usage", "pending_drivers"];
 
 const Cell = ({ v, col }) => (typeof v === "number" && /₹/.test(col) ? inr(v) : v ?? "—");
 
@@ -69,7 +72,7 @@ const ReportBuilder = () => {
       </div>
       <div className="r-card min-w-0 space-y-3 p-3 sm:p-4">
         <div className="flex flex-wrap items-end gap-3">
-          {kind === "daily" ? (
+          {NO_DATE_REPORTS.includes(kind) ? null : kind === "daily" ? (
             <div className="space-y-1"><Label className="text-xs">Date</Label><DateField value={p.date} onChange={(v) => v && setP({ ...p, date: v })} testId="report-date" /></div>
           ) : (
             <>

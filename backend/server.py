@@ -3085,6 +3085,65 @@ async def build_report(kind, report_date, driver_id, date_from, date_to, city=""
                          sum(1 for t in mine if t["status"] == "rejected"), delayed])
         return "Staff Performance", ["Staff", "Transactions Entered", "Total Amount (₹)", "Pending Verification",
                                      "Approved", "Rejected", f"Delayed (> {settings['delayed_days']} day)"], rows
+    if kind in ("app_usage", "pending_drivers"):
+        dq: dict[str, Any] = {}
+        cq = city_query_filter(city)
+        if cq:
+            dq["city"] = cq
+        drivers = await db.drivers.find(dq, P).sort("name", 1).to_list(20000)
+        pend_by = {}
+        for t in await db.transactions.find({"status": "pending"}, {"_id": 0, "driver_id": 1, "amount": 1}).to_list(50000):
+            e = pend_by.setdefault(t["driver_id"], [0, 0.0])
+            e[0] += 1
+            e[1] += float(t.get("amount") or 0)
+        now_dt = datetime.now(IST)
+        rows, n_login, n_active, n_never, n_due = [], 0, 0, 0, 0
+        for d in drivers:
+            ll = d.get("last_app_login")
+            last_dt = None
+            if ll:
+                try:
+                    last_dt = datetime.fromisoformat(ll).astimezone(IST)
+                except Exception:
+                    last_dt = None
+            days = (now_dt.date() - last_dt.date()).days if last_dt else None
+            if last_dt is None:
+                activity = "Never logged in"
+                n_never += 1
+            else:
+                n_login += 1
+                if days <= 2:
+                    activity, n_active = "Active (last 2 days)", n_active + 1
+                elif days <= 7:
+                    activity = "Low activity (3-7 days)"
+                else:
+                    activity = "Inactive (7+ days)"
+            try:
+                acct = await _driver_account(d)
+            except Exception:
+                acct = {}
+            due_amt = float(acct.get("rent_due") or 0)
+            due_dates = acct.get("unpaid_dates") or []
+            if due_amt > 0:
+                n_due += 1
+            pv = pend_by.get(d["id"], [0, 0.0])
+            row = [d.get("name"), d.get("driver_code"), d.get("mobile"), d.get("city"),
+                   d.get("current_vehicle_id") or d.get("vehicle_no") or "—", d.get("status"),
+                   d.get("payment_type") or "rent", d.get("joining_date"),
+                   "Yes" if last_dt else "No", last_dt.strftime("%d %b %Y %H:%M") if last_dt else "—",
+                   days if days is not None else "—", activity,
+                   d.get("app_kyc_status") or d.get("kyc_status") or "—",
+                   due_amt, ", ".join(due_dates) if due_dates else "—", pv[0], pv[1]]
+            if kind == "pending_drivers" and due_amt <= 0 and pv[0] == 0:
+                continue
+            rows.append(row)
+        cols = ["Driver", "Driver ID", "Mobile", "City", "Vehicle", "Driver Status", "Payment Type", "Joining Date",
+                "Logged In App", "Last App Login (IST)", "Days Since Login", "App Activity", "KYC",
+                "Rent Due (₹)", "Unpaid Dates", "Payments Pending Verification", "Pending Verification Amount (₹)"]
+        if kind == "pending_drivers":
+            return (f"Drivers With Pending Payments – {len(rows)} of {len(drivers)} drivers", cols, rows)
+        return (f"Driver App Usage – Total {len(drivers)} · Logged in {n_login} · Active (2d) {n_active} · "
+                f"Never logged in {n_never} · With rent due {n_due}", cols, rows)
     raise HTTPException(404, "Unknown report")
 
 
