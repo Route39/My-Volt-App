@@ -19,16 +19,17 @@ export default function DriverWeekOff() {
   const [sel, setSel] = useState([]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState({ type: "", text: "" });
+  const [month, setMonth] = useState(null);
   const [editId, setEditId] = useState(null);   // id of the pending request being edited
 
   const load = useCallback(async () => {
     try {
-      const { data } = await dapi.get("/driver/week-off");
+      const { data } = await dapi.get("/driver/week-off", { params: month ? { month } : {} });
       setInfo(data);
     } catch (e) {
       setMsg({ type: "error", text: e.response?.data?.detail || "Failed to load week-off details" });
     }
-  }, []);
+  }, [month]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -64,7 +65,7 @@ export default function DriverWeekOff() {
     if (info.rent_pending) return true;   // rent pending up to yesterday: calendar stays disabled
     if (maxPick === 0) return true;
     const k = toKey(day);
-    if (k < info.today || k.slice(0, 7) !== info.today.slice(0, 7)) return true;
+    if (k < info.today || !(info.months_allowed || [info.today.slice(0, 7)]).includes(k.slice(0, 7))) return true;
     if (k === info.today && info.today_rent_paid) return true;
     if ((info.leave_dates || []).includes(k)) return true;   // already a paid leave day
     return used.has(k);
@@ -82,7 +83,7 @@ export default function DriverWeekOff() {
         setMsg({ type: "ok", text: dates.length ? "Week-off request updated. Waiting for admin approval." : "Week-off request cancelled." });
       } else {
         await dapi.post("/driver/week-off", { dates });
-        setMsg({ type: "ok", text: "Week-off request sent. Waiting for admin approval." });
+        setMsg({ type: "ok", text: "Week-off applied and marked on the calendar." });
       }
       setSel([]);
       await load();
@@ -114,9 +115,10 @@ export default function DriverWeekOff() {
           onSelect={(v) => setSel(v || [])}
           max={maxPick || undefined}
           disabled={isDisabled}
-          defaultMonth={toDate(info.today)}
-          fromMonth={toDate(info.today)}
-          toMonth={toDate(info.today)}
+          month={toDate((info.month || info.today.slice(0, 7)) + "-01")}
+          onMonthChange={(d) => { setMonth(toKey(d).slice(0, 7)); setSel([]); }}
+          fromMonth={toDate((info.months_allowed?.[0] || info.today.slice(0, 7)) + "-01")}
+          toMonth={toDate((info.months_allowed?.[1] || info.today.slice(0, 7)) + "-01")}
           showOutsideDays={false}
           modifiers={{ pending: otherPending.map(toDate), taken: (info.taken_dates || []).map(toDate) }}
           modifiersClassNames={{ pending: "bg-amber-100 text-amber-700 rounded-md", taken: "bg-red-100 text-red-700 rounded-md" }}

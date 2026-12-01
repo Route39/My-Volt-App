@@ -1630,7 +1630,7 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
             reason = free_reason
         elif not is_legacy and ds < rs and not is_joining_free:
             disabled, reason = True, "Before rent start date"
-        elif not is_legacy and d > today and not settings["allow_future_dates"] and not day_txns:
+        elif not is_legacy and d > today and not settings["allow_future_dates"] and not day_txns and not (ds_info and ds_info.get("type") == "week_off"):
             disabled, reason = True, "Future date"
         days.append({
             "date": ds, "status": status, "disabled": disabled, "reason": reason,
@@ -4750,13 +4750,27 @@ async def driver_odometer_submit(photo: UploadFile = File(None), reading: Option
 
 
 @api.get("/driver/week-off")
-async def driver_week_off(drv=Depends(current_app_driver)):
+async def driver_week_off(month: Optional[str] = None, drv=Depends(current_app_driver)):
     today_iso = today_ist().isoformat()
-    month = today_iso[:7]
+    cur = today_iso[:7]
+    y, m = int(cur[:4]), int(cur[5:7])
+    nxt = f"{y + (m == 12)}-{m % 12 + 1:02d}"
+    month = month if month in (cur, nxt) else cur
     reqs = await db.week_off_requests.find({"driver_id": drv["id"], "month": month}, P).sort("created_at", -1).to_list(100)
-    taken = sorted(x for x in (drv.get("week_off_dates") or []) if x.startswith(month))
+    full = await db.drivers.find_one({"id": drv["id"]}, P) or drv
+    taken = sorted(k for k, v in (full.get("day_statuses") or {}).items()
+                   if k.startswith(month) and v.get("type") == "week_off")
+    taken_set = set(taken)
+    clean = []
+    for r in reqs:
+        if r.get("status") == "approved":
+            r["dates"] = [x for x in r.get("dates", []) if x in taken_set]
+            if not r["dates"]:
+                continue
+        clean.append(r)
+    reqs = clean
     return {
-        "today": today_iso, "max_days": 4, "taken_dates": taken,
+        "today": today_iso, "month": month, "months_allowed": [cur, nxt], "max_days": 3, "taken_dates": taken,
         "leave_dates": sorted(x for x in (drv.get("paid_leaves") or []) if x.startswith(month)),
         "pending_dates": sorted({x for r in reqs if r.get("status") == "pending" for x in r.get("dates", [])}),
         "requests": reqs,
@@ -4766,14 +4780,50 @@ async def driver_week_off(drv=Depends(current_app_driver)):
 @api.post("/driver/week-off")
 async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
     today_iso = today_ist().isoformat()
-    month = today_iso[:7]
+    cur = today_iso[:7]
+    y, m = int(cur[:4]), int(cur[5:7])
+    nxt = f"{y + (m == 12)}-{m % 12 + 1:02d}"
     dates = sorted(set(body.get("dates") or []))
     if not dates:
         raise HTTPException(400, "Select at least one date")
+    for d in dates:
+        try:
+            date.fromisoformat(d)
+        except ValueError:
+            raise HTTPException(400, f"Invalid date: {d}")
+        if d[:7] not in (cur, nxt):
+            raise HTTPException(400, "Week-off can be applied only for this month or next month")
+        if d < today_iso:
+            raise HTTPException(400, "Past dates are not allowed")
+    full = await db.drivers.find_one({"id": drv["id"]}, P) or drv
+    day_statuses = full.get("day_statuses") or {}
+    new_dates = []
+    for mon in sorted({d[:7] for d in dates}):
+        used = {k for k, v in day_statuses.items() if k.startswith(mon) and v.get("type") == "week_off"}
+        add = [d for d in dates if d[:7] == mon and d not in used]
+        if len(used) + len(add) > 3:
+            raise HTTPException(400, f"Week off limit reached for {mon}: maximum 3 per month ({len(used)} already used).")
+        new_dates += add
+    for d in new_dates:
+        if d in day_statuses:
+            raise HTTPException(400, f"{d} is already marked on the calendar")
+        if await db.transactions.find_one({"driver_id": drv["id"], "payment_date": d, "status": {"$ne": "rejected"}}):
+            raise HTTPException(400, f"A payment is already recorded for {d}")
+    now = now_iso()
+    for d in new_dates:
+        entry = {
+            "type": "week_off", "replacement_given": None, "replacement_vehicle_id": None,
+            "reason": "Week Off (applied by driver)", "no_ride": True,
+            "marked_by": drv["id"], "marked_by_name": full.get("name") or "Driver", "marked_at": now,
+        }
+        await db.drivers.update_one({"id": drv["id"]}, {
+            "$set": {f"day_statuses.{d}": entry},
+            "$addToSet": {"rent_free_dates": d, "week_off_dates": d},
+        })
     doc = {
         "id": f"wo_{uuid.uuid4().hex[:12]}",
-        "driver_id": drv["id"], "month": month,
-        "dates": dates, "status": "pending", "created_at": now_iso(),
+        "driver_id": drv["id"], "month": dates[0][:7],
+        "dates": dates, "status": "approved", "auto_marked": True, "created_at": now,
     }
     await db.week_off_requests.insert_one(doc)
     doc.pop("_id", None)
