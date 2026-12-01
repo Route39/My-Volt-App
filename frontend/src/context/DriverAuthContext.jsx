@@ -33,8 +33,13 @@ export function DriverAuthProvider({ children }) {
 
   useEffect(() => { refresh(); }, [refresh]);
 
-  const login = async (phone) => {
-    const { data } = await dapi.post("/driver/auth/login", { phone });
+  const requestOtp = async (phone) => {
+    const { data } = await dapi.post("/driver/auth/request-otp", { phone });
+    return data;
+  };
+
+  const login = async (phone, otp) => {
+    const { data } = await dapi.post("/driver/auth/login", { phone, otp });
     if (data.token) {
       await Preferences.set({ key: 'driver_token', value: data.token });
     }
@@ -50,7 +55,7 @@ export function DriverAuthProvider({ children }) {
   };
 
   return (
-    <Ctx.Provider value={{ data, authed, loading, login, logout, refresh }}>
+    <Ctx.Provider value={{ data, authed, loading, login, requestOtp, logout, refresh }}>
       {children}
     </Ctx.Provider>
   );

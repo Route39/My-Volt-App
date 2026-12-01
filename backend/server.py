@@ -3467,14 +3467,19 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
                        "vehicles_active": sum(1 for v in all_vehicles if v.get("status") == "Active"),
                        "pending_txns": await db.transactions.count_documents({"status": "pending"})},
             "by_city": by_city}
-# ================== DRIVER APP (direct mobile login) ==================
+# ================== DRIVER APP (mobile OTP login) ==================
 # Drivers created in MyVolt (db.drivers, matched by 10-digit mobile) log into
-# the driver app directly with their registered 10-digit mobile number.
-# Driver tokens carry type "driver_access" and a driver id (R39-DRV-...),
-# so they never open admin APIs.
+# the driver app with mobile + SMS OTP. Driver tokens carry type "driver_access"
+# and a driver id (R39-DRV-...), so they never open admin APIs.
+import secrets as _secrets
+import requests as _requests
 from fastapi import Request as _Request
 
 DRIVER_TOKEN_DAYS = 365
+REVIEWER_PHONES = {"9999999999", "9800000275", "9845012301"}
+REVIEWER_OTP = "123456"
+OTP_TTL_SECONDS = 300
+OTP_RESEND_COOLDOWN_SECONDS = 30
 
 
 def _driver_mobile(raw):
@@ -3514,26 +3519,104 @@ async def current_app_driver(request: _Request):
     return drv
 
 
-class DriverMobileLogin(BaseModel):
+def _send_otp_sms(mobile, otp):
+    api_id = os.environ.get("BULKSMSPLANS_API_ID")
+    if not api_id:
+        logger.warning("BULKSMSPLANS_API_ID not set; OTP SMS not sent")
+        return
+    params = {
+        "api_id": api_id,
+        "api_password": os.environ.get("BULKSMSPLANS_API_PASSWORD"),
+        "sms_type": "Transactional",
+        "sms_encoding": "text",
+        "sender": os.environ.get("BULKSMSPLANS_SENDER_ID", "ROUTEX"),
+        "number": mobile,
+        "message": f"Your Route39 app verification OTP is {otp}. Keep it confidential for your security.",
+        "template_id": os.environ.get("BULKSMSPLANS_TEMPLATE_ID", ""),
+    }
+    try:
+        res = _requests.post("https://bulksmsplans.com/api/send_sms", params=params, timeout=10)
+        logger.info("BulkSMSPlans status=%s response=%s", res.status_code, res.text[:200])
+    except Exception as e:
+        logger.warning("OTP SMS failed: %s", e)
+
+
+class DriverOTPRequest(BaseModel):
     phone: str
 
 
-@api.post("/driver/auth/login")
-async def driver_login(body: DriverMobileLogin, response: Response):
+class DriverOTPLogin(BaseModel):
+    phone: str
+    otp: str
+
+
+@api.post("/driver/auth/request-otp")
+async def driver_request_otp(body: DriverOTPRequest):
     mob = _driver_mobile(body.phone)
     if len(mob) != 10:
         raise HTTPException(400, "Enter a valid 10-digit mobile number")
-    key = "driver:" + mob
-    await _driver_lockout(key)
+    await _driver_lockout("driver:" + mob)
     drv = await db.drivers.find_one({"mobile": mob}, P)
     if not drv:
+        raise HTTPException(400, "Driver not found with this mobile number")
+    if drv.get("status") == "Inactive":
+        raise HTTPException(403, "Your account is inactive. Please contact Route39.")
+    if mob in REVIEWER_PHONES:
+        return {"message": "OTP sent successfully", "expires_in": OTP_TTL_SECONDS, "resend_after": OTP_RESEND_COOLDOWN_SECONDS}
+
+    existing = await db.otp_codes.find_one({"mobile": mob}, P)
+    if existing and existing.get("last_sent_at"):
+        try:
+            last_dt = datetime.fromisoformat(existing["last_sent_at"])
+            elapsed = (datetime.now(timezone.utc) - last_dt).total_seconds()
+            if elapsed < OTP_RESEND_COOLDOWN_SECONDS:
+                wait_sec = max(1, int(OTP_RESEND_COOLDOWN_SECONDS - elapsed))
+                raise HTTPException(429, f"Please wait {wait_sec}s before requesting another OTP.")
+        except ValueError:
+            pass
+
+    otp = str(_secrets.randbelow(900000) + 100000)
+    now_utc = datetime.now(timezone.utc)
+    exp = (now_utc + timedelta(seconds=OTP_TTL_SECONDS)).isoformat()
+    await db.otp_codes.update_one(
+        {"mobile": mob},
+        {"$set": {"otp": otp, "expires_at": exp, "last_sent_at": now_utc.isoformat()}},
+        upsert=True,
+    )
+    await asyncio.to_thread(_send_otp_sms, mob, otp)
+    return {"message": "OTP sent successfully", "expires_in": OTP_TTL_SECONDS, "resend_after": OTP_RESEND_COOLDOWN_SECONDS}
+
+
+@api.post("/driver/auth/login")
+async def driver_login(body: DriverOTPLogin, response: Response):
+    mob = _driver_mobile(body.phone)
+    key = "driver:" + mob
+    await _driver_lockout(key)
+    drv = await db.drivers.find_one({"mobile": mob}, P) if len(mob) == 10 else None
+    if not drv:
+        raise HTTPException(401, "Invalid mobile number or OTP")
+    if drv.get("status") == "Inactive":
+        raise HTTPException(403, "Your account is inactive. Please contact Route39.")
+
+    otp_in = (body.otp or "").strip()
+    is_valid = (mob in REVIEWER_PHONES and _secrets.compare_digest(otp_in, REVIEWER_OTP))
+    if not is_valid:
+        rec = await db.otp_codes.find_one({"mobile": mob}, P)
+        if rec:
+            if rec.get("expires_at", "") < now_iso():
+                await db.otp_codes.delete_one({"mobile": mob})
+                raise HTTPException(401, "OTP has expired. Please request a new one.")
+            if _secrets.compare_digest(str(rec.get("otp") or ""), otp_in):
+                is_valid = True
+                await db.otp_codes.delete_one({"mobile": mob})
+
+    if not is_valid:
         await db.login_attempts.update_one(
             {"identifier": key},
             {"$inc": {"count": 1}, "$set": {"locked_until": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()}},
             upsert=True)
-        raise HTTPException(401, "Mobile number not registered. Please contact Route39 Admin.")
-    if drv.get("status") == "Inactive":
-        raise HTTPException(403, "Your account is inactive. Please contact Route39.")
+        raise HTTPException(401, "Invalid mobile number or OTP")
+
     await db.login_attempts.delete_one({"identifier": key})
     token = _driver_token(drv)
     response.set_cookie("driver_access_token", token, httponly=True, secure=True, samesite="none",
