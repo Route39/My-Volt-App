@@ -41,7 +41,8 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
       );
     }
   }, [open, vehicle]);
-  const set = (k) => (e) => setF({ ...f, [k]: e?.target ? e.target.value : e });
+  const UPPER_KEYS = ["vehicle_id", "reg_no", "vin"];
+  const set = (k) => (e) => { const raw = e?.target ? e.target.value : e; setF({ ...f, [k]: UPPER_KEYS.includes(k) && typeof raw === "string" ? raw.toUpperCase() : raw }); };
   const save = async (e) => {
     e.preventDefault();
     setBusy(true);

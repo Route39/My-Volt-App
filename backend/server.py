@@ -280,16 +280,29 @@ class DriverIn(BaseModel):
     rent_free_dates: List[str] = []
 
 
+    @field_validator("name", mode="before")
+    def _upper_name(cls, v):
+        return re.sub(r"\s+", " ", str(v or "").strip()).upper()
+
+
 class DriverCreate(DriverIn):
     driver_code: Optional[str] = None
     current_vehicle_id: Optional[str] = None
     vehicle_no: Optional[str] = ""
+
+    @field_validator("driver_code", "current_vehicle_id", "vehicle_no", mode="before")
+    def _upper_codes(cls, v):
+        return str(v).strip().upper() if isinstance(v, str) else v
 
 
 class DriverUpdate(DriverIn):
     driver_code: Optional[str] = None
     current_vehicle_id: Optional[str] = None
     vehicle_no: Optional[str] = None
+
+    @field_validator("driver_code", "current_vehicle_id", "vehicle_no", mode="before")
+    def _upper_codes(cls, v):
+        return str(v).strip().upper() if isinstance(v, str) else v
 
 
 class DayStatusIn(BaseModel):
@@ -314,6 +327,10 @@ class VehicleIn(BaseModel):
     rental_status: str = ""
     status: Literal["Active", "Inactive", "Maintenance"] = "Active"
     details: str = ""
+
+    @field_validator("reg_no", "vehicle_id", mode="before")
+    def _upper_reg(cls, v):
+        return str(v).strip().upper() if isinstance(v, str) else v
 
     @field_validator("vin", mode="before")
     def clean_vin(cls, v):
@@ -919,8 +936,8 @@ async def insert_vehicle(reg_no, city, vehicle_type="", status="Active", details
         existing_vin = await db.vehicles.find_one({"vin": vin_clean})
         if existing_vin:
             raise HTTPException(409, f"A vehicle with VIN {vin_clean} already exists ({existing_vin.get('reg_no')})")
-    stored_reg = reg_no.strip() if " - " in reg_no else reg_no.strip().upper()
-    vid = (vehicle_id or "").strip()
+    stored_reg = reg_no.strip().upper()
+    vid = (vehicle_id or "").strip().upper()
     if vid:
         if await db.vehicles.find_one({"vehicle_id": vid}):
             raise HTTPException(409, f"A vehicle with ID {vid} already exists")
@@ -1080,7 +1097,7 @@ async def update_vehicle(vid: str, body: VehicleIn, user=Depends(require("staff"
     old = await db.vehicles.find_one({"vehicle_id": vid}, P)
     if not old:
         raise HTTPException(404, "Vehicle not found")
-    stored_reg = body.reg_no.strip() if " - " in body.reg_no else body.reg_no.strip().upper()
+    stored_reg = body.reg_no.strip().upper()
     dump = body.model_dump()
     if not dump.get("vehicle_id"):
         dump["vehicle_id"] = vid
@@ -1302,7 +1319,7 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
             city = importer.clean_city(row.city, default="Bangalore")
             veh_doc = None
             reg_clean = importer.clean_reg_no(row.reg_no)
-            raw_name = re.sub(r"\s+", " ", (row.name or "").strip())
+            raw_name = re.sub(r"\s+", " ", (row.name or "").strip()).upper()
             if importer._is_unassigned_driver(raw_name):
                 raw_name = ""
             vin_clean = "" if importer._is_blank(row.vin) else re.sub(r"\s+", "", row.vin.strip().upper())
@@ -1320,10 +1337,10 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
                 veh_status = importer.clean_status(row.status, kind="vehicle")
                 veh_rent = max(float(row.daily_rent or 0), 0.0)
                 if not veh_doc:
-                    vid = (row.vehicle_id or "").strip()
+                    vid = (row.vehicle_id or "").strip().upper()
                     if not vid or vid in veh_by_id:
                         vid = alloc_code("vehicle", city_prefix(city))
-                    stored_reg = reg_clean.strip() if " - " in reg_clean else reg_clean.strip().upper()
+                    stored_reg = reg_clean.strip().upper()
                     veh_doc = {
                         "vehicle_id": vid,
                         "reg_no": stored_reg,

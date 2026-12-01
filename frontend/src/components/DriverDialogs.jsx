@@ -51,7 +51,11 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
       setConfirmDelete(false);
     }
   }, [open, driver]);
-  const set = (k) => (e) => setF((prev) => ({ ...prev, [k]: e?.target ? e.target.value : e }));
+  const UPPER_KEYS = ["name", "driver_code", "vehicle_no"];
+  const set = (k) => (e) => setF((prev) => {
+    const raw = e?.target ? e.target.value : e;
+    return { ...prev, [k]: UPPER_KEYS.includes(k) && typeof raw === "string" ? raw.toUpperCase() : raw };
+  });
   const onSchemeChange = (val) => {
     setF((prev) => ({
       ...prev,
@@ -137,7 +141,7 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
               </F>
             )}
             <F label="DRIVER NAME">
-              <Input required value={f.name} onChange={set("name")} placeholder="Driver name" data-testid="driver-form-name" />
+              <Input required value={f.name} onChange={set("name")} placeholder="DRIVER NAME" className="uppercase" data-testid="driver-form-name" />
             </F>
             <F label="PHONE NUMBER">
               <Input
