@@ -125,16 +125,17 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
 
   const days = data?.days || [];
   const isDayPaid = (d) => d.status === "paid" || d.status === "verified" || (d.status === "pending" && d.is_paid !== false);
+  const isDayDue = (d) => d.status === "due" || d.status === "partial" || (d.status === "pending" && d.is_paid === false);
   const freeDaysCount = days.filter((d) => d.status === "rent_free" || d.is_free).length;
   const paidDaysCount = days.filter(isDayPaid).length;
-  const dueDaysCount = days.filter((d) => d.status === "due").length;
+  const dueDaysCount = days.filter(isDayDue).length;
   const rejectedDaysCount = days.filter((d) => d.status === "rejected").length;
 
   const filteredDays = days.filter((d) => {
     if (statusFilter === "all") return true;
     if (statusFilter === "rent_free") return d.status === "rent_free" || d.is_free;
     if (statusFilter === "paid") return isDayPaid(d);
-    if (statusFilter === "due") return d.status === "due";
+    if (statusFilter === "due") return isDayDue(d);
     if (statusFilter === "rejected") return d.status === "rejected";
     return true;
   });

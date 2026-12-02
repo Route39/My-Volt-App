@@ -181,11 +181,12 @@ export default function DriverHome() {
 
   const sel = selectedCalDay;
   const selIsPaid = !!sel && (sel.status === "paid" || sel.status === "verified" || (sel.status === "pending" && sel.is_paid !== false));
+  const selIsPendingPartial = !!sel && sel.status === "pending" && sel.is_paid === false;
   const selIsWeekOff = !!sel && (sel.is_week_off || (sel.reason || "").toLowerCase().includes("week off") || (sel.date === account?.today_date && todayIsWeekOff));
   const selIsFree = !!sel && !selIsPaid && (sel.status === "rent_free" || sel.status === "joining" || sel.status === "before_joining" || sel.status === "pre_launch" || sel.is_free);
   const selIsTomorrow = !!sel && !!sel.is_tomorrow && sel.status === "upcoming";
   const selIsFutureLocked = !!sel && !sel.is_tomorrow && sel.status === "upcoming";
-  const selIsDue = !!sel && (sel.status === "due" || sel.status === "rejected" || sel.status === "partial");
+  const selIsDue = !!sel && (sel.status === "due" || sel.status === "rejected" || sel.status === "partial" || selIsPendingPartial);
 
   const payTargetDate = selIsDue
     ? sel.date
@@ -193,7 +194,7 @@ export default function DriverHome() {
   const payTargetAmount = selIsDue
     ? (sel.status === "rejected"
         ? Number(sel.rejected_amount || sel.daily_rate || driver?.daily_rent || 0)
-        : sel.status === "partial"
+        : (sel.status === "partial" || selIsPendingPartial)
         ? Math.max(0, Number(sel.daily_rate || driver?.daily_rent || 0) - Number(sel.amount || 0))
         : Number(sel.daily_rate || driver?.daily_rent || 0))
     : barSingleAmount;
