@@ -7,7 +7,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState(null);
-  const [statusFilter, setStatusFilter] = useState("all"); // "all", "rent_free", "paid", "due"
+  const [statusFilter, setStatusFilter] = useState("all"); // "all", "week_off", "paid", "due"
   const [viewMode, setViewMode] = useState("filter"); // "filter" (clean filter list) vs "grid"
   const [inlineReceipt, setInlineReceipt] = useState({ loading: false, url: null });
   const [receiptModal, setReceiptModal] = useState(null);
@@ -126,14 +126,15 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
   const days = data?.days || [];
   const isDayPaid = (d) => d.status === "paid" || d.status === "verified" || (d.status === "pending" && d.is_paid !== false);
   const isDayDue = (d) => d.status === "due" || d.status === "partial" || (d.status === "pending" && d.is_paid === false);
-  const freeDaysCount = days.filter((d) => d.status === "rent_free" || d.is_free).length;
+  const isDayWeekOff = (d) => Boolean(d.is_week_off || (d.reason || "").toLowerCase().includes("week off") || (d.status_label || "").toLowerCase().includes("week-off"));
+  const weekOffDaysCount = days.filter(isDayWeekOff).length;
   const paidDaysCount = days.filter(isDayPaid).length;
   const dueDaysCount = days.filter(isDayDue).length;
   const rejectedDaysCount = days.filter((d) => d.status === "rejected").length;
 
   const filteredDays = days.filter((d) => {
     if (statusFilter === "all") return true;
-    if (statusFilter === "rent_free") return d.status === "rent_free" || d.is_free;
+    if (statusFilter === "week_off") return isDayWeekOff(d);
     if (statusFilter === "paid") return isDayPaid(d);
     if (statusFilter === "due") return isDayDue(d);
     if (statusFilter === "rejected") return d.status === "rejected";
@@ -189,15 +190,15 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
           All ({days.length})
         </button>
         <button
-          onClick={() => setStatusFilter("rent_free")}
+          onClick={() => setStatusFilter("week_off")}
           className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition-colors flex items-center gap-1.5 ${
-            statusFilter === "rent_free"
+            statusFilter === "week_off"
               ? "bg-purple-700 text-white shadow-sm"
               : "bg-purple-50 text-purple-700 hover:bg-purple-100 border border-purple-200"
           }`}
-          data-testid="filter-tab-free"
+          data-testid="filter-tab-week-off"
         >
-          <Sparkles className="w-3.5 h-3.5" /> Free Rent ({freeDaysCount})
+          <Calendar className="w-3.5 h-3.5" /> Week-off ({weekOffDaysCount})
         </button>
         <button
           onClick={() => setStatusFilter("paid")}
@@ -247,7 +248,8 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
             {filteredDays.map((d) => {
               const isSel = selectedDay?.date === d.date;
               const isPreLaunch = d.status === "pre_launch" || d.status === "before_joining";
-              const isFree = !isPreLaunch && (d.status === "rent_free" || d.is_free);
+              const isWeekOff = !isPreLaunch && isDayWeekOff(d);
+              const isFree = !isPreLaunch && (isWeekOff || d.status === "rent_free" || d.is_free);
               const isPaid = isDayPaid(d);
               const isDue = d.status === "due";
               const isRejected = d.status === "rejected";
@@ -261,6 +263,8 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
                     isSel
                       ? isPaid
                         ? "bg-emerald-600 text-white ring-2 ring-emerald-700 shadow-md scale-105"
+                        : isWeekOff
+                        ? "bg-purple-600 text-white ring-2 ring-purple-700 shadow-md scale-105"
                         : "bg-slate-900 text-white ring-2 ring-red-500 shadow-md scale-105"
                       : isPreLaunch
                       ? "bg-slate-50 text-slate-400 border border-slate-100 opacity-70"
@@ -282,6 +286,10 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
                   {isPaid && d.amount > 0 ? (
                     <span className={`text-[9px] font-extrabold leading-none ${isSel ? "text-emerald-100" : "text-emerald-800"}`}>
                       {inr(d.amount)}
+                    </span>
+                  ) : isWeekOff ? (
+                    <span className={`text-[9px] font-extrabold leading-none uppercase ${isSel ? "text-purple-100" : "text-purple-700"}`}>
+                      OFF
                     </span>
                   ) : (
                     <span
@@ -316,7 +324,8 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
             {days.map((d) => {
               const isSel = selectedDay?.date === d.date;
               const isBeforeJoining = d.status === "before_joining" || d.status === "pre_launch";
-              const isFree = !isBeforeJoining && (d.status === "rent_free" || d.is_free);
+              const isWeekOff = !isBeforeJoining && isDayWeekOff(d);
+              const isFree = !isBeforeJoining && (isWeekOff || d.status === "rent_free" || d.is_free);
               const isPaid = isDayPaid(d);
               const isDue = d.status === "due";
               const isRejected = d.status === "rejected";
@@ -328,7 +337,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
                   onClick={() => selectDay(d)}
                   data-testid={`cal-day-${d.date}`}
                   className={`h-11 rounded-xl relative flex flex-col items-center justify-center font-bold text-xs transition-all ${
-                    isSel ? (isPaid ? "ring-2 ring-emerald-600 scale-105 shadow-md z-10" : "ring-2 ring-red-500 scale-105 shadow-md z-10") : ""
+                    isSel ? (isPaid ? "ring-2 ring-emerald-600 scale-105 shadow-md z-10" : isWeekOff ? "ring-2 ring-purple-600 scale-105 shadow-md z-10" : "ring-2 ring-red-500 scale-105 shadow-md z-10") : ""
                   } ${
                     isBeforeJoining
                       ? "bg-slate-50 text-slate-400 border border-slate-100 opacity-60"
@@ -350,6 +359,10 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
                     <span className="text-[9px] font-extrabold text-emerald-800 leading-none">
                       {inr(d.amount)}
                     </span>
+                  ) : isWeekOff ? (
+                    <span className="text-[9px] font-extrabold text-purple-700 leading-none uppercase">
+                      OFF
+                    </span>
                   ) : (
                     <span
                       className={`w-1.5 h-1.5 rounded-full mt-0.5 ${
@@ -370,7 +383,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
             </div>
             <div className="flex items-center gap-1">
               <span className="w-2 h-2 rounded-full bg-purple-500" />
-              <span>No Rent (Free)</span>
+              <span>Week-off</span>
             </div>
             <div className="flex items-center gap-1">
               <span className="w-2 h-2 rounded-full bg-rose-500" />
@@ -433,7 +446,9 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
                   Commission ({selectedDay.commission_pct || 50}/{100 - (selectedDay.commission_pct || 50)} · Enter Amount)
                 </span>
               ) : selectedDay.is_free ? (
-                <span className="text-purple-700 font-extrabold">₹0 (Waived · Free)</span>
+                <span className="text-purple-700 font-extrabold">
+                  {isDayWeekOff(selectedDay) ? "₹0 (Week-off)" : "₹0 (No Rent)"}
+                </span>
               ) : (
                 inr(selectedDay.daily_rate ?? 0)
               )}
@@ -465,7 +480,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
               <div className="rounded-xl bg-purple-100/70 border border-purple-200 p-2.5 space-y-1">
                 <div className="text-xs font-bold text-purple-900 flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-purple-700" />
-                  {selectedDay.reason || "Free Rent Day — No rent charged"}
+                  {selectedDay.reason || "No Rent Day — ₹0 Due"}
                 </div>
               </div>
             )

@@ -202,7 +202,7 @@ async def get_settings():
         "free_rent_from_date": today_ist().isoformat(),
         "free_rent_to_date": today_ist().isoformat(),
         "free_rent_until": False,
-        "free_rent_reason": "App Launch Celebration - Free Rent Day!",
+        "free_rent_reason": "No Rent Day",
         "free_rent_image_fid": None,
         "free_rent_image_url": None,
     }
@@ -3771,7 +3771,7 @@ async def _driver_account(drv):
         app_rent_due = round(sum(app_rent_by_date.values()), 2)
 
     today_day_status = ((drv.get("day_statuses") or {}).get(today_str) or {}).get("type")
-    today_is_week_off = (today_day_status == "week_off")
+    today_is_week_off = (today_day_status == "week_off") or (today_str in (drv.get("week_off_dates") or []))
 
     return {
         "status": "blocked" if drv.get("status") == "Suspended" else ("overdue" if (not today_paid or (app_rent_due > 0 and ptype == "rent")) else "active"),
@@ -5184,7 +5184,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         
         is_global_free = _is_date_in_free_rent(ds, settings)
         day_status_type = ((drv.get("day_statuses") or {}).get(ds) or {}).get("type")
-        is_week_off = (day_status_type == "week_off")
+        is_week_off = (day_status_type == "week_off") or (ds in (drv.get("week_off_dates") or []))
         pt = drv.get("payment_type") or "rent"
         base_daily_rent = float(drv.get("daily_rent", 0.0) or 0.0) if pt == "rent" else 0.0
         day_due = _driver_day_due(drv, ds) if pt == "rent" else 0.0
@@ -5200,7 +5200,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         elif is_joining_free:
             status = "joining" if not active else ("verified" if approved else "pending")
             status_label = "Joining Day (Free)"
-        elif is_global_free or (ds in free) or is_adj_waived:
+        elif is_global_free or (ds in free) or is_week_off or is_adj_waived:
             status = "rent_free"
             status_label = "Week-off (No Need to Pay)" if is_week_off else ("No Rent (Waived)" if (is_adj_waived and not is_global_free and ds not in free) else "No Rent (Free Day)")
         elif any(t["status"] == "pending" for t in active):
@@ -5291,12 +5291,12 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             "status_label": status_label,
             "payment_type": pt,
             "commission_pct": float(drv.get("commission_pct") or 50.0) if pt == "commission" else None,
-            "is_free": is_before_joining or is_joining_free or is_global_free or is_pre_launch_past or (ds in free) or is_adj_waived,
+            "is_free": is_before_joining or is_joining_free or is_global_free or is_pre_launch_past or (ds in free) or is_week_off or is_adj_waived,
             "is_week_off": is_week_off,
             "is_paid": bool(is_paid_day),
             "is_tomorrow": (ds == tomorrow_str),
             "amount": sum(t["amount"] for t in active) if active else 0,
-            "daily_rate": 0 if (is_before_joining or is_joining_free or is_global_free or is_pre_launch_past or (ds in free) or is_adj_waived or pt == "salary") else day_due,
+            "daily_rate": 0 if (is_before_joining or is_joining_free or is_global_free or is_pre_launch_past or (ds in free) or is_week_off or is_adj_waived or pt == "salary") else day_due,
             "reason": day_reason,
             "rejection_reason": rejected[-1].get("rejection_reason") if rejected else None,
             "rejected_txn_id": rejected[-1]["id"] if rejected else None,

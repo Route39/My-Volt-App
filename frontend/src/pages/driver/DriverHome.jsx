@@ -494,11 +494,16 @@ export default function DriverHome() {
 
         {/* Today's Rent / Scheme Status Pill */}
         <div className="relative z-10 mb-5">
-          {driver?.payment_type === "salary" ? (
+          {todayIsWeekOff ? (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/30 border border-emerald-300/60 text-emerald-100 rounded-full text-xs font-bold shadow-sm" data-testid="week-off-status-pill">
+              <CheckCircle className="w-3.5 h-3.5 text-emerald-200" />
+              <span>You are on Week-off today · No need to pay</span>
+            </div>
+          ) : driver?.payment_type === "salary" ? (
             isTodayFree ? (
               <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/30 border border-emerald-300/60 text-emerald-100 rounded-full text-xs font-bold shadow-sm" data-testid="free-rent-status-pill">
                 <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
-                <span>Today: Free Day (₹0)</span>
+                <span>Today: No Rent Required (₹0)</span>
               </div>
             ) : account?.today_pending_verification ? (
               <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-500/30 border border-amber-300/60 text-amber-100 rounded-full text-xs font-bold shadow-sm" data-testid="pending-verification-pill">
@@ -520,7 +525,7 @@ export default function DriverHome() {
             isTodayFree ? (
               <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/30 border border-emerald-300/60 text-emerald-100 rounded-full text-xs font-bold shadow-sm" data-testid="free-rent-status-pill">
                 <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
-                <span>Today: Free Day (₹0)</span>
+                <span>Today: No Rent Required (₹0)</span>
               </div>
             ) : account?.today_pending_verification ? (
               <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-500/30 border border-amber-300/60 text-amber-100 rounded-full text-xs font-bold shadow-sm" data-testid="pending-verification-pill">
@@ -538,11 +543,6 @@ export default function DriverHome() {
                 <span>Commission ({driver?.commission_pct || 50}/{100 - (driver?.commission_pct || 50)}) · Pay Today&apos;s Share</span>
               </div>
             )
-          ) : todayIsWeekOff ? (
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/30 border border-emerald-300/60 text-emerald-100 rounded-full text-xs font-bold shadow-sm" data-testid="week-off-status-pill">
-              <CheckCircle className="w-3.5 h-3.5 text-emerald-200" />
-              <span>You are on Week-off today · No need to pay</span>
-            </div>
           ) : isTodayFree ? (
             <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/30 border border-emerald-300/60 text-emerald-100 rounded-full text-xs font-bold shadow-sm" data-testid="free-rent-status-pill">
               <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
@@ -737,14 +737,16 @@ export default function DriverHome() {
                   ? "You are on Week-off"
                   : (sel?.status === "before_joining" || sel?.status === "pre_launch")
                   ? (sel.status_label || "Not Active")
-                  : "Free Rent Day"}
+                  : (sel?.status_label || "No Rent Day")}
               </div>
               <div className="text-xs text-emerald-800 font-medium">
                 {sel ? `No need to pay on ${fmtShortDay(sel.date)} (₹0)` : "No need to pay today (₹0)"}
               </div>
             </div>
           </div>
-          <span className="text-xs font-extrabold px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 shrink-0">₹0 Due</span>
+          <span className="text-xs font-extrabold px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 shrink-0">
+            {selIsWeekOff || (!sel && todayIsWeekOff) ? "Week-off" : "₹0 Due"}
+          </span>
         </div>
       ) : selIsTomorrow ? (
         allUnpaidDates.length > 0 ? (
@@ -1021,7 +1023,7 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false, select
     { label: "Plan", value: "Salary Basis" },
   ] : [
     {
-      label: isEffectiveFree ? `${fmtSelectedLong} - Free Day` : `Rent for ${fmtSelectedLong}`,
+      label: isEffectiveFree ? `${fmtSelectedLong} - No Rent Day` : `Rent for ${fmtSelectedLong}`,
       value: isEffectiveFree ? "₹0 (Waived)" : inr(dailyAmount),
       strong: true,
     },
