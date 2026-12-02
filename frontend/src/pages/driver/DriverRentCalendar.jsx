@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Calendar, Clock, AlertCircle, Sparkles, Load
 import dapi from "../../lib/driverApi";
 import { inr, fmtDateTime } from "../../lib/format";
 
-export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedProof = null, onSelectDay = null, compact = false, refreshKey = 0 }) {
+export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedProof = null, onSelectDay = null, onUnpaidDatesChange = null, compact = false, refreshKey = 0 }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState(null);
@@ -30,6 +30,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
     try {
       const res = await dapi.get(`/driver/calendar?year=${y}&month=${m}`);
       setData(res.data);
+      if (Array.isArray(res.data.unpaid_dates)) onUnpaidDatesChange?.(res.data.unpaid_dates);
       // Default selected day to today if in current month
       const todayIso = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
       const found = res.data.days.find((d) => d.date === todayIso) || res.data.days[res.data.days.length - 1];
@@ -123,17 +124,16 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
   };
 
   const days = data?.days || [];
+  const isDayPaid = (d) => d.status === "paid" || d.status === "verified" || (d.status === "pending" && d.is_paid !== false);
   const freeDaysCount = days.filter((d) => d.status === "rent_free" || d.is_free).length;
-  const paidDaysCount = days.filter((d) => d.status === "paid" || d.status === "verified").length;
-  const pendingDaysCount = days.filter((d) => d.status === "pending").length;
+  const paidDaysCount = days.filter(isDayPaid).length;
   const dueDaysCount = days.filter((d) => d.status === "due").length;
   const rejectedDaysCount = days.filter((d) => d.status === "rejected").length;
 
   const filteredDays = days.filter((d) => {
     if (statusFilter === "all") return true;
     if (statusFilter === "rent_free") return d.status === "rent_free" || d.is_free;
-    if (statusFilter === "paid") return d.status === "paid" || d.status === "verified";
-    if (statusFilter === "pending") return d.status === "pending";
+    if (statusFilter === "paid") return isDayPaid(d);
     if (statusFilter === "due") return d.status === "due";
     if (statusFilter === "rejected") return d.status === "rejected";
     return true;
@@ -209,19 +209,6 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
         >
           Paid ({paidDaysCount})
         </button>
-        {pendingDaysCount > 0 && (
-          <button
-            onClick={() => setStatusFilter("pending")}
-            className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition-colors flex items-center gap-1 ${
-              statusFilter === "pending"
-                ? "bg-amber-600 text-white shadow-sm"
-                : "bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200"
-            }`}
-            data-testid="filter-tab-pending"
-          >
-            Pending ({pendingDaysCount})
-          </button>
-        )}
         <button
           onClick={() => setStatusFilter("due")}
           className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition-colors flex items-center gap-1 ${
@@ -260,10 +247,10 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
               const isSel = selectedDay?.date === d.date;
               const isPreLaunch = d.status === "pre_launch" || d.status === "before_joining";
               const isFree = !isPreLaunch && (d.status === "rent_free" || d.is_free);
-              const isPaid = d.status === "paid" || d.status === "verified";
+              const isPaid = isDayPaid(d);
               const isDue = d.status === "due";
               const isRejected = d.status === "rejected";
-              const isPending = d.status === "pending";
+              const isPending = d.status === "pending" && !isPaid;
               return (
                 <button
                   key={d.date}
@@ -329,10 +316,10 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
               const isSel = selectedDay?.date === d.date;
               const isBeforeJoining = d.status === "before_joining" || d.status === "pre_launch";
               const isFree = !isBeforeJoining && (d.status === "rent_free" || d.is_free);
-              const isPaid = d.status === "paid" || d.status === "verified";
+              const isPaid = isDayPaid(d);
               const isDue = d.status === "due";
               const isRejected = d.status === "rejected";
-              const isPending = d.status === "pending";
+              const isPending = d.status === "pending" && !isPaid;
 
               return (
                 <button
@@ -643,14 +630,14 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
               </div>
             </div>
           ) : selectedDay.status === "pending" ? (
-            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 space-y-2.5 text-xs text-amber-950" data-testid="cal-day-pending-receipt">
+            <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 space-y-2.5 text-xs text-emerald-950" data-testid="cal-day-pending-receipt">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-amber-800 font-extrabold text-sm">
-                  <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span>Submitted · {inr(selectedDay.amount || 0)}</span>
+                <div className="flex items-center gap-1.5 text-emerald-800 font-extrabold text-sm">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Paid · {inr(selectedDay.amount || 0)}</span>
                 </div>
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-bold text-amber-900">
-                  Pending Accounts Verification
+                  Paid · Pending Accounts
                 </span>
               </div>
               <div className="grid grid-cols-2 gap-2 rounded-lg bg-white/85 border border-amber-200/80 p-2.5 text-[11px]">

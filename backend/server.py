@@ -4244,11 +4244,58 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
 
     if body.payment_date:
         try:
-            date.fromisoformat(body.payment_date)
+            pd_obj = date.fromisoformat(body.payment_date)
         except ValueError:
             raise HTTPException(400, "Invalid payment_date format (expected YYYY-MM-DD)")
-        if ptype == "rent" and ((drv.get("day_statuses") or {}).get(body.payment_date) or {}).get("type") == "week_off":
-            raise HTTPException(400, "You are on Week-off on this date — no need to pay.")
+        today_d = today_ist()
+        tomorrow_d = today_d + timedelta(days=1)
+        if body.kind in ("daily", "outstanding", "salary", "commission"):
+            if pd_obj > tomorrow_d:
+                raise HTTPException(400, "Advance payment is allowed only for tomorrow (1 day ahead).")
+            if ptype == "rent" and ((drv.get("day_statuses") or {}).get(body.payment_date) or {}).get("type") == "week_off":
+                raise HTTPException(400, "You are on Week-off on this date — no need to pay.")
+            existing_date_txns = await db.transactions.find(
+                {"driver_id": drv["id"], "payment_date": body.payment_date, "status": {"$ne": "rejected"}},
+                {"_id": 0, "amount": 1},
+            ).to_list(50)
+            if existing_date_txns:
+                if ptype in ("salary", "commission"):
+                    raise HTTPException(409, f"Payment for {body.payment_date} is already paid/submitted.")
+                day_due_amt = _driver_day_due(drv, body.payment_date)
+                paid_on_date = sum(float(t.get("amount") or 0) for t in existing_date_txns)
+                if day_due_amt <= 0 or paid_on_date >= day_due_amt:
+                    raise HTTPException(409, f"Payment for {body.payment_date} is already paid/submitted.")
+            if pd_obj == tomorrow_d:
+                if ptype == "rent":
+                    unpaid_prior = acct.get("unpaid_dates") or []
+                else:
+                    launch_str = settings_cache_launch = (await get_settings()).get("app_launch_date") or "2026-12-01"
+                    join_str = drv.get("joining_date")
+                    p_start = date.fromisoformat(rent_start(drv)) if (drv.get("rent_start_date") or drv.get("handover_date") or join_str) else today_d
+                    if joining_is_free_day(drv) and join_str:
+                        p_start = max(p_start, date.fromisoformat(join_str) + timedelta(days=1))
+                    try:
+                        p_start = max(p_start, date.fromisoformat(launch_str))
+                    except ValueError:
+                        pass
+                    free_set = set(drv.get("rent_free_dates") or [])
+                    if joining_is_free_day(drv) and join_str:
+                        free_set.add(join_str)
+                    prior_txns = await db.transactions.find(
+                        {"driver_id": drv["id"], "status": {"$ne": "rejected"}},
+                        {"_id": 0, "payment_date": 1},
+                    ).to_list(20000)
+                    paid_dates_set = {t.get("payment_date") for t in prior_txns}
+                    unpaid_prior = []
+                    cur_p = p_start
+                    cfg = await get_settings()
+                    while cur_p <= today_d:
+                        pds = cur_p.isoformat()
+                        if pds not in free_set and not _is_date_in_free_rent(pds, cfg) and pds not in paid_dates_set:
+                            unpaid_prior.append(pds)
+                        cur_p += timedelta(days=1)
+                if unpaid_prior:
+                    raise HTTPException(400, f"Please pay pending date(s) first before paying for tomorrow: {', '.join(unpaid_prior)}")
         dates = [body.payment_date]
         covers_amounts = {body.payment_date: order_amount}
     else:
@@ -5121,6 +5168,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
     joining_date_str = drv.get("joining_date")
     join_free = joining_is_free_day(drv)
     launch_date_str = settings.get("app_launch_date") or "2026-12-01"
+    tomorrow_str = (today + timedelta(days=1)).isoformat()
 
     days = []
     for i in range(last.day):
@@ -5132,6 +5180,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         active = [t for t in day_txns if t["status"] != "rejected"]
         rejected = [t for t in day_txns if t["status"] == "rejected"]
         approved = sum(t["amount"] for t in active if t["status"] == "approved")
+        active_total = sum(float(t.get("amount") or 0) for t in active)
         
         is_global_free = _is_date_in_free_rent(ds, settings)
         day_status_type = ((drv.get("day_statuses") or {}).get(ds) or {}).get("type")
@@ -5139,6 +5188,9 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         pt = drv.get("payment_type") or "rent"
         daily_rent = float(drv.get("daily_rent", 0.0) or 0.0) if pt == "rent" else 0.0
         is_pre_launch_past = bool(ds < launch_date_str and ds < today.isoformat() and not active and not rejected)
+        is_paid_day = (pt in ("salary", "commission") and active_total > 0) or (
+            pt == "rent" and ((daily_rent > 0 and active_total >= daily_rent) or (approved >= daily_rent and daily_rent > 0))
+        )
 
         if is_before_joining:
             status = "before_joining"
@@ -5239,6 +5291,8 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             "commission_pct": float(drv.get("commission_pct") or 50.0) if pt == "commission" else None,
             "is_free": is_before_joining or is_joining_free or is_global_free or is_pre_launch_past or (ds in free),
             "is_week_off": is_week_off,
+            "is_paid": bool(is_paid_day),
+            "is_tomorrow": (ds == tomorrow_str),
             "amount": sum(t["amount"] for t in active) if active else 0,
             "daily_rate": 0 if (is_before_joining or is_joining_free or is_global_free or is_pre_launch_past or (ds in free) or pt == "salary") else daily_rent,
             "reason": day_reason,
@@ -5269,11 +5323,34 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             ],
         })
 
+    pt_drv = drv.get("payment_type") or "rent"
+    cal_start_str = rs
+    if join_free and joining_date_str:
+        join_next_str = (date.fromisoformat(joining_date_str) + timedelta(days=1)).isoformat()
+        cal_start_str = max(cal_start_str, join_next_str)
+    cal_start_str = max(cal_start_str, launch_date_str)
+    unpaid_dates_all = []
+    cur_u = date.fromisoformat(cal_start_str)
+    while cur_u <= today:
+        uds = cur_u.isoformat()
+        if uds not in free and not _is_date_in_free_rent(uds, settings):
+            u_act = [t for t in by_date.get(uds, []) if t["status"] != "rejected"]
+            u_tot = sum(float(t.get("amount") or 0) for t in u_act)
+            if pt_drv in ("salary", "commission"):
+                if u_tot <= 0:
+                    unpaid_dates_all.append(uds)
+            else:
+                u_due = _driver_day_due(drv, uds)
+                if u_due > 0 and u_tot < u_due:
+                    unpaid_dates_all.append(uds)
+        cur_u += timedelta(days=1)
+
     return {
         "year": y,
         "month": m,
         "month_name": first.strftime("%B"),
         "days": days,
+        "unpaid_dates": unpaid_dates_all,
         "payment_type": drv.get("payment_type") or "rent",
         "daily_rent": drv.get("daily_rent", 0.0),
         "salary": drv.get("salary"),
