@@ -26,7 +26,7 @@ export default function DriverLogin() {
 
   if (contextLoading || authed) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-white">
+      <div className="min-h-screen w-full flex items-center justify-center bg-slate-100">
         <Loader2 className="w-6 h-6 animate-spin text-red-500" />
       </div>
     );
@@ -102,8 +102,9 @@ export default function DriverLogin() {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-red-50 via-white to-white flex flex-col justify-center px-6">
-      <div className="max-w-sm w-full mx-auto">
+    <div className="min-h-screen w-full bg-slate-100 sm:flex sm:items-center sm:justify-center sm:p-4">
+      <div className="min-h-screen sm:min-h-0 max-w-md w-full mx-auto bg-gradient-to-b from-red-50 via-white to-white sm:rounded-3xl sm:shadow-xl sm:border sm:border-slate-200/80 flex flex-col justify-center px-6 py-10">
+        <div className="max-w-sm w-full mx-auto">
         <div className="flex flex-col items-center mb-8">
           <img src={process.env.PUBLIC_URL + "/logo.png"} alt="Route39 Rental" className="w-16 h-16 object-contain shrink-0" />
           <h1 className="text-2xl font-extrabold text-slate-900 mt-4">MyEVRental</h1>
@@ -206,6 +207,7 @@ export default function DriverLogin() {
           )}
         </form>
         <p className="text-center text-xs text-slate-400 mt-8">MyEVRental · powered by Route39 EV Rental</p>
+        </div>
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { Loader2, Search, ChevronRight, FileSpreadsheet, Download, X } from "lucide-react";
@@ -10,6 +10,7 @@ import { StatusPill } from "@/components/StatusPill";
 import { MonthlySheetDialog } from "@/components/MonthlySheetDialog";
 import { api, downloadBlob, errMsg } from "@/lib/api";
 import { inr, todayIso, FLEET_CITIES } from "@/lib/format";
+import { loadFilterState, saveFilterState, clearFilterState } from "@/lib/filterStorage";
 
 const STATUSES = [
   ["all", "All statuses"],
@@ -160,20 +161,25 @@ const PlanCell = ({ r }) => {
   return <span className="font-semibold text-slate-900">Rent · {inr(r.daily_rent)}</span>;
 };
 
+const DEFAULT_BOARD_FILTERS = { q: "", city: "all", status: "all", payment_type: "all", staff_id: "all", active: "all" };
+const BOARD_FILTER_KEY = "board";
+
 export default function AllDriversPage() {
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
-  const day = params.get("date") || todayIso();
-  const [f, setF] = useState(() => ({
-    q: params.get("q") || "",
-    city: params.get("city") || "all",
-    status: params.get("status") || "all",
-    payment_type: params.get("payment_type") || "all",
-    staff_id: "all",
-    active: "all",
-  }));
-  const [sort, setSort] = useState({ key: "name", dir: "asc" });
-  const [page, setPage] = useState(1);
+  const [savedInit] = useState(() => loadFilterState(BOARD_FILTER_KEY, null));
+  const [day, setDay] = useState(() => params.get("date") || savedInit?.day || todayIso());
+  const [f, setF] = useState(() => {
+    const base = { ...DEFAULT_BOARD_FILTERS, ...(savedInit?.f || {}) };
+    if (params.has("q")) base.q = params.get("q") || "";
+    if (params.has("city")) base.city = params.get("city") || "all";
+    if (params.has("status")) base.status = params.get("status") || "all";
+    if (params.has("payment_type")) base.payment_type = params.get("payment_type") || "all";
+    return base;
+  });
+  const [sort, setSort] = useState(() => savedInit?.sort || { key: "name", dir: "asc" });
+  const [page, setPage] = useState(() => Number(savedInit?.page) || 1);
+  const didMountFilterRef = useRef(false);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
@@ -189,7 +195,16 @@ export default function AllDriversPage() {
       setCities(merged);
     }).catch(() => {});
   }, []);
-  useEffect(() => { setPage(1); }, [f, day, sort]);
+  useEffect(() => {
+    if (!didMountFilterRef.current) {
+      didMountFilterRef.current = true;
+      return;
+    }
+    setPage(1);
+  }, [f, day, sort]);
+  useEffect(() => {
+    saveFilterState(BOARD_FILTER_KEY, { day, f, sort, page });
+  }, [day, f, sort, page]);
 
   const params_ = { date: day, ...Object.fromEntries(Object.entries(f).filter(([, v]) => v && v !== "all")), sort: sort.key, dir: sort.dir };
   const key = JSON.stringify({ ...params_, page, refreshKey });
@@ -205,8 +220,15 @@ export default function AllDriversPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  const hasFilters = !!(f.q || f.city !== "all" || f.status !== "all" || f.payment_type !== "all" || f.staff_id !== "all" || f.active !== "all");
-  const clearFilters = () => setF({ q: "", city: "all", status: "all", payment_type: "all", staff_id: "all", active: "all" });
+  const hasFilters = !!(f.q || f.city !== "all" || f.status !== "all" || f.payment_type !== "all" || f.staff_id !== "all" || f.active !== "all" || day !== todayIso());
+  const clearFilters = () => {
+    const tdy = todayIso();
+    setDay(tdy);
+    setF(DEFAULT_BOARD_FILTERS);
+    setPage(1);
+    setParams({}, { replace: true });
+    clearFilterState(BOARD_FILTER_KEY);
+  };
 
   const exportXlsx = async () => {
     setExporting(true);
@@ -222,7 +244,7 @@ export default function AllDriversPage() {
 
   return (
     <div className="space-y-4 fade-up">
-      <PageHeader title="ALL DRIVERS" subtitle="Daily fleet rent, commission & salary collection overview." actions={<DateStepper value={day} onChange={(d) => setParams({ date: d })} />} />
+      <PageHeader title="ALL DRIVERS" subtitle="Daily fleet rent, commission & salary collection overview." actions={<DateStepper value={day} onChange={(d) => { setDay(d); setParams((prev) => { const n = new URLSearchParams(prev); n.set("date", d); return n; }, { replace: true }); }} />} />
       {data ? <Kpis k={data.kpis} status={f.status} onToggleStatus={(s) => setF((prev) => ({ ...prev, status: s }))} /> : <div className="h-[92px]" />}
       <section className="r-card overflow-hidden">
         <PlanTabs k={data?.kpis} paymentType={f.payment_type} onChange={(pt) => setF((prev) => ({ ...prev, payment_type: pt }))} />

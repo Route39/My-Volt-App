@@ -14,6 +14,7 @@ import { PageHeader, StatCard, Pager } from "@/components/kit";
 import { useUser } from "@/context/UserContext";
 import { api, errMsg } from "@/lib/api";
 import { fmtDate, inr, MONTHS } from "@/lib/format";
+import { loadFilterState, saveFilterState, hasSavedFilterState } from "@/lib/filterStorage";
 
 const Stat = ({ label, value, cls, testId, onClick, active }) => (
   <button
@@ -39,16 +40,20 @@ const fmtPeriod = (p) => {
   return p;
 };
 
+const LOCAL_VERIFY_KEY = "verification";
+
 export default function VerificationPage() {
   const nav = useNavigate();
   const { user } = useUser();
   const canVerify = ["accounts", "admin"].includes(user?.role);
 
-  const [tab, setTab] = useState("pending");
-  const [filters, setFilters] = useState(EMPTY_FILTERS);
-  const [month, setMonth] = useState("");
-  const [page, setPage] = useState(1);
-  const [sort, setSort] = useState({ key: "submitted_at", dir: "desc" });
+  const [hasLocalInit] = useState(() => hasSavedFilterState(LOCAL_VERIFY_KEY));
+  const [savedInit] = useState(() => loadFilterState(LOCAL_VERIFY_KEY, null));
+  const [tab, setTab] = useState(() => savedInit?.tab || "pending");
+  const [filters, setFilters] = useState(() => (savedInit?.filters ? { ...EMPTY_FILTERS, ...savedInit.filters } : EMPTY_FILTERS));
+  const [month, setMonth] = useState(() => (savedInit?.month !== undefined ? savedInit.month : ""));
+  const [page, setPage] = useState(() => Number(savedInit?.page) || 1);
+  const [sort, setSort] = useState(() => savedInit?.sort || { key: "submitted_at", dir: "desc" });
   const [dbLoaded, setDbLoaded] = useState(false);
   const [rows, setRows] = useState({ items: [], total: 0 });
   const [sum, setSum] = useState(null);
@@ -66,8 +71,17 @@ export default function VerificationPage() {
   const baseKey = JSON.stringify(base);
   const period = filters.payment_date || month;
 
-  // 1. Load persisted state from DB on mount
+  // Save synchronously to localStorage on every filter/tab/page/sort change
   useEffect(() => {
+    saveFilterState(LOCAL_VERIFY_KEY, { tab, filters, month, page, sort });
+  }, [tab, filters, month, page, sort]);
+
+  // 1. Load persisted state from DB on mount (only if no local filter state saved)
+  useEffect(() => {
+    if (hasLocalInit) {
+      setDbLoaded(true);
+      return;
+    }
     let active = true;
     api.get(`/user/state/${KEY}`).then((r) => {
       if (!active) return;
@@ -83,7 +97,7 @@ export default function VerificationPage() {
       if (active) setDbLoaded(true);
     });
     return () => { active = false; };
-  }, []);
+  }, [hasLocalInit]);
 
   // 2. Persist state changes directly in DB
   useEffect(() => {

@@ -14,6 +14,7 @@ import { invalidateVehiclesCache } from "@/components/Vehicles";
 import { api, downloadBlob, errMsg } from "@/lib/api";
 import { useUser } from "@/context/UserContext";
 import { inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
+import { loadFilterState, saveFilterState, clearFilterState } from "@/lib/filterStorage";
 import { PageHeader, Pager, StatCard, SortTh, usePaged } from "@/components/kit";
 
 const EMPTY = { vehicle_id: "", reg_no: "", vin: "", city: "Bangalore", status: "Active" };
@@ -226,17 +227,22 @@ export default function VehiclesPage() {
   const nav = useNavigate();
   const { hasRole } = useUser();
   const isAdmin = hasRole("admin");
-  const [q, setQ] = useState("");
+  const [savedInit] = useState(() => loadFilterState("vehicles", null));
+  const [q, setQ] = useState(() => savedInit?.q || "");
   const [rows, setRows] = useState([]);
   const [edit, setEdit] = useState(undefined);
   const [assign, setAssign] = useState(null);
   const [toDelete, setToDelete] = useState(null);
   const [importOpen, setImportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [status, setStatus] = useState(() => new URLSearchParams(window.location.search).get("status") || "all");
-  const [city, setCity] = useState(() => new URLSearchParams(window.location.search).get("city") || "all");
-  const [assignment, setAssignment] = useState(() => (new URLSearchParams(window.location.search).get("driver") === "none" ? "unassigned" : "all"));
-  const [sort, setSort] = useState({ key: "vehicle_id", dir: "asc" });
+  const [status, setStatus] = useState(() => new URLSearchParams(window.location.search).get("status") || savedInit?.status || "all");
+  const [city, setCity] = useState(() => new URLSearchParams(window.location.search).get("city") || savedInit?.city || "all");
+  const [assignment, setAssignment] = useState(() => (new URLSearchParams(window.location.search).get("driver") === "none" ? "unassigned" : (savedInit?.assignment || "all")));
+  const [sort, setSort] = useState(() => savedInit?.sort || { key: "vehicle_id", dir: "asc" });
+
+  useEffect(() => {
+    saveFilterState("vehicles", { q, status, city, assignment, sort });
+  }, [q, status, city, assignment, sort]);
 
   const load = useCallback(() => api.get("/vehicles", { params: { q } }).then((r) => setRows(r.data)), [q]);
   useEffect(() => {
@@ -414,16 +420,18 @@ export default function VehiclesPage() {
               <SelectItem value="unassigned">Without driver</SelectItem>
             </SelectContent>
           </Select>
-          {(city !== "all" || status !== "all" || assignment !== "all") && (
+          {(q || city !== "all" || status !== "all" || assignment !== "all") && (
             <Button
               variant="ghost"
               size="sm"
               className="h-9"
               data-testid="vehicles-filter-clear"
               onClick={() => {
+                setQ("");
                 setCity("all");
                 setStatus("all");
                 setAssignment("all");
+                clearFilterState("vehicles");
                 nav("/vehicles", { replace: true });
               }}
             >

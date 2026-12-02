@@ -12,6 +12,7 @@ import { MonthlySheetDialog } from "@/components/MonthlySheetDialog";
 import { api, downloadBlob, errMsg } from "@/lib/api";
 import { useUser } from "@/context/UserContext";
 import { inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
+import { loadFilterState, saveFilterState, clearFilterState } from "@/lib/filterStorage";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PageHeader, Pager, StatCard, SortTh, usePaged } from "@/components/kit";
 
@@ -19,7 +20,8 @@ export default function DriversPage() {
   const nav = useNavigate();
   const { hasRole } = useUser();
   const isAdmin = hasRole("admin");
-  const [q, setQ] = useState("");
+  const [savedInit] = useState(() => loadFilterState("drivers", null));
+  const [q, setQ] = useState(() => savedInit?.q || "");
   const [rows, setRows] = useState([]);
   const [edit, setEdit] = useState(undefined);
   const [adj, setAdj] = useState(null);
@@ -28,12 +30,17 @@ export default function DriversPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [status, setStatus] = useState("all");
-  const [city, setCity] = useState(() => new URLSearchParams(window.location.search).get("city") || "all");
-  const [vehicleFilter, setVehicleFilter] = useState(() =>
-    new URLSearchParams(window.location.search).get("vehicle") === "none" ? "unassigned" : "all"
-  );
-  const [sort, setSort] = useState({ key: "driver_code", dir: "asc" });
+  const [status, setStatus] = useState(() => savedInit?.status || "all");
+  const [city, setCity] = useState(() => new URLSearchParams(window.location.search).get("city") || savedInit?.city || "all");
+  const [vehicleFilter, setVehicleFilter] = useState(() => {
+    const vParam = new URLSearchParams(window.location.search).get("vehicle");
+    return vParam === "none" ? "unassigned" : (savedInit?.vehicleFilter || "all");
+  });
+  const [sort, setSort] = useState(() => savedInit?.sort || { key: "driver_code", dir: "asc" });
+
+  useEffect(() => {
+    saveFilterState("drivers", { q, status, city, vehicleFilter, sort });
+  }, [q, status, city, vehicleFilter, sort]);
 
   const cities = useMemo(() => {
     const set = new Set([...FLEET_CITIES, ...rows.map((d) => d.city).filter(Boolean)]);
@@ -205,16 +212,18 @@ export default function DriversPage() {
               <SelectItem value="unassigned">Without vehicle</SelectItem>
             </SelectContent>
           </Select>
-          {(city !== "all" || status !== "all" || vehicleFilter !== "all") && (
+          {(q || city !== "all" || status !== "all" || vehicleFilter !== "all") && (
             <Button
               variant="ghost"
               size="sm"
               className="h-9"
               data-testid="drivers-filter-clear"
               onClick={() => {
+                setQ("");
                 setCity("all");
                 setStatus("all");
                 setVehicleFilter("all");
+                clearFilterState("drivers");
                 nav("/drivers", { replace: true });
               }}
             >

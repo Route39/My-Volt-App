@@ -20,7 +20,7 @@ const NAV = [
 function RequireDriver() {
   const { authed, loading } = useDriver();
   const loc = useLocation();
-  if (loading) return <div className="min-h-screen flex items-center justify-center bg-white"><Loader2 className="w-6 h-6 animate-spin text-red-500" /></div>;
+  if (loading) return <div className="min-h-screen w-full flex items-center justify-center bg-slate-100"><Loader2 className="w-6 h-6 animate-spin text-red-500" /></div>;
   if (!authed) return <Navigate to="/driver/login" replace state={{ from: loc.pathname }} />;
   return <Outlet />;
 }
@@ -91,9 +91,9 @@ function DriverShell() {
   if (loc.pathname.startsWith("/driver/kyc")) return <Navigate to="/driver" replace />;
 
   return (
-    <div className="h-[100dvh] bg-slate-50 flex flex-col overflow-hidden" onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
+    <div className="h-[100dvh] w-full bg-slate-100 flex flex-col items-center overflow-hidden" onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
       <div
-        className={`max-w-md w-full mx-auto flex flex-col h-full bg-slate-50 relative ${appLocked ? "pointer-events-none select-none" : ""}`}
+        className={`max-w-md w-full mx-auto flex flex-col h-full bg-slate-50 relative sm:shadow-2xl sm:border-x sm:border-slate-200/80 ${appLocked ? "pointer-events-none select-none" : ""}`}
         aria-hidden={appLocked || undefined}
         ref={(el) => { if (el) { if (appLocked) el.setAttribute("inert", ""); else el.removeAttribute("inert"); } }}>
         {/* {data?.week_off?.notice && <WeekOffApprovedNotice notice={data.week_off.notice} onClose={refresh} />} */}

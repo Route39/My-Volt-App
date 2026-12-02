@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { X, Download, Loader2, Search } from "lucide-react";
@@ -10,26 +10,34 @@ import { TxnFilters, EMPTY_FILTERS, toParams } from "@/components/TxnFilters";
 import { PageHeader, Pager } from "@/components/kit";
 import { api, downloadBlob } from "@/lib/api";
 import { todayIso } from "@/lib/format";
+import { loadFilterState, saveFilterState, hasSavedFilterState } from "@/lib/filterStorage";
 
 const SIZE = 25;
 
 const KEY = "ledger_state";
+const LOCAL_LEDGER_KEY = "ledger";
 
 export default function HistoryPage() {
   const nav = useNavigate();
-  const [driver, setDriver] = useState(null);
   const [hasUrlFilters] = useState(() => {
     const u = new URLSearchParams(window.location.search);
     return Boolean(u.get("city") || u.get("date") || u.get("status"));
   });
+  const [hasLocalInit] = useState(() => hasSavedFilterState(LOCAL_LEDGER_KEY));
+  const [savedInit] = useState(() => loadFilterState(LOCAL_LEDGER_KEY, null));
+  const [driver, setDriver] = useState(() => (!hasUrlFilters && savedInit?.driver ? savedInit.driver : null));
   const [filters, setFilters] = useState(() => {
-    const u = new URLSearchParams(window.location.search);
-    const d = u.get("date") || "";
-    return { ...EMPTY_FILTERS, city: u.get("city") || "all", date_from: d, date_to: d, status: u.get("status") || "all" };
+    if (hasUrlFilters) {
+      const u = new URLSearchParams(window.location.search);
+      const d = u.get("date") || "";
+      return { ...EMPTY_FILTERS, city: u.get("city") || "all", date_from: d, date_to: d, status: u.get("status") || "all" };
+    }
+    return savedInit?.filters ? { ...EMPTY_FILTERS, ...savedInit.filters } : EMPTY_FILTERS;
   });
-  const [q, setQ] = useState("");
-  const [sort, setSort] = useState({ key: "submitted_at", dir: "desc" });
-  const [page, setPage] = useState(1);
+  const [q, setQ] = useState(() => (!hasUrlFilters && savedInit?.q !== undefined ? savedInit.q : ""));
+  const [sort, setSort] = useState(() => savedInit?.sort || { key: "submitted_at", dir: "desc" });
+  const [page, setPage] = useState(() => (!hasUrlFilters && savedInit?.page ? Number(savedInit.page) : 1));
+  const didMountFilterRef = useRef(false);
   const [dbLoaded, setDbLoaded] = useState(false);
   const [data, setData] = useState({ items: [], total: 0 });
   const [loading, setLoading] = useState(true);
@@ -38,23 +46,29 @@ export default function HistoryPage() {
   const key = JSON.stringify(params);
 
   useEffect(() => {
+    saveFilterState(LOCAL_LEDGER_KEY, { filters, driver, q, sort, page });
+  }, [filters, driver, q, sort, page]);
+
+  useEffect(() => {
+    if (hasUrlFilters || hasLocalInit) {
+      setDbLoaded(true);
+      return;
+    }
     let active = true;
     api.get(`/user/state/${KEY}`).then((r) => {
       if (!active) return;
       const v = r.data?.value;
       if (v && typeof v === "object") {
-        if (!hasUrlFilters) {
-          if (v.filters) setFilters(v.filters);
-          if (v.q !== undefined) setQ(v.q);
-          if (v.page) setPage(v.page);
-        }
+        if (v.filters) setFilters(v.filters);
+        if (v.q !== undefined) setQ(v.q);
+        if (v.page) setPage(v.page);
         if (v.sort) setSort(v.sort);
       }
     }).catch(() => {}).finally(() => {
       if (active) setDbLoaded(true);
     });
     return () => { active = false; };
-  }, [hasUrlFilters]);
+  }, [hasUrlFilters, hasLocalInit]);
 
   useEffect(() => {
     if (!dbLoaded) return;
@@ -64,7 +78,13 @@ export default function HistoryPage() {
     return () => clearTimeout(t);
   }, [dbLoaded, filters, q, sort, page]);
 
-  useEffect(() => { setPage(1); }, [key]);
+  useEffect(() => {
+    if (!didMountFilterRef.current) {
+      didMountFilterRef.current = true;
+      return;
+    }
+    setPage(1);
+  }, [key]);
   useEffect(() => {
     setLoading(true);
     const t = setTimeout(() => {

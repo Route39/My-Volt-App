@@ -3,6 +3,10 @@
 @tailwind components;
 @tailwind utilities;
 
+html, body, #root {
+    width: 100%;
+}
+
 body {
     margin: 0;
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;

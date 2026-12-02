@@ -19,6 +19,7 @@ import { useUser } from "@/context/UserContext";
 import { PageHeader, StatCard, EmptyState } from "@/components/kit";
 import { api, errMsg } from "@/lib/api";
 import { inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
+import { loadFilterState, saveFilterState, clearFilterState } from "@/lib/filterStorage";
 import { toast } from "sonner";
 
 const parseMonth = (s) => {
@@ -80,10 +81,17 @@ export default function CalendarPage() {
   const [board, setBoard] = useState(null);
   const [boardLoading, setBoardLoading] = useState(true);
   const [showDirectory, setShowDirectory] = useState(!driverId);
-  const [schemeFilter, setSchemeFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("pending_all");
-  const [cityFilter, setCityFilter] = useState("all");
-  const [dirSearch, setDirSearch] = useState("");
+  const [savedDirInit] = useState(() =>
+    loadFilterState("calendar_dir", { schemeFilter: "all", statusFilter: "pending_all", cityFilter: "all", dirSearch: "" })
+  );
+  const [schemeFilter, setSchemeFilter] = useState(savedDirInit.schemeFilter);
+  const [statusFilter, setStatusFilter] = useState(savedDirInit.statusFilter);
+  const [cityFilter, setCityFilter] = useState(savedDirInit.cityFilter);
+  const [dirSearch, setDirSearch] = useState(savedDirInit.dirSearch);
+
+  useEffect(() => {
+    saveFilterState("calendar_dir", { schemeFilter, statusFilter, cityFilter, dirSearch });
+  }, [schemeFilter, statusFilter, cityFilter, dirSearch]);
 
   useEffect(() => {
     if (!driverId) setShowDirectory(true);
@@ -370,6 +378,24 @@ export default function CalendarPage() {
                 </button>
               ))}
             </div>
+            {(schemeFilter !== "all" || statusFilter !== "all" || cityFilter !== "all" || dirSearch) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 ml-auto"
+                data-testid="cal-dir-filters-clear"
+                onClick={() => {
+                  setSchemeFilter("all");
+                  setStatusFilter("all");
+                  setCityFilter("all");
+                  setDirSearch("");
+                  clearFilterState("calendar_dir");
+                }}
+              >
+                <X className="mr-1 h-3.5 w-3.5" />Clear
+              </Button>
+            )}
           </div>
 
           <div className="max-h-[420px] overflow-auto">
