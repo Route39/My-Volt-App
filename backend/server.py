@@ -3770,6 +3770,9 @@ async def _driver_account(drv):
         app_unpaid_dates = sorted(app_rent_by_date)
         app_rent_due = round(sum(app_rent_by_date.values()), 2)
 
+    today_day_status = ((drv.get("day_statuses") or {}).get(today_str) or {}).get("type")
+    today_is_week_off = (today_day_status == "week_off")
+
     return {
         "status": "blocked" if drv.get("status") == "Suspended" else ("overdue" if (not today_paid or (app_rent_due > 0 and ptype == "rent")) else "active"),
         "payment_type": ptype,
@@ -3784,7 +3787,11 @@ async def _driver_account(drv):
         "overdue_days": 0,
         "today_date": today_str,
         "today_due": today_due,
+        "today_short": round(today_short, 2),
         "today_paid": today_paid,
+        "today_is_week_off": today_is_week_off,
+        "today_day_status": today_day_status,
+        "launch_date": launch_date_str,
         "today_pending_verification": today_pending_verification,
         "today_paid_amount": round(today_paid_amt, 2),
         "daily_rent": float(drv.get("daily_rent") or 0),
@@ -3844,7 +3851,7 @@ async def driver_me(drv=Depends(current_app_driver)):
         "from_date": from_d,
         "to_date": to_d,
         "date": from_d,
-        "reason": settings.get("free_rent_reason") or "App Launch Celebration - Free Rent Day!",
+        "reason": settings.get("free_rent_reason") or "Free Rent Day",
         "image_url": settings.get("free_rent_image_url") or "",
         "banner_url": settings.get("free_rent_image_url") or "",
         "time_text": f"From 12:00 AM on {from_d} to 11:59 PM on {to_d} (Daily rent resumes at 12:00 AM midnight)",
@@ -4240,6 +4247,8 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
             date.fromisoformat(body.payment_date)
         except ValueError:
             raise HTTPException(400, "Invalid payment_date format (expected YYYY-MM-DD)")
+        if ptype == "rent" and ((drv.get("day_statuses") or {}).get(body.payment_date) or {}).get("type") == "week_off":
+            raise HTTPException(400, "You are on Week-off on this date — no need to pay.")
         dates = [body.payment_date]
         covers_amounts = {body.payment_date: order_amount}
     else:
@@ -5125,6 +5134,8 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         approved = sum(t["amount"] for t in active if t["status"] == "approved")
         
         is_global_free = _is_date_in_free_rent(ds, settings)
+        day_status_type = ((drv.get("day_statuses") or {}).get(ds) or {}).get("type")
+        is_week_off = (day_status_type == "week_off")
         pt = drv.get("payment_type") or "rent"
         daily_rent = float(drv.get("daily_rent", 0.0) or 0.0) if pt == "rent" else 0.0
         is_pre_launch_past = bool(ds < launch_date_str and ds < today.isoformat() and not active and not rejected)
@@ -5137,7 +5148,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             status_label = "Joining Day (Free)"
         elif is_global_free or (ds in free):
             status = "rent_free"
-            status_label = "No Rent (Free Day)"
+            status_label = "Week-off (No Need to Pay)" if is_week_off else "No Rent (Free Day)"
         elif any(t["status"] == "pending" for t in active):
             status = "pending"
             status_label = "Pending Verification"
@@ -5227,6 +5238,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             "payment_type": pt,
             "commission_pct": float(drv.get("commission_pct") or 50.0) if pt == "commission" else None,
             "is_free": is_before_joining or is_joining_free or is_global_free or is_pre_launch_past or (ds in free),
+            "is_week_off": is_week_off,
             "amount": sum(t["amount"] for t in active) if active else 0,
             "daily_rate": 0 if (is_before_joining or is_joining_free or is_global_free or is_pre_launch_past or (ds in free) or pt == "salary") else daily_rent,
             "reason": day_reason,

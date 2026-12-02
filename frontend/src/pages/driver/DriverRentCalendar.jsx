@@ -11,10 +11,14 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
   const [viewMode, setViewMode] = useState("filter"); // "filter" (clean filter list) vs "grid"
   const [inlineReceipt, setInlineReceipt] = useState({ loading: false, url: null });
   const [receiptModal, setReceiptModal] = useState(null);
+  const MIN_YEAR = 2026;
+  const MIN_MONTH = 12;
   const istNowStr = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const [istY, istM] = istNowStr.split("-").map(Number);
-  const [year, setYear] = useState(istY);
-  const [month, setMonth] = useState(istM);
+  const isBeforeMin = istY < MIN_YEAR || (istY === MIN_YEAR && istM < MIN_MONTH);
+  const [year, setYear] = useState(isBeforeMin ? MIN_YEAR : istY);
+  const [month, setMonth] = useState(isBeforeMin ? MIN_MONTH : istM);
+  const canGoPrev = year > MIN_YEAR || (year === MIN_YEAR && month > MIN_MONTH);
 
   const fetchCal = async (y, m) => {
     setLoading(true);
@@ -95,6 +99,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
   };
 
   const prevMonth = () => {
+    if (!canGoPrev) return;
     if (month === 1) {
       setYear(year - 1);
       setMonth(12);
@@ -150,7 +155,8 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
           </button>
           <button
             onClick={prevMonth}
-            className="p-1.5 rounded-full hover:bg-slate-100 text-slate-600 transition-colors"
+            disabled={!canGoPrev}
+            className="p-1.5 rounded-full hover:bg-slate-100 text-slate-600 transition-colors disabled:opacity-30 disabled:pointer-events-none"
             data-testid="cal-prev-month"
           >
             <ChevronLeft className="w-5 h-5" />
@@ -260,13 +266,15 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
                   data-testid={`date-chip-${d.date}`}
                   className={`shrink-0 w-14 py-2 px-1 rounded-2xl flex flex-col items-center justify-between text-center transition-all ${
                     isSel
-                      ? "bg-slate-900 text-white ring-2 ring-red-500 shadow-md scale-105"
+                      ? isPaid
+                        ? "bg-emerald-600 text-white ring-2 ring-emerald-700 shadow-md scale-105"
+                        : "bg-slate-900 text-white ring-2 ring-red-500 shadow-md scale-105"
                       : isPreLaunch
                       ? "bg-slate-50 text-slate-400 border border-slate-100 opacity-70"
                       : isFree
                       ? "bg-purple-50 text-purple-950 border border-purple-200 hover:bg-purple-100"
                       : isPaid
-                      ? "bg-emerald-50 text-emerald-950 border border-emerald-200 hover:bg-emerald-100"
+                      ? "bg-emerald-100 text-emerald-950 border-2 border-emerald-400 hover:bg-emerald-200"
                       : isRejected
                       ? "bg-rose-100 text-rose-900 border-2 border-rose-400 hover:bg-rose-200"
                       : isPending
@@ -279,7 +287,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
                   <span className="text-[10px] font-semibold opacity-75 uppercase">{d.weekday}</span>
                   <span className="text-base font-black my-0.5">{d.day}</span>
                   {isPaid && d.amount > 0 ? (
-                    <span className={`text-[9px] font-extrabold leading-none ${isSel ? "text-emerald-300" : "text-emerald-700"}`}>
+                    <span className={`text-[9px] font-extrabold leading-none ${isSel ? "text-emerald-100" : "text-emerald-800"}`}>
                       {inr(d.amount)}
                     </span>
                   ) : (
@@ -327,14 +335,14 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
                   onClick={() => setSelectedDay(d)}
                   data-testid={`cal-day-${d.date}`}
                   className={`h-11 rounded-xl relative flex flex-col items-center justify-center font-bold text-xs transition-all ${
-                    isSel ? "ring-2 ring-red-500 scale-105 shadow-md z-10" : ""
+                    isSel ? (isPaid ? "ring-2 ring-emerald-600 scale-105 shadow-md z-10" : "ring-2 ring-red-500 scale-105 shadow-md z-10") : ""
                   } ${
                     isBeforeJoining
                       ? "bg-slate-50 text-slate-400 border border-slate-100 opacity-60"
                       : isFree
                       ? "bg-purple-100 text-purple-900 border border-purple-300"
                       : isPaid
-                      ? "bg-emerald-100 text-emerald-900 border border-emerald-300"
+                      ? "bg-emerald-100 text-emerald-950 border-2 border-emerald-400"
                       : isRejected
                       ? "bg-red-100 text-red-900 border-2 border-red-400"
                       : isPending
@@ -419,7 +427,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
               {selectedDay.status === "before_joining" ? (
                 <span className="text-slate-500 font-bold">₹0 ({selectedDay.reason || "Before Joining"})</span>
               ) : selectedDay.status === "pre_launch" ? (
-                <span className="text-slate-500 font-bold">₹0 (Before App Launch)</span>
+                <span className="text-slate-500 font-bold">₹0 (Not Active)</span>
               ) : selectedDay.payment_type === "salary" ? (
                 <span className="text-emerald-700 font-extrabold">Salary Plan (Enter Earnings)</span>
               ) : selectedDay.payment_type === "commission" ? (
@@ -440,18 +448,27 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
             </div>
           ) : selectedDay.status === "pre_launch" ? (
             <div className="rounded-xl bg-slate-100 border border-slate-200 p-2.5 text-xs text-slate-600 font-medium">
-              {selectedDay.reason || "App online payments launch on 1 Dec 2026."}
+              Before 1 Dec 2026.
             </div>
           ) : selectedDay.is_free && !(selectedDay.status === "paid" || selectedDay.status === "verified") ? (
-            <div className="rounded-xl bg-purple-100/70 border border-purple-200 p-2.5 space-y-1">
-              <div className="text-xs font-bold text-purple-900 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-purple-700" />
-                {selectedDay.reason || "App Launch Celebration - Free Rent Day!"}
+            (selectedDay.is_week_off || (selectedDay.reason || "").toLowerCase().includes("week off")) ? (
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 space-y-1" data-testid="cal-day-week-off">
+                <div className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>You are on Week-off — No need to pay (₹0)</span>
+                </div>
+                <div className="text-[11px] text-emerald-800 font-medium">
+                  This day is marked as Week-off on your calendar.
+                </div>
               </div>
-              <div className="text-[11px] text-purple-800 font-medium">
-                ⏰ Time window: 12:00 AM midnight to 11:59 PM (resumes 12:00 AM next day).
+            ) : (
+              <div className="rounded-xl bg-purple-100/70 border border-purple-200 p-2.5 space-y-1">
+                <div className="text-xs font-bold text-purple-900 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-purple-700" />
+                  {selectedDay.reason || "Free Rent Day — No rent charged"}
+                </div>
               </div>
-            </div>
+            )
           ) : (selectedDay.status === "paid" || selectedDay.status === "verified" || selectedDay.status === "partial") && selectedDay.amount > 0 ? (
             <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 space-y-2.5 text-xs text-emerald-950" data-testid="cal-day-paid-receipt">
               <div className="flex items-center justify-between gap-2">

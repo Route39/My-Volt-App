@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
-import { Receipt, Sparkles, CheckCircle2, FileText, X, Loader2, AlertTriangle, Wallet, Upload } from "lucide-react";
+import { Receipt, CheckCircle2, FileText, X, Loader2, AlertTriangle, Wallet, Upload } from "lucide-react";
 import { useDriver } from "../../context/DriverAuthContext";
 import dapi from "../../lib/driverApi";
 import { inr, fmtDate } from "../../lib/format";
-import DriverRentCalendar from "./DriverRentCalendar";
 import { PayModals } from "./DriverHome";
 import RejectProofModal from "./RejectProofModal";
 
@@ -30,7 +29,6 @@ export default function DriverPayments() {
   const [pay, setPay] = useState(null);
   const [payDay, setPayDay] = useState(null);
   const [rejectProofTarget, setRejectProofTarget] = useState(null);
-  const [calKey, setCalKey] = useState(0);
   const [receiptModal, setReceiptModal] = useState(null); // { url, loading, title, utr }
 
   const loadPayments = () => {
@@ -46,9 +44,6 @@ export default function DriverPayments() {
       if (receiptModal?.url) URL.revokeObjectURL(receiptModal.url);
     };
   }, [receiptModal?.url]);
-
-  const freeRent = data?.free_rent;
-  const isTodayFree = !!(data?.account?.is_free_today || freeRent?.is_free_today);
 
   const handlePayDay = (day) => {
     setPayDay(day);
@@ -77,25 +72,6 @@ export default function DriverPayments() {
   return (
     <div className="px-5 pt-6 space-y-4 pb-20" data-testid="driver-payments">
       <h1 className="text-2xl font-extrabold text-slate-900">Payments</h1>
-
-      {isTodayFree && (
-        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 flex items-start gap-3 shadow-sm" data-testid="free-rent-payment-banner">
-          <Sparkles className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-          <div>
-            <div className="font-bold text-sm">Today is a Free Rent Day! (₹0)</div>
-            <div className="text-xs text-emerald-800 mt-0.5">
-              {freeRent?.reason || "Launch day celebration — daily rent is waived for today."}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Date-wise Rent Calendar */}
-      <DriverRentCalendar
-        onPayDay={handlePayDay}
-        onUploadRejectedProof={(day) => setRejectProofTarget(day)}
-        refreshKey={calKey}
-      />
       {items === null ? (
         <div className="space-y-3">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-20 rounded-3xl bg-slate-100 animate-pulse" />)}</div>
       ) : items.length === 0 ? (
@@ -236,7 +212,7 @@ export default function DriverPayments() {
         setPay={(v) => { setPay(v); if (!v) setPayDay(null); }}
         data={data}
         selectedDay={payDay}
-        refresh={() => { refresh?.(); loadPayments(); setCalKey((k) => k + 1); }}
+        refresh={() => { refresh?.(); loadPayments(); }}
       />
       <RejectProofModal
         target={rejectProofTarget}
@@ -245,7 +221,6 @@ export default function DriverPayments() {
           setRejectProofTarget(null);
           refresh?.();
           loadPayments();
-          setCalKey((k) => k + 1);
         }}
       />
     </div>

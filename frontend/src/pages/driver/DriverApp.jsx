@@ -1,10 +1,9 @@
 import { Routes, Route, Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Home, KeyRound, Receipt, User, Loader2, Ban, Clock, PhoneCall, LogOut, CalendarDays, CalendarCheck } from "lucide-react";
+import { Home, Receipt, User, Loader2, Ban, Clock, PhoneCall, LogOut, CalendarDays, CalendarCheck } from "lucide-react";
 import { useState, useEffect } from "react";
 import { DriverAuthProvider, useDriver } from "../../context/DriverAuthContext";
 import DriverLogin from "./DriverLogin";
 import DriverHome from "./DriverHome";
-import DriverRental from "./DriverRental";
 import DriverPayments from "./DriverPayments";
 import DriverProfile from "./DriverProfile";
 import DriverWeekOff from "./DriverWeekOff";
@@ -13,7 +12,6 @@ import PackageCollectionPopup from "./PackageCollectionPopup";
 
 const NAV = [
   { to: "/driver", label: "Home", icon: Home, end: true },
-  { to: "/driver/rental", label: "Rental", icon: KeyRound },
   { to: "/driver/payments", label: "Payments", icon: Receipt },
   { to: "/driver/week-off", label: "Week-off", icon: CalendarDays },
   { to: "/driver/profile", label: "Profile", icon: User },
@@ -191,7 +189,7 @@ export default function DriverApp() {
           <Route element={<DriverShell />}>
             <Route path="/driver" element={<DriverHome />} />
             <Route path="/driver/kyc" element={<Navigate to="/driver" replace />} />
-            <Route path="/driver/rental" element={<DriverRental />} />
+            <Route path="/driver/rental" element={<Navigate to="/driver" replace />} />
             <Route path="/driver/payments" element={<DriverPayments />} />
             <Route path="/driver/week-off" element={<DriverWeekOff />} />
             <Route path="/driver/profile" element={<DriverProfile />} />
