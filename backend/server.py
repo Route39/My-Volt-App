@@ -3368,16 +3368,18 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
         "collection_pct": collection_pct,
         "submitted": round(sum(r["submitted"] for r in kpi_rows), 2),
         "outstanding": outstanding,
+        "view_pending": sum(1 for r in el if r["status"] in pend_statuses),
+        "rental_pending_view": sum(1 for r in rental_el if r["status"] in pend_statuses),
         "rental_total": len(rental_all),
         "rental_paid": sum(1 for r in rental_all if r["status"] == "verified"),
         "rental_pending": sum(1 for r in rental_all if r["eligible"] and r["status"] in pend_statuses),
         "rental_outstanding": round(sum(r["outstanding"] for r in rental_all if r["eligible"]), 2),
         "commission_total": len(comm_all),
         "commission_paid": sum(1 for r in comm_all if r["status"] == "verified"),
-        "commission_pending": sum(1 for r in comm_all if r["eligible"] and r["status"] in ("unpaid", "pending", "rejected")),
+        "commission_pending": sum(1 for r in kpi_rows if r["payment_type"] == "commission" and r["eligible"] and r["status"] in pend_statuses) if (staff_id and staff_id != "all") else sum(1 for r in comm_all if r["eligible"] and r["status"] in pend_statuses),
         "salary_total": len(sal_all),
         "salary_paid": sum(1 for r in sal_all if r["status"] == "verified"),
-        "salary_pending": sum(1 for r in sal_all if r["eligible"] and r["status"] in ("unpaid", "pending", "rejected")),
+        "salary_pending": sum(1 for r in kpi_rows if r["payment_type"] == "salary" and r["eligible"] and r["status"] in pend_statuses) if (staff_id and staff_id != "all") else sum(1 for r in sal_all if r["eligible"] and r["status"] in pend_statuses),
     }
     rows = kpi_rows
     if status and status != "all":
@@ -3405,7 +3407,7 @@ async def overview_fleet(date: Optional[str] = None, user=Depends(current_user))
     except ValueError:
         raise HTTPException(400, "Invalid date format; expected YYYY-MM-DD")
     drivers = await db.drivers.find({"status": "Active"}, P).to_list(20000)
-    vehicles = await db.vehicles.find({}, {"_id": 0, "vehicle_id": 1, "city": 1, "rental_status": 1}).to_list(20000)
+    vehicles = await db.vehicles.find({}, {"_id": 0, "vehicle_id": 1, "city": 1, "rental_status": 1, "status": 1}).to_list(20000)
     settings = await get_settings()
     by_drv = {}
     for t in await db.transactions.find({"payment_date": day}, P).sort("submitted_at", 1).to_list(100000):
@@ -3422,7 +3424,10 @@ async def overview_fleet(date: Optional[str] = None, user=Depends(current_user))
     for v in vehicles:
         c = C(v.get("city")); c["vehicles"] += 1
         on = v["vehicle_id"] in assigned or v.get("rental_status") == "rented"
-        c["rented" if on else "available"] += 1
+        if on:
+            c["rented"] += 1
+        elif v.get("status", "Active") == "Active":
+            c["available"] += 1
         if v["vehicle_id"] not in assigned: c["vehicles_without_driver"] += 1
     for d in drivers:
         c = C(d.get("city")); c["drivers"] += 1
@@ -3524,15 +3529,18 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
     m_outstanding = round(m_outstanding, 2)
     m_ver_all = round(sums(mts, "approved"), 2)
     m_pct = round((m_ver_rent_applied / m_exp) * 100.0, 1) if m_exp > 0 else 0.0
+    pending_all_docs = await db.transactions.find({"status": "pending"}, {"_id": 0, "amount": 1}).to_list(20000)
 
     by_city = sorted(city_map.values(), key=lambda x: x["city"])
     return {"series": series, "month": {"expected": m_exp, "verified": m_ver_rent_applied, "verified_all": m_ver_all,
                                          "pending": round(sums(mts, "pending"), 2),
+                                         "pending_count": sum(1 for t in mts if t.get("status") == "pending"),
                                          "outstanding": m_outstanding, "collection_pct": m_pct},
             "counts": {"active_drivers": len(drivers), "total_drivers": total_drivers,
                        "vehicles": len(all_vehicles),
                        "vehicles_active": sum(1 for v in all_vehicles if v.get("status") == "Active"),
-                       "pending_txns": await db.transactions.count_documents({"status": "pending"})},
+                       "pending_txns": len(pending_all_docs),
+                       "pending_amount_total": round(sum(float(t.get("amount") or 0) for t in pending_all_docs), 2)},
             "by_city": by_city}
 # ================== DRIVER APP (mobile OTP login) ==================
 # Drivers created in MyVolt (db.drivers, matched by 10-digit mobile) log into
@@ -5437,6 +5445,18 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
 
 
 app.include_router(api)
+
+
+@app.middleware("http")
+async def no_cache_api_middleware(request: Request, call_next):
+    response = await call_next(request)
+    p = request.url.path
+    if p.startswith("/api/") and not p.startswith(("/api/files/", "/api/public/files/", "/api/driver/files/")):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,

@@ -4,7 +4,13 @@ export const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 export const USER_KEY = "r39_user";
 export const TOKEN_KEY = "r39_token";
 
-export const api = axios.create({ baseURL: API });
+export const api = axios.create({
+  baseURL: API,
+  headers: {
+    "Cache-Control": "no-cache",
+    Pragma: "no-cache",
+  },
+});
 
 const imageCache = new Map();
 

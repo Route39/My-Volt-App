@@ -320,7 +320,7 @@ export default function VehiclesPage() {
   const cityStats = useMemo(() => {
     const map = {};
     rows.forEach((v) => {
-      const c = v.city || "Other";
+      const c = normalizeCity(v.city) || "Other";
       if (!map[c]) map[c] = { city: c, count: 0 };
       map[c].count += 1;
     });

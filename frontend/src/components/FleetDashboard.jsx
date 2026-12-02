@@ -22,7 +22,17 @@ export default function FleetDashboard() {
   const [data, setData] = useState(null);
   const nav = useNavigate();
   const go = (path, q = "") => nav(`${path}?${city === "All" ? "" : `city=${encodeURIComponent(city)}&`}${q}`);
-  useEffect(() => { api.get("/overview/fleet", { params: { date } }).then((r) => setData(r.data)).catch(() => setData(null)); }, [date]);
+  useEffect(() => {
+    const load = () => api.get("/overview/fleet", { params: { date } }).then((r) => setData(r.data)).catch(() => setData(null));
+    load();
+    const onFocus = () => { if (!document.hidden) load(); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [date]);
   const rows = useMemo(() => (data?.cities || []).filter((r) => city === "All" || r.city === city), [data, city]);
   const t = useMemo(() => rows.reduce((a, r) => { Object.keys(r).forEach((k) => { if (k !== "city") a[k] = (a[k] || 0) + r[k]; }); return a; }, {}), [rows]);
   const today = iso(new Date()), yest = iso(new Date(Date.now() - 86400000));

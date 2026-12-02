@@ -21,7 +21,15 @@ const Quick = ({ to, icon: Icon, label, hint, testId }) => (
 export const useOverview = () => {
   const [data, setData] = useState(null);
   useEffect(() => {
-    api.get("/overview").then((r) => setData(r.data));
+    const load = () => api.get("/overview").then((r) => setData(r.data)).catch(() => {});
+    load();
+    const onFocus = () => { if (!document.hidden) load(); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
   }, []);
   return data;
 };
@@ -30,11 +38,13 @@ export const MonthKpis = ({ data }) => {
   if (!data) return <div className="grid grid-cols-1 gap-3 w375:grid-cols-2 lg:grid-cols-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-[92px]" />)}</div>;
   const m = data.month;
   const pct = m.collection_pct ?? (m.expected ? Math.min(100, (m.verified / m.expected) * 100) : 0);
+  const mtdPend = m.pending_count ?? 0;
+  const pendHint = `${mtdPend} MTD waiting${data.counts.pending_txns > mtdPend ? ` · ${data.counts.pending_txns} total` : ""}`;
   return (
     <div className="grid grid-cols-1 gap-3 w375:grid-cols-2 lg:grid-cols-4">
       <StatCard label="Rent expected (MTD)" value={inr(m.expected)} hint={`${data.counts.active_drivers} active drivers`} testId="ov-expected" />
       <StatCard label="Verified collection" value={inr(m.verified)} tone="st-verified" hint={`${pct.toFixed(1)}% of expected`} testId="ov-verified"><Progress value={pct} /></StatCard>
-      <StatCard label="Pending verification" value={inr(m.pending)} tone="st-pending" hint={`${data.counts.pending_txns} payments waiting`} testId="ov-pending" />
+      <StatCard label="Pending verification" value={inr(m.pending)} tone="st-pending" hint={pendHint} testId="ov-pending" />
       <StatCard label="Outstanding rent" value={inr(m.outstanding)} tone="st-rejected" hint="Expected minus verified" testId="ov-outstanding" />
     </div>
   );
@@ -182,6 +192,7 @@ export default function OverviewPage() {
                   <th className="num">Vehicles (Rented / Available)</th>
                   <th className="num">Expected MTD</th>
                   <th className="num">Verified MTD</th>
+                  <th className="num">Outstanding MTD</th>
                 </tr>
               </thead>
               <tbody>
@@ -194,7 +205,8 @@ export default function OverviewPage() {
                       <span className="ml-1 text-xs text-[#64748B]">({c.vehicles_total} total)</span>
                     </td>
                     <td className="num fig">{inr(c.expected)}</td>
-                    <td className="num fig font-semibold text-[#B91C1C]">{inr(c.verified)}</td>
+                    <td className="num fig font-semibold text-[#047857]">{inr(c.verified)}</td>
+                    <td className="num fig font-semibold text-[#B91C1C]">{inr(c.outstanding ?? Math.max((c.expected || 0) - (c.verified || 0), 0))}</td>
                   </tr>
                 ))}
               </tbody>

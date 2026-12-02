@@ -153,6 +153,13 @@ export default function CalendarPage() {
 
   useEffect(() => {
     loadBoard();
+    const onFocus = () => { if (!document.hidden) loadBoard(); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
   }, [loadBoard]);
 
   useEffect(() => {
@@ -191,8 +198,34 @@ export default function CalendarPage() {
   };
 
   const driver = cal?.driver;
-  const k = board?.kpis || {};
   const boardRows = useMemo(() => board?.rows || [], [board]);
+  const cityBoardRows = useMemo(
+    () => boardRows.filter((r) => cityFilter === "all" || normalizeCity(r.city) === normalizeCity(cityFilter)),
+    [boardRows, cityFilter]
+  );
+  const k = useMemo(() => {
+    if (!board) return {};
+    if (cityFilter === "all") return board.kpis || {};
+    const rows = cityBoardRows;
+    const pend = ["unpaid", "partial", "pending", "rejected"];
+    const rental = rows.filter((r) => r.payment_type === "rent");
+    const comm = rows.filter((r) => r.payment_type === "commission");
+    const sal = rows.filter((r) => r.payment_type === "salary");
+    const rentalEl = rental.filter((r) => r.eligible);
+    return {
+      total_drivers: rows.length,
+      active_drivers: rows.filter((r) => r.driver_status === "Active").length,
+      paid: rows.filter((r) => r.status === "verified").length,
+      verified: rentalEl.reduce((s, r) => s + Math.min(r.verified || 0, r.expected || 0), 0),
+      rental_total: rental.length,
+      rental_pending: rentalEl.filter((r) => pend.includes(r.status)).length,
+      rental_outstanding: rentalEl.reduce((s, r) => s + (r.outstanding || 0), 0),
+      commission_total: comm.length,
+      commission_pending: comm.filter((r) => r.eligible && pend.includes(r.status)).length,
+      salary_total: sal.length,
+      salary_pending: sal.filter((r) => r.eligible && pend.includes(r.status)).length,
+    };
+  }, [board, cityFilter, cityBoardRows]);
 
   const dirCities = useMemo(() => {
     const set = new Set([...FLEET_CITIES, ...boardRows.map((r) => r.city).filter(Boolean)]);
@@ -326,7 +359,7 @@ export default function CalendarPage() {
             <div className="flex flex-wrap items-center gap-1.5" data-testid="calendar-scheme-tabs">
               {SCHEME_TABS.map(([key, label]) => {
                 const count =
-                  key === "all" ? (k.total_drivers ?? boardRows.length)
+                  key === "all" ? (k.total_drivers ?? cityBoardRows.length)
                   : key === "rent" ? (k.rental_total ?? 0)
                   : key === "commission" ? (k.commission_total ?? 0)
                   : (k.salary_total ?? 0);

@@ -66,7 +66,21 @@ const Kpis = ({ k, status, paymentType, onToggleStatus }) => {
       >
         {!isCollectionPlan && <Progress value={pct} testId="kpi-progress" />}
       </StatCard>
-      <StatCard label="Outstanding" value={inr(k.outstanding)} tone="st-rejected" hint={k.rental_pending ? `${k.rental_pending} rental pending` : "Clear"} testId="kpi-outstanding" active={status === "pending_all"} onClick={() => toggle("pending_all")} />
+      <StatCard
+        label="Outstanding"
+        value={inr(k.outstanding)}
+        tone="st-rejected"
+        hint={
+          paymentType === "salary"
+            ? (k.view_pending ? `${k.view_pending} salary pending` : "Clear")
+            : paymentType === "commission"
+            ? (k.view_pending ? `${k.view_pending} commission pending` : "Clear")
+            : ((k.rental_pending_view ?? k.rental_pending) ? `${k.rental_pending_view ?? k.rental_pending} rental pending` : "Clear")
+        }
+        testId="kpi-outstanding"
+        active={status === "pending_all"}
+        onClick={() => toggle("pending_all")}
+      />
     </div>
   );
 };
@@ -268,6 +282,16 @@ export default function AllDriversPage() {
   }, [hydrated, day, f, sort, page]);
 
   useEffect(() => () => flushFilterState(BOARD_FILTER_KEY), []);
+
+  useEffect(() => {
+    const onFocus = () => { if (!document.hidden) setRefreshKey((k) => k + 1); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, []);
 
   const params_ = { date: day, ...Object.fromEntries(Object.entries(f).filter(([, v]) => v && v !== "all")), sort: sort.key, dir: sort.dir };
   const key = JSON.stringify({ ...params_, page, refreshKey });

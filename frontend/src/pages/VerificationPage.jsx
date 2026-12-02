@@ -104,6 +104,16 @@ export default function VerificationPage() {
   }, [loadSummary, refreshTick]);
 
   useEffect(() => {
+    const onFocus = () => { if (!document.hidden) setRefreshTick((k) => k + 1); };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!hydrated || !period) { setPsum(null); return; }
     api.get("/transactions", { params: { ...base, summary: true } }).then((r) => setPsum(r.data));
     // eslint-disable-next-line react-hooks/exhaustive-deps
