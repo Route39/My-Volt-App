@@ -19,7 +19,7 @@ import { useUser } from "@/context/UserContext";
 import { PageHeader, StatCard, EmptyState } from "@/components/kit";
 import { api, errMsg } from "@/lib/api";
 import { inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
-import { loadFilterState, saveFilterState, clearFilterState } from "@/lib/filterStorage";
+import { getCachedFilterState, hasCachedFilterState, fetchFilterState, saveFilterState, flushFilterState, clearFilterState } from "@/lib/filterStorage";
 import { toast } from "sonner";
 
 const parseMonth = (s) => {
@@ -62,6 +62,9 @@ const PlanBadge = ({ r }) => {
   return <span className="font-semibold text-slate-900">Rent · {inr(r.daily_rent)}</span>;
 };
 
+const CAL_DIR_KEY = "calendar_dir_state";
+const DEFAULT_CAL_DIR = { schemeFilter: "all", statusFilter: "pending_all", cityFilter: "all", dirSearch: "" };
+
 export default function CalendarPage() {
   const [params, setParams] = useSearchParams();
   const nav = useNavigate();
@@ -81,17 +84,36 @@ export default function CalendarPage() {
   const [board, setBoard] = useState(null);
   const [boardLoading, setBoardLoading] = useState(true);
   const [showDirectory, setShowDirectory] = useState(!driverId);
-  const [savedDirInit] = useState(() =>
-    loadFilterState("calendar_dir", { schemeFilter: "all", statusFilter: "pending_all", cityFilter: "all", dirSearch: "" })
-  );
+  const [hydrated, setHydrated] = useState(() => hasCachedFilterState(CAL_DIR_KEY));
+  const [savedDirInit] = useState(() => getCachedFilterState(CAL_DIR_KEY, DEFAULT_CAL_DIR));
   const [schemeFilter, setSchemeFilter] = useState(savedDirInit.schemeFilter);
   const [statusFilter, setStatusFilter] = useState(savedDirInit.statusFilter);
   const [cityFilter, setCityFilter] = useState(savedDirInit.cityFilter);
   const [dirSearch, setDirSearch] = useState(savedDirInit.dirSearch);
 
   useEffect(() => {
-    saveFilterState("calendar_dir", { schemeFilter, statusFilter, cityFilter, dirSearch });
-  }, [schemeFilter, statusFilter, cityFilter, dirSearch]);
+    if (hydrated) return;
+    let active = true;
+    fetchFilterState(CAL_DIR_KEY).then((v) => {
+      if (!active) return;
+      if (v) {
+        if (v.schemeFilter) setSchemeFilter(v.schemeFilter);
+        if (v.statusFilter) setStatusFilter(v.statusFilter);
+        if (v.cityFilter) setCityFilter(v.cityFilter);
+        if (v.dirSearch !== undefined) setDirSearch(v.dirSearch);
+      }
+      setHydrated(true);
+    });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    saveFilterState(CAL_DIR_KEY, { schemeFilter, statusFilter, cityFilter, dirSearch });
+  }, [hydrated, schemeFilter, statusFilter, cityFilter, dirSearch]);
+
+  useEffect(() => () => flushFilterState(CAL_DIR_KEY), []);
 
   useEffect(() => {
     if (!driverId) setShowDirectory(true);
@@ -390,7 +412,7 @@ export default function CalendarPage() {
                   setStatusFilter("all");
                   setCityFilter("all");
                   setDirSearch("");
-                  clearFilterState("calendar_dir");
+                  clearFilterState(CAL_DIR_KEY);
                 }}
               >
                 <X className="mr-1 h-3.5 w-3.5" />Clear

@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api, clearImageCache, TOKEN_KEY, USER_KEY } from "@/lib/api";
+import { resetAllFilterCache } from "@/lib/filterStorage";
 
 const Ctx = createContext(null);
 
@@ -23,6 +24,7 @@ export const UserProvider = ({ children }) => {
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(USER_KEY);
       clearImageCache();
+      resetAllFilterCache();
       setUser(null);
     } finally {
       setLoading(false);
@@ -34,12 +36,16 @@ export const UserProvider = ({ children }) => {
   }, [load]);
 
   useEffect(() => {
-    const onUnauthorized = () => setUser(null);
+    const onUnauthorized = () => {
+      resetAllFilterCache();
+      setUser(null);
+    };
     window.addEventListener("r39:unauthorized", onUnauthorized);
     return () => window.removeEventListener("r39:unauthorized", onUnauthorized);
   }, []);
 
   const login = async (mobile, password) => {
+    resetAllFilterCache();
     const { data } = await api.post("/auth/login", { mobile, password });
     localStorage.setItem(TOKEN_KEY, data.token);
     localStorage.setItem(USER_KEY, data.user.id);
@@ -56,6 +62,7 @@ export const UserProvider = ({ children }) => {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
     clearImageCache();
+    resetAllFilterCache();
     setUser(null);
   };
 

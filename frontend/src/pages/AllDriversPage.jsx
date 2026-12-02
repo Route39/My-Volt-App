@@ -10,7 +10,7 @@ import { StatusPill } from "@/components/StatusPill";
 import { MonthlySheetDialog } from "@/components/MonthlySheetDialog";
 import { api, downloadBlob, errMsg } from "@/lib/api";
 import { inr, todayIso, FLEET_CITIES } from "@/lib/format";
-import { loadFilterState, saveFilterState, clearFilterState } from "@/lib/filterStorage";
+import { getCachedFilterState, hasCachedFilterState, fetchFilterState, saveFilterState, flushFilterState, clearFilterState } from "@/lib/filterStorage";
 
 const STATUSES = [
   ["all", "All statuses"],
@@ -162,12 +162,16 @@ const PlanCell = ({ r }) => {
 };
 
 const DEFAULT_BOARD_FILTERS = { q: "", city: "all", status: "all", payment_type: "all", staff_id: "all", active: "all" };
-const BOARD_FILTER_KEY = "board";
+const BOARD_FILTER_KEY = "board_state";
 
 export default function AllDriversPage() {
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
-  const [savedInit] = useState(() => loadFilterState(BOARD_FILTER_KEY, null));
+  const [hasUrlFilters] = useState(() =>
+    Boolean(params.get("date") || params.get("q") || params.get("city") || params.get("status") || params.get("payment_type"))
+  );
+  const [savedInit] = useState(() => (hasUrlFilters ? null : getCachedFilterState(BOARD_FILTER_KEY, null)));
+  const [hydrated, setHydrated] = useState(() => hasUrlFilters || hasCachedFilterState(BOARD_FILTER_KEY));
   const [day, setDay] = useState(() => params.get("date") || savedInit?.day || todayIso());
   const [f, setF] = useState(() => {
     const base = { ...DEFAULT_BOARD_FILTERS, ...(savedInit?.f || {}) };
@@ -179,7 +183,7 @@ export default function AllDriversPage() {
   });
   const [sort, setSort] = useState(() => savedInit?.sort || { key: "name", dir: "asc" });
   const [page, setPage] = useState(() => Number(savedInit?.page) || 1);
-  const didMountFilterRef = useRef(false);
+  const prevFilterSigRef = useRef(null);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
@@ -195,20 +199,57 @@ export default function AllDriversPage() {
       setCities(merged);
     }).catch(() => {});
   }, []);
+
   useEffect(() => {
-    if (!didMountFilterRef.current) {
-      didMountFilterRef.current = true;
+    if (hydrated) return;
+    let active = true;
+    fetchFilterState(BOARD_FILTER_KEY).then((v) => {
+      if (!active) return;
+      if (v) {
+        if (v.day && !params.has("date")) setDay(v.day);
+        if (v.f) {
+          setF((prev) => ({
+            ...DEFAULT_BOARD_FILTERS,
+            ...v.f,
+            ...(params.has("q") ? { q: prev.q } : {}),
+            ...(params.has("city") ? { city: prev.city } : {}),
+            ...(params.has("status") ? { status: prev.status } : {}),
+            ...(params.has("payment_type") ? { payment_type: prev.payment_type } : {}),
+          }));
+        }
+        if (v.sort) setSort(v.sort);
+        if (v.page) setPage(Number(v.page) || 1);
+      }
+      setHydrated(true);
+    });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const next = JSON.stringify({ f, day, sort });
+    if (prevFilterSigRef.current === null) {
+      prevFilterSigRef.current = next;
       return;
     }
-    setPage(1);
-  }, [f, day, sort]);
+    if (prevFilterSigRef.current !== next) {
+      prevFilterSigRef.current = next;
+      setPage(1);
+    }
+  }, [hydrated, f, day, sort]);
+
   useEffect(() => {
+    if (!hydrated) return;
     saveFilterState(BOARD_FILTER_KEY, { day, f, sort, page });
-  }, [day, f, sort, page]);
+  }, [hydrated, day, f, sort, page]);
+
+  useEffect(() => () => flushFilterState(BOARD_FILTER_KEY), []);
 
   const params_ = { date: day, ...Object.fromEntries(Object.entries(f).filter(([, v]) => v && v !== "all")), sort: sort.key, dir: sort.dir };
   const key = JSON.stringify({ ...params_, page, refreshKey });
   useEffect(() => {
+    if (!hydrated) return;
     setLoading(true);
     const t = setTimeout(() => {
       api.get("/board", { params: { ...params_, page, page_size: 25 } })
@@ -218,11 +259,12 @@ export default function AllDriversPage() {
     }, 200);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [hydrated, key]);
 
   const hasFilters = !!(f.q || f.city !== "all" || f.status !== "all" || f.payment_type !== "all" || f.staff_id !== "all" || f.active !== "all" || day !== todayIso());
   const clearFilters = () => {
     const tdy = todayIso();
+    prevFilterSigRef.current = JSON.stringify({ f: DEFAULT_BOARD_FILTERS, day: tdy, sort });
     setDay(tdy);
     setF(DEFAULT_BOARD_FILTERS);
     setPage(1);

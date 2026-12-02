@@ -14,7 +14,7 @@ import { invalidateVehiclesCache } from "@/components/Vehicles";
 import { api, downloadBlob, errMsg } from "@/lib/api";
 import { useUser } from "@/context/UserContext";
 import { inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
-import { loadFilterState, saveFilterState, clearFilterState } from "@/lib/filterStorage";
+import { getCachedFilterState, hasCachedFilterState, fetchFilterState, saveFilterState, flushFilterState, clearFilterState } from "@/lib/filterStorage";
 import { PageHeader, Pager, StatCard, SortTh, usePaged } from "@/components/kit";
 
 const EMPTY = { vehicle_id: "", reg_no: "", vin: "", city: "Bangalore", status: "Active" };
@@ -223,11 +223,18 @@ const AssignDriverDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
   );
 };
 
+const VEHICLES_FILTER_KEY = "vehicles_state";
+
 export default function VehiclesPage() {
   const nav = useNavigate();
   const { hasRole } = useUser();
   const isAdmin = hasRole("admin");
-  const [savedInit] = useState(() => loadFilterState("vehicles", null));
+  const [hasUrlFilters] = useState(() => {
+    const u = new URLSearchParams(window.location.search);
+    return Boolean(u.get("status") || u.get("city") || u.get("driver"));
+  });
+  const [hydrated, setHydrated] = useState(() => hasUrlFilters || hasCachedFilterState(VEHICLES_FILTER_KEY));
+  const [savedInit] = useState(() => (hasUrlFilters ? null : getCachedFilterState(VEHICLES_FILTER_KEY, null)));
   const [q, setQ] = useState(() => savedInit?.q || "");
   const [rows, setRows] = useState([]);
   const [edit, setEdit] = useState(undefined);
@@ -241,14 +248,36 @@ export default function VehiclesPage() {
   const [sort, setSort] = useState(() => savedInit?.sort || { key: "vehicle_id", dir: "asc" });
 
   useEffect(() => {
-    saveFilterState("vehicles", { q, status, city, assignment, sort });
-  }, [q, status, city, assignment, sort]);
+    if (hydrated) return;
+    let active = true;
+    fetchFilterState(VEHICLES_FILTER_KEY).then((v) => {
+      if (!active) return;
+      if (v) {
+        if (v.q !== undefined) setQ(v.q);
+        if (v.status) setStatus(v.status);
+        if (v.city) setCity(v.city);
+        if (v.assignment) setAssignment(v.assignment);
+        if (v.sort) setSort(v.sort);
+      }
+      setHydrated(true);
+    });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    saveFilterState(VEHICLES_FILTER_KEY, { q, status, city, assignment, sort });
+  }, [hydrated, q, status, city, assignment, sort]);
+
+  useEffect(() => () => flushFilterState(VEHICLES_FILTER_KEY), []);
 
   const load = useCallback(() => api.get("/vehicles", { params: { q } }).then((r) => setRows(r.data)), [q]);
   useEffect(() => {
+    if (!hydrated) return;
     const t = setTimeout(load, 200);
     return () => clearTimeout(t);
-  }, [load]);
+  }, [hydrated, load]);
 
   const cities = useMemo(() => {
     const set = new Set([...FLEET_CITIES, ...rows.map((v) => v.city).filter(Boolean)]);
@@ -431,7 +460,7 @@ export default function VehiclesPage() {
                 setCity("all");
                 setStatus("all");
                 setAssignment("all");
-                clearFilterState("vehicles");
+                clearFilterState(VEHICLES_FILTER_KEY);
                 nav("/vehicles", { replace: true });
               }}
             >

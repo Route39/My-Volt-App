@@ -12,15 +12,22 @@ import { MonthlySheetDialog } from "@/components/MonthlySheetDialog";
 import { api, downloadBlob, errMsg } from "@/lib/api";
 import { useUser } from "@/context/UserContext";
 import { inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
-import { loadFilterState, saveFilterState, clearFilterState } from "@/lib/filterStorage";
+import { getCachedFilterState, hasCachedFilterState, fetchFilterState, saveFilterState, flushFilterState, clearFilterState } from "@/lib/filterStorage";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { PageHeader, Pager, StatCard, SortTh, usePaged } from "@/components/kit";
+
+const DRIVERS_FILTER_KEY = "drivers_state";
 
 export default function DriversPage() {
   const nav = useNavigate();
   const { hasRole } = useUser();
   const isAdmin = hasRole("admin");
-  const [savedInit] = useState(() => loadFilterState("drivers", null));
+  const [hasUrlFilters] = useState(() => {
+    const u = new URLSearchParams(window.location.search);
+    return Boolean(u.get("city") || u.get("vehicle"));
+  });
+  const [hydrated, setHydrated] = useState(() => hasUrlFilters || hasCachedFilterState(DRIVERS_FILTER_KEY));
+  const [savedInit] = useState(() => (hasUrlFilters ? null : getCachedFilterState(DRIVERS_FILTER_KEY, null)));
   const [q, setQ] = useState(() => savedInit?.q || "");
   const [rows, setRows] = useState([]);
   const [edit, setEdit] = useState(undefined);
@@ -39,8 +46,29 @@ export default function DriversPage() {
   const [sort, setSort] = useState(() => savedInit?.sort || { key: "driver_code", dir: "asc" });
 
   useEffect(() => {
-    saveFilterState("drivers", { q, status, city, vehicleFilter, sort });
-  }, [q, status, city, vehicleFilter, sort]);
+    if (hydrated) return;
+    let active = true;
+    fetchFilterState(DRIVERS_FILTER_KEY).then((v) => {
+      if (!active) return;
+      if (v) {
+        if (v.q !== undefined) setQ(v.q);
+        if (v.status) setStatus(v.status);
+        if (v.city) setCity(v.city);
+        if (v.vehicleFilter) setVehicleFilter(v.vehicleFilter);
+        if (v.sort) setSort(v.sort);
+      }
+      setHydrated(true);
+    });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    saveFilterState(DRIVERS_FILTER_KEY, { q, status, city, vehicleFilter, sort });
+  }, [hydrated, q, status, city, vehicleFilter, sort]);
+
+  useEffect(() => () => flushFilterState(DRIVERS_FILTER_KEY), []);
 
   const cities = useMemo(() => {
     const set = new Set([...FLEET_CITIES, ...rows.map((d) => d.city).filter(Boolean)]);
@@ -102,9 +130,10 @@ export default function DriversPage() {
 
   const load = useCallback(() => api.get("/drivers", { params: { q } }).then((r) => setRows(r.data)), [q]);
   useEffect(() => {
+    if (!hydrated) return;
     const t = setTimeout(load, 200);
     return () => clearTimeout(t);
-  }, [load]);
+  }, [hydrated, load]);
 
   const exportXlsx = async () => {
     setExporting(true);
@@ -223,7 +252,7 @@ export default function DriversPage() {
                 setCity("all");
                 setStatus("all");
                 setVehicleFilter("all");
-                clearFilterState("drivers");
+                clearFilterState(DRIVERS_FILTER_KEY);
                 nav("/drivers", { replace: true });
               }}
             >

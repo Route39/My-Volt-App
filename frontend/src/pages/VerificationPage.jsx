@@ -14,7 +14,7 @@ import { PageHeader, StatCard, Pager } from "@/components/kit";
 import { useUser } from "@/context/UserContext";
 import { api, errMsg } from "@/lib/api";
 import { fmtDate, inr, MONTHS } from "@/lib/format";
-import { loadFilterState, saveFilterState, hasSavedFilterState } from "@/lib/filterStorage";
+import { getCachedFilterState, hasCachedFilterState, fetchFilterState, saveFilterState, flushFilterState } from "@/lib/filterStorage";
 
 const Stat = ({ label, value, cls, testId, onClick, active }) => (
   <button
@@ -40,21 +40,18 @@ const fmtPeriod = (p) => {
   return p;
 };
 
-const LOCAL_VERIFY_KEY = "verification";
-
 export default function VerificationPage() {
   const nav = useNavigate();
   const { user } = useUser();
   const canVerify = ["accounts", "admin"].includes(user?.role);
 
-  const [hasLocalInit] = useState(() => hasSavedFilterState(LOCAL_VERIFY_KEY));
-  const [savedInit] = useState(() => loadFilterState(LOCAL_VERIFY_KEY, null));
+  const [hydrated, setHydrated] = useState(() => hasCachedFilterState(KEY));
+  const [savedInit] = useState(() => getCachedFilterState(KEY, null));
   const [tab, setTab] = useState(() => savedInit?.tab || "pending");
   const [filters, setFilters] = useState(() => (savedInit?.filters ? { ...EMPTY_FILTERS, ...savedInit.filters } : EMPTY_FILTERS));
   const [month, setMonth] = useState(() => (savedInit?.month !== undefined ? savedInit.month : ""));
   const [page, setPage] = useState(() => Number(savedInit?.page) || 1);
   const [sort, setSort] = useState(() => savedInit?.sort || { key: "submitted_at", dir: "desc" });
-  const [dbLoaded, setDbLoaded] = useState(false);
   const [rows, setRows] = useState({ items: [], total: 0 });
   const [sum, setSum] = useState(null);
   const [psum, setPsum] = useState(null);
@@ -71,42 +68,32 @@ export default function VerificationPage() {
   const baseKey = JSON.stringify(base);
   const period = filters.payment_date || month;
 
-  // Save synchronously to localStorage on every filter/tab/page/sort change
+  // 1. Hydrate from MongoDB user_state on cold mount
   useEffect(() => {
-    saveFilterState(LOCAL_VERIFY_KEY, { tab, filters, month, page, sort });
-  }, [tab, filters, month, page, sort]);
-
-  // 1. Load persisted state from DB on mount (only if no local filter state saved)
-  useEffect(() => {
-    if (hasLocalInit) {
-      setDbLoaded(true);
-      return;
-    }
+    if (hydrated) return;
     let active = true;
-    api.get(`/user/state/${KEY}`).then((r) => {
+    fetchFilterState(KEY).then((v) => {
       if (!active) return;
-      const v = r.data?.value;
-      if (v && typeof v === "object") {
+      if (v) {
         if (v.tab) setTab(v.tab);
-        if (v.filters) setFilters(v.filters);
+        if (v.filters) setFilters({ ...EMPTY_FILTERS, ...v.filters });
         if (v.month !== undefined) setMonth(v.month);
-        if (v.page) setPage(v.page);
+        if (v.page) setPage(Number(v.page) || 1);
         if (v.sort) setSort(v.sort);
       }
-    }).catch(() => {}).finally(() => {
-      if (active) setDbLoaded(true);
+      setHydrated(true);
     });
     return () => { active = false; };
-  }, [hasLocalInit]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  // 2. Persist state changes directly in DB
+  // 2. Persist state changes in in-memory cache + MongoDB user_state
   useEffect(() => {
-    if (!dbLoaded) return;
-    const t = setTimeout(() => {
-      api.put(`/user/state/${KEY}`, { value: { tab, filters, month, page, sort } }).catch(() => {});
-    }, 300);
-    return () => clearTimeout(t);
-  }, [dbLoaded, tab, filters, month, page, sort]);
+    if (!hydrated) return;
+    saveFilterState(KEY, { tab, filters, month, page, sort });
+  }, [hydrated, tab, filters, month, page, sort]);
+
+  useEffect(() => () => flushFilterState(KEY), []);
 
   const loadSummary = useCallback(() => {
     api.get("/accounts/summary").then((r) => setSum(r.data)).catch(() => {});
@@ -117,12 +104,13 @@ export default function VerificationPage() {
   }, [loadSummary, refreshTick]);
 
   useEffect(() => {
-    if (!period) { setPsum(null); return; }
+    if (!hydrated || !period) { setPsum(null); return; }
     api.get("/transactions", { params: { ...base, summary: true } }).then((r) => setPsum(r.data));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [baseKey, refreshTick]);
+  }, [hydrated, baseKey, refreshTick]);
 
   useEffect(() => {
+    if (!hydrated) return;
     setLoading(true);
     const t = setTimeout(() => {
       api.get("/transactions", { params: { ...base, status: tab, page, page_size: SIZE, sort: sort.key, dir: sort.dir } })
@@ -130,7 +118,7 @@ export default function VerificationPage() {
     }, 200);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [baseKey, tab, page, sort, refreshTick]);
+  }, [hydrated, baseKey, tab, page, sort, refreshTick]);
 
   const onTab = (v) => { setTab(v); setPage(1); };
   const onSort = (v) => { setSort(v); setPage(1); };

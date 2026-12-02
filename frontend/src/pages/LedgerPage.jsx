@@ -10,12 +10,11 @@ import { TxnFilters, EMPTY_FILTERS, toParams } from "@/components/TxnFilters";
 import { PageHeader, Pager } from "@/components/kit";
 import { api, downloadBlob } from "@/lib/api";
 import { todayIso } from "@/lib/format";
-import { loadFilterState, saveFilterState, hasSavedFilterState } from "@/lib/filterStorage";
+import { getCachedFilterState, hasCachedFilterState, fetchFilterState, saveFilterState, flushFilterState } from "@/lib/filterStorage";
 
 const SIZE = 25;
 
 const KEY = "ledger_state";
-const LOCAL_LEDGER_KEY = "ledger";
 
 export default function HistoryPage() {
   const nav = useNavigate();
@@ -23,8 +22,8 @@ export default function HistoryPage() {
     const u = new URLSearchParams(window.location.search);
     return Boolean(u.get("city") || u.get("date") || u.get("status"));
   });
-  const [hasLocalInit] = useState(() => hasSavedFilterState(LOCAL_LEDGER_KEY));
-  const [savedInit] = useState(() => loadFilterState(LOCAL_LEDGER_KEY, null));
+  const [hydrated, setHydrated] = useState(() => hasUrlFilters || hasCachedFilterState(KEY));
+  const [savedInit] = useState(() => (hasUrlFilters ? null : getCachedFilterState(KEY, null)));
   const [driver, setDriver] = useState(() => (!hasUrlFilters && savedInit?.driver ? savedInit.driver : null));
   const [filters, setFilters] = useState(() => {
     if (hasUrlFilters) {
@@ -37,8 +36,7 @@ export default function HistoryPage() {
   const [q, setQ] = useState(() => (!hasUrlFilters && savedInit?.q !== undefined ? savedInit.q : ""));
   const [sort, setSort] = useState(() => savedInit?.sort || { key: "submitted_at", dir: "desc" });
   const [page, setPage] = useState(() => (!hasUrlFilters && savedInit?.page ? Number(savedInit.page) : 1));
-  const didMountFilterRef = useRef(false);
-  const [dbLoaded, setDbLoaded] = useState(false);
+  const prevFilterSigRef = useRef(null);
   const [data, setData] = useState({ items: [], total: 0 });
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
@@ -46,53 +44,50 @@ export default function HistoryPage() {
   const key = JSON.stringify(params);
 
   useEffect(() => {
-    saveFilterState(LOCAL_LEDGER_KEY, { filters, driver, q, sort, page });
-  }, [filters, driver, q, sort, page]);
-
-  useEffect(() => {
-    if (hasUrlFilters || hasLocalInit) {
-      setDbLoaded(true);
-      return;
-    }
+    if (hydrated) return;
     let active = true;
-    api.get(`/user/state/${KEY}`).then((r) => {
+    fetchFilterState(KEY).then((v) => {
       if (!active) return;
-      const v = r.data?.value;
-      if (v && typeof v === "object") {
-        if (v.filters) setFilters(v.filters);
+      if (v) {
+        if (v.filters) setFilters({ ...EMPTY_FILTERS, ...v.filters });
+        if (v.driver !== undefined) setDriver(v.driver);
         if (v.q !== undefined) setQ(v.q);
-        if (v.page) setPage(v.page);
         if (v.sort) setSort(v.sort);
+        if (v.page) setPage(Number(v.page) || 1);
       }
-    }).catch(() => {}).finally(() => {
-      if (active) setDbLoaded(true);
+      setHydrated(true);
     });
     return () => { active = false; };
-  }, [hasUrlFilters, hasLocalInit]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
-    if (!dbLoaded) return;
-    const t = setTimeout(() => {
-      api.put(`/user/state/${KEY}`, { value: { filters, q, sort, page } }).catch(() => {});
-    }, 300);
-    return () => clearTimeout(t);
-  }, [dbLoaded, filters, q, sort, page]);
+    if (!hydrated) return;
+    saveFilterState(KEY, { filters, driver, q, sort, page });
+  }, [hydrated, filters, driver, q, sort, page]);
+
+  useEffect(() => () => flushFilterState(KEY), []);
 
   useEffect(() => {
-    if (!didMountFilterRef.current) {
-      didMountFilterRef.current = true;
+    if (!hydrated) return;
+    if (prevFilterSigRef.current === null) {
+      prevFilterSigRef.current = key;
       return;
     }
-    setPage(1);
-  }, [key]);
+    if (prevFilterSigRef.current !== key) {
+      prevFilterSigRef.current = key;
+      setPage(1);
+    }
+  }, [hydrated, key]);
   useEffect(() => {
+    if (!hydrated) return;
     setLoading(true);
     const t = setTimeout(() => {
       api.get("/transactions", { params: { ...params, page, page_size: SIZE } }).then((r) => setData(r.data)).finally(() => setLoading(false));
     }, 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, page]);
+  }, [hydrated, key, page]);
 
   const exportXlsx = async () => {
     setExporting(true);
