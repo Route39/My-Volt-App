@@ -616,8 +616,32 @@ def is_legacy_month_date(ds: str, settings: Optional[dict] = None) -> bool:
     return bool(ds and "2026-10-01" <= ds < launch)
 
 
-def expected_between(drv, start: date, end: date) -> float:
-    if (drv.get("payment_type") or "rent") == "salary":
+def _driver_free_dates(drv) -> set:
+    free = set(drv.get("rent_free_dates") or [])
+    free.update(drv.get("week_off_dates") or [])
+    for k, v in (drv.get("day_statuses") or {}).items():
+        if isinstance(v, dict) and v.get("no_ride"):
+            free.add(k)
+    if joining_is_free_day(drv) and drv.get("joining_date"):
+        free.add(drv["joining_date"])
+    return free
+
+
+def _driver_started_on(drv, ds: str) -> bool:
+    rs = rent_start(drv)
+    if joining_is_free_day(drv) and drv.get("joining_date"):
+        try:
+            join_next = (date.fromisoformat(drv["joining_date"]) + timedelta(days=1)).isoformat()
+            return ds >= max(rs, join_next)
+        except ValueError:
+            pass
+    return ds >= rs
+
+
+def expected_between(drv, start: date, end: date, settings: Optional[dict] = None) -> float:
+    if (drv.get("payment_type") or "rent") != "rent":
+        return 0.0
+    if drv.get("status") != "Active":
         return 0.0
     rs_dt = date.fromisoformat(rent_start(drv))
     if joining_is_free_day(drv):
@@ -629,30 +653,35 @@ def expected_between(drv, start: date, end: date) -> float:
     s = max(start, base_start)
     if end < s:
         return 0.0
-    free = set(drv.get("rent_free_dates") or [])
-    if joining_is_free_day(drv):
-        free.add(drv["joining_date"])
+    free = _driver_free_dates(drv)
     over = drv.get("day_expected") or {}
+    adj_by_date = {}
+    for a in drv.get("adjustments") or []:
+        ad = a.get("date")
+        if ad:
+            adj_by_date[ad] = adj_by_date.get(ad, 0.0) + float(a.get("amount") or 0.0)
+    daily_rate = float(drv.get("daily_rent") or 0.0)
     total = 0.0
     for i in range((end - s).days + 1):
         d = (s + timedelta(days=i)).isoformat()
-        if d not in free:
-            total += float(over[d]) if d in over else float(drv["daily_rent"])
-    adj = sum(a["amount"] for a in drv.get("adjustments") or [] if s.isoformat() <= a["date"] <= end.isoformat())
-    return max(total - adj, 0.0)
+        if d in free or (settings and _is_date_in_free_rent(d, settings)):
+            continue
+        day_base = float(over[d]) if d in over else daily_rate
+        total += max(day_base - adj_by_date.get(d, 0.0), 0.0)
+    return round(total, 2)
 
 
-def summarize(drv, txns, start: date, end: date):
+def summarize(drv, txns, start: date, end: date, settings: Optional[dict] = None):
     end = min(end, today_ist())
     s, e = start.isoformat(), end.isoformat()
     join_str = drv.get("joining_date") or s
     inrange = [t for t in txns if min(join_str, s) <= t["payment_date"] <= e]
     verified = sum(t["amount"] for t in inrange if t["status"] == "approved")
     pending = sum(t["amount"] for t in inrange if t["status"] == "pending")
-    expected = expected_between(drv, start, end)
+    expected = expected_between(drv, start, end, settings)
     return {"expected": expected, "submitted": verified + pending, "verified": verified, "pending": pending,
             "rejected_count": sum(1 for t in inrange if t["status"] == "rejected"),
-            "outstanding": max(expected - verified, 0.0),
+            "outstanding": round(max(expected - verified, 0.0), 2),
             "start_date": s}
 
 
@@ -1622,7 +1651,7 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
         is_global_free = _is_date_in_free_rent(ds, settings)
 
         pt = drv.get("payment_type") or "rent"
-        daily_rent = float(drv.get("daily_rent", 0.0) or 0.0) if pt == "rent" else 0.0
+        day_due = _driver_day_due(drv, ds) if pt == "rent" else 0.0
 
         if is_joining_free:
             # Joining date: NO rent charged only when rent_start_date > joining_date
@@ -1630,12 +1659,12 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
         elif any(t["status"] == "pending" for t in active):
             status = "pending"
         elif approved:
-            status = "verified" if (pt == "salary" or is_legacy or approved >= daily_rent) else "partial"
+            status = "verified" if (pt in ("salary", "commission") or is_legacy or approved >= day_due) else "partial"
         elif day_txns:
             status = "rejected"
         elif ds_info and ds_info.get("no_ride"):
             status = ds_info["type"]
-        elif is_global_free:
+        elif is_global_free or (ds in free):
             status = "rent_free"
         elif pt == "salary":
             status = "salary"
@@ -1664,8 +1693,8 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
     return {"driver": {k: v for k, v in drv.items() if k != "adjustments"}, "settings": settings, "days": days,
             "rent_calc_start": rent_calc_start_str,
             "week_offs_used": week_offs_used, "week_off_limit": 3,
-            "month_summary": summarize(drv, txns, first, last),
-            "overall_summary": summarize(drv, txns, rent_calc_start, today)}
+            "month_summary": summarize(drv, txns, first, last, settings),
+            "overall_summary": summarize(drv, txns, rent_calc_start, today, settings)}
 
 
 @api.post("/drivers/{did}/day-status")
@@ -3201,17 +3230,12 @@ def day_row(drv, txns, d: date, settings: Optional[dict] = None):
     ds = d.isoformat()
     ptype = drv.get("payment_type") or "rent"
     is_active = drv.get("status") == "Active"
-    rs = rent_start(drv)
-    if joining_is_free_day(drv) and drv.get("joining_date"):
-        join_next = (date.fromisoformat(drv["joining_date"]) + timedelta(days=1)).isoformat()
-        started = ds >= max(rs, join_next)
-    else:
-        started = ds >= rs
+    started = _driver_started_on(drv, ds)
     global_free = _is_date_in_free_rent(ds, settings) if settings else False
-    free = global_free or (ds in (drv.get("rent_free_dates") or []))
+    free = global_free or (ds in _driver_free_dates(drv))
     eligible = is_active and started and not free
-    adj = sum(a["amount"] for a in drv.get("adjustments") or [] if a["date"] == ds)
-    expected = max(float(drv.get("daily_rent") or 0) - adj, 0.0) if (eligible and ptype == "rent") else 0.0
+    adj = sum(float(a.get("amount") or 0.0) for a in drv.get("adjustments") or [] if a.get("date") == ds)
+    expected = round(max(float(drv.get("daily_rent") or 0.0) - adj, 0.0), 2) if (eligible and ptype == "rent") else 0.0
     act = [t for t in txns if t["status"] != "rejected"]
     verified = sum(float(t["amount"]) for t in act if t["status"] == "approved")
     if not is_active:
@@ -3220,7 +3244,7 @@ def day_row(drv, txns, d: date, settings: Optional[dict] = None):
         st = "not_started"
     elif free:
         ds_info = (drv.get("day_statuses") or {}).get(ds)
-        st = ds_info["type"] if (ds_info and ds_info.get("no_ride")) else "rent_free"
+        st = ds_info["type"] if (ds_info and ds_info.get("no_ride")) else ("joining" if (joining_is_free_day(drv) and drv.get("joining_date") == ds) else "rent_free")
     elif any(t["status"] == "pending" for t in act):
         st = "pending"
     elif verified:
@@ -3244,8 +3268,8 @@ def day_row(drv, txns, d: date, settings: Optional[dict] = None):
         "eligible": eligible,
         "expected": expected,
         "submitted": sum(float(t["amount"]) for t in act),
-        "verified": verified,
-        "outstanding": max(expected - verified, 0.0),
+        "verified": round(verified, 2),
+        "outstanding": round(max(expected - verified, 0.0), 2) if ptype == "rent" else 0.0,
         "status": st,
         "utr": latest_act.get("utr") or "",
         "method": latest_act.get("method") or "",
@@ -3277,7 +3301,7 @@ BOARD_COLS = [("name", "Driver"), ("driver_code", "Driver ID"), ("mobile", "Mobi
 @api.get("/board")
 async def board(day: str = Query("", alias="date"), q: str = "", city: str = "", status: str = "", staff_id: str = "",
                 payment_type: str = "", active: str = "all", sort: str = "name", dir: str = "asc",
-                page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=500), format: str = "json",
+                page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=2000), format: str = "json",
                 user=Depends(current_user)):
     try:
         d = date.fromisoformat(day) if day else today_ist()
@@ -3295,19 +3319,39 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
     by = {}
     async for t in db.transactions.find({"payment_date": d.isoformat()}, P).sort("submitted_at", 1):
         by.setdefault(t["driver_id"], []).append(t)
-    rows = [day_row(x, by.get(x["id"], []), d, settings) for x in drivers]
-    el = [r for r in rows if r["eligible"]]
-    cnt = lambda s: sum(1 for r in rows if r["status"] == s)
-    exp, ver = sum(r["expected"] for r in el), sum(r["verified"] for r in el)
+    all_rows = [day_row(x, by.get(x["id"], []), d, settings) for x in drivers]
 
-    rental_rows = [r for r in rows if r["payment_type"] == "rent"]
-    comm_rows = [r for r in rows if r["payment_type"] == "commission"]
-    sal_rows = [r for r in rows if r["payment_type"] == "salary"]
+    rental_all = [r for r in all_rows if r["payment_type"] == "rent"]
+    comm_all = [r for r in all_rows if r["payment_type"] == "commission"]
+    sal_all = [r for r in all_rows if r["payment_type"] == "salary"]
+
+    kpi_rows = all_rows
+    if payment_type and payment_type != "all":
+        kpi_rows = [r for r in kpi_rows if r["payment_type"] == payment_type]
+    if staff_id and staff_id != "all":
+        kpi_rows = [r for r in kpi_rows if r["staff_id"] == staff_id]
+
+    active_rows = [r for r in kpi_rows if r["driver_status"] == "Active"]
+    el = [r for r in kpi_rows if r["eligible"]]
+    rental_el = [r for r in el if r["payment_type"] == "rent"]
+    cnt = lambda s: sum(1 for r in kpi_rows if r["status"] == s)
+    exp = round(sum(r["expected"] for r in rental_el), 2)
+    rental_ver_applied = round(sum(min(r["verified"], r["expected"]) for r in rental_el), 2)
+    rental_ver_raw = round(sum(r["verified"] for r in rental_el), 2)
+    ver_all = round(sum(r["verified"] for r in kpi_rows), 2)
+    other_ver = round(max(ver_all - rental_ver_raw, 0.0), 2)
+    outstanding = round(sum(r["outstanding"] for r in rental_el), 2)
+    collection_pct = round((rental_ver_applied / exp) * 100.0, 1) if exp > 0 else 0.0
+
     pend_statuses = ("unpaid", "partial", "pending", "rejected")
 
     kpis = {
-        "total_drivers": len(rows),
+        "total_drivers": len(kpi_rows),
+        "all_total_drivers": len(all_rows),
+        "active_drivers": len(active_rows),
+        "all_active_drivers": sum(1 for r in all_rows if r["driver_status"] == "Active"),
         "eligible": len(el),
+        "rental_eligible": len(rental_el),
         "paid": cnt("verified"),
         "partial": cnt("partial"),
         "unpaid": cnt("unpaid"),
@@ -3318,22 +3362,24 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
         "other_issue": cnt("other_issue"),
         "issues_total": cnt("week_off") + cnt("ev_issue") + cnt("other_issue"),
         "expected": exp,
-        "verified": ver,
-        "submitted": sum(r["submitted"] for r in rows),
-        "outstanding": sum(r["outstanding"] for r in el),
-        "rental_total": len(rental_rows),
-        "rental_paid": sum(1 for r in rental_rows if r["status"] == "verified"),
-        "rental_pending": sum(1 for r in rental_rows if r["eligible"] and r["status"] in pend_statuses),
-        "rental_outstanding": sum(r["outstanding"] for r in rental_rows if r["eligible"]),
-        "commission_total": len(comm_rows),
-        "commission_paid": sum(1 for r in comm_rows if r["status"] == "verified"),
-        "commission_pending": sum(1 for r in comm_rows if r["eligible"] and r["status"] in ("unpaid", "pending", "rejected")),
-        "salary_total": len(sal_rows),
-        "salary_paid": sum(1 for r in sal_rows if r["status"] == "verified"),
-        "salary_pending": sum(1 for r in sal_rows if r["eligible"] and r["status"] in ("unpaid", "pending", "rejected")),
+        "verified": rental_ver_applied,
+        "verified_all": ver_all,
+        "other_verified": other_ver,
+        "collection_pct": collection_pct,
+        "submitted": round(sum(r["submitted"] for r in kpi_rows), 2),
+        "outstanding": outstanding,
+        "rental_total": len(rental_all),
+        "rental_paid": sum(1 for r in rental_all if r["status"] == "verified"),
+        "rental_pending": sum(1 for r in rental_all if r["eligible"] and r["status"] in pend_statuses),
+        "rental_outstanding": round(sum(r["outstanding"] for r in rental_all if r["eligible"]), 2),
+        "commission_total": len(comm_all),
+        "commission_paid": sum(1 for r in comm_all if r["status"] == "verified"),
+        "commission_pending": sum(1 for r in comm_all if r["eligible"] and r["status"] in ("unpaid", "pending", "rejected")),
+        "salary_total": len(sal_all),
+        "salary_paid": sum(1 for r in sal_all if r["status"] == "verified"),
+        "salary_pending": sum(1 for r in sal_all if r["eligible"] and r["status"] in ("unpaid", "pending", "rejected")),
     }
-    if payment_type and payment_type != "all":
-        rows = [r for r in rows if r["payment_type"] == payment_type]
+    rows = kpi_rows
     if status and status != "all":
         if status == "issues":
             rows = [r for r in rows if r["status"] in ("week_off", "ev_issue", "other_issue")]
@@ -3341,8 +3387,6 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
             rows = [r for r in rows if r["status"] in pend_statuses]
         else:
             rows = [r for r in rows if r["status"] == status]
-    if staff_id and staff_id != "all":
-        rows = [r for r in rows if r["staff_id"] == staff_id]
     if sort in {k for k, _ in BOARD_COLS}:
         rows.sort(key=lambda r: (r.get(sort) is None, str(r.get(sort)).lower() if isinstance(r.get(sort), str) else (r.get(sort) or 0)),
                   reverse=dir == "desc")
@@ -3360,25 +3404,21 @@ async def overview_fleet(date: Optional[str] = None, user=Depends(current_user))
         d0 = type(today_ist()).fromisoformat(day)
     except ValueError:
         raise HTTPException(400, "Invalid date format; expected YYYY-MM-DD")
-    drivers = await db.drivers.find({"status": "Active"}, {"_id": 0, "id": 1, "city": 1, "status": 1, "daily_rent": 1,
-        "rent_start_date": 1, "joining_date": 1, "rent_free_dates": 1, "adjustments": 1, "day_expected": 1, "current_vehicle_id": 1}).to_list(20000)
+    drivers = await db.drivers.find({"status": "Active"}, P).to_list(20000)
     vehicles = await db.vehicles.find({}, {"_id": 0, "vehicle_id": 1, "city": 1, "rental_status": 1}).to_list(20000)
-    approved_amt = {}
-    has_pending = set()
-    for t in await db.transactions.find({"payment_date": day}, {"_id": 0, "driver_id": 1, "status": 1, "amount": 1}).to_list(100000):
+    settings = await get_settings()
+    by_drv = {}
+    for t in await db.transactions.find({"payment_date": day}, P).sort("submitted_at", 1).to_list(100000):
         did = t.get("driver_id")
-        if not did:
-            continue
-        if t.get("status") == "approved":
-            approved_amt[did] = approved_amt.get(did, 0.0) + float(t.get("amount") or 0)
-        elif t.get("status") == "pending":
-            has_pending.add(did)
+        if did:
+            by_drv.setdefault(did, []).append(t)
     assigned = {d["current_vehicle_id"] for d in drivers if d.get("current_vehicle_id")}
     cities = {}
     def C(n):
         n = normalize_city_name(n)
         return cities.setdefault(n, {"city": n, "vehicles": 0, "rented": 0, "available": 0, "drivers": 0, "paid": 0,
-            "pending": 0, "unpaid": 0, "drivers_without_vehicle": 0, "vehicles_without_driver": 0})
+            "pending": 0, "unpaid": 0, "drivers_without_vehicle": 0, "vehicles_without_driver": 0,
+            "expected": 0.0, "verified": 0.0, "outstanding": 0.0})
     for v in vehicles:
         c = C(v.get("city")); c["vehicles"] += 1
         on = v["vehicle_id"] in assigned or v.get("rental_status") == "rented"
@@ -3387,16 +3427,21 @@ async def overview_fleet(date: Optional[str] = None, user=Depends(current_user))
     for d in drivers:
         c = C(d.get("city")); c["drivers"] += 1
         if not d.get("current_vehicle_id"): c["drivers_without_vehicle"] += 1
-        exp = expected_between(d, d0, d0)
-        if exp > 0:
-            if approved_amt.get(d["id"], 0.0) >= exp - 0.01:
+        r = day_row(d, by_drv.get(d["id"], []), d0, settings)
+        if r["eligible"]:
+            if r["status"] == "verified":
                 c["paid"] += 1
-            elif d["id"] in has_pending:
+            elif r["status"] == "pending":
                 c["pending"] += 1
-            else:
+            elif r["status"] in ("unpaid", "partial", "rejected"):
                 c["unpaid"] += 1
+            c["expected"] = round(c["expected"] + r["expected"], 2)
+            if r["payment_type"] == "rent":
+                c["verified"] = round(c["verified"] + min(r["verified"], r["expected"]), 2)
+                c["outstanding"] = round(c["outstanding"] + r["outstanding"], 2)
     rows = sorted(cities.values(), key=lambda x: x["city"])
-    tot = {k: sum(r[k] for r in rows) for k in rows[0] if k != "city"} if rows else {}
+    tot = {k: round(sum(r[k] for r in rows), 2) if k in ("expected", "verified", "outstanding") else sum(r[k] for r in rows)
+           for k in rows[0] if k != "city"} if rows else {}
     return {"date": day, "totals": tot, "cities": rows}
 
 
@@ -3405,9 +3450,12 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
     today = today_ist()
     start, month_start = today - timedelta(days=days - 1), today.replace(day=1)
     first = min(start, month_start).isoformat()
-    DRV_PROJ = {"_id": 0, "id": 1, "name": 1, "city": 1, "status": 1, "daily_rent": 1,
-                "rent_start_date": 1, "joining_date": 1, "rent_free_dates": 1, "adjustments": 1, "day_expected": 1, "current_vehicle_id": 1}
+    DRV_PROJ = {"_id": 0, "id": 1, "name": 1, "city": 1, "status": 1, "payment_type": 1, "daily_rent": 1,
+                "rent_start_date": 1, "handover_date": 1, "joining_date": 1, "rent_free_dates": 1,
+                "week_off_dates": 1, "day_statuses": 1, "adjustments": 1, "day_expected": 1, "current_vehicle_id": 1}
     drivers = await db.drivers.find({"status": "Active"}, DRV_PROJ).to_list(20000)
+    total_drivers = await db.drivers.count_documents({})
+    settings = await get_settings()
     txns = await db.transactions.find({"payment_date": {"$gte": first, "$lte": today.isoformat()}},
                                       {"_id": 0, "driver_id": 1, "city": 1, "payment_date": 1, "amount": 1, "status": 1}).to_list(200000)
     by = {}
@@ -3418,19 +3466,20 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
     for i in range(days):
         dd = start + timedelta(days=i)
         ts = by.get(dd.isoformat(), [])
-        series.append({"date": dd.isoformat(), "expected": sum(expected_between(x, dd, dd) for x in drivers),
-                       "verified": sums(ts, "approved"), "pending": sums(ts, "pending")})
-    mts = [t for t in txns if t["payment_date"] >= month_start.isoformat()]
-    m_exp = sum(expected_between(x, month_start, today) for x in drivers)
-    m_ver = sums(mts, "approved")
+        series.append({"date": dd.isoformat(), "expected": round(sum(expected_between(x, dd, dd, settings) for x in drivers), 2),
+                       "verified": round(sums(ts, "approved"), 2), "pending": round(sums(ts, "pending"), 2)})
+    mts = [t for t in txns if month_start.isoformat() <= t["payment_date"] <= today.isoformat()]
+    approved_by_drv = {}
+    for t in mts:
+        if t.get("status") == "approved" and t.get("driver_id"):
+            approved_by_drv[t["driver_id"]] = approved_by_drv.get(t["driver_id"], 0.0) + float(t.get("amount") or 0.0)
 
     all_vehicles = await db.vehicles.find({}, {"_id": 0, "vehicle_id": 1, "city": 1, "status": 1, "rental_status": 1}).to_list(20000)
     assigned_vids = {d["current_vehicle_id"] for d in drivers if d.get("current_vehicle_id")}
-    drv_city_by_id = {d["id"]: d.get("city") for d in drivers if d.get("city")}
     city_map = {}
 
     def _c(c):
-        name = c or "Other"
+        name = normalize_city_name(c) if c else "Other"
         if name not in city_map:
             city_map[name] = {
                 "city": name,
@@ -3440,13 +3489,27 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
                 "vehicles_available": 0,
                 "expected": 0.0,
                 "verified": 0.0,
+                "outstanding": 0.0,
             }
         return city_map[name]
 
+    m_exp = 0.0
+    m_ver_rent_applied = 0.0
+    m_outstanding = 0.0
     for d in drivers:
         entry = _c(d.get("city"))
         entry["active_drivers"] += 1
-        entry["expected"] += expected_between(d, month_start, today)
+        if (d.get("payment_type") or "rent") == "rent":
+            drv_exp = expected_between(d, month_start, today, settings)
+            drv_ver = approved_by_drv.get(d["id"], 0.0)
+            drv_ver_app = round(min(drv_ver, drv_exp), 2)
+            drv_out = round(max(drv_exp - drv_ver, 0.0), 2)
+            entry["expected"] = round(entry["expected"] + drv_exp, 2)
+            entry["verified"] = round(entry["verified"] + drv_ver_app, 2)
+            entry["outstanding"] = round(entry["outstanding"] + drv_out, 2)
+            m_exp += drv_exp
+            m_ver_rent_applied += drv_ver_app
+            m_outstanding += drv_out
     for v in all_vehicles:
         entry = _c(v.get("city"))
         entry["vehicles_total"] += 1
@@ -3455,15 +3518,19 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
                 entry["vehicles_rented"] += 1
             else:
                 entry["vehicles_available"] += 1
-    for t in mts:
-        if t["status"] == "approved":
-            c = drv_city_by_id.get(t.get("driver_id")) or t.get("city") or "Other"
-            _c(c)["verified"] += t["amount"]
+
+    m_exp = round(m_exp, 2)
+    m_ver_rent_applied = round(m_ver_rent_applied, 2)
+    m_outstanding = round(m_outstanding, 2)
+    m_ver_all = round(sums(mts, "approved"), 2)
+    m_pct = round((m_ver_rent_applied / m_exp) * 100.0, 1) if m_exp > 0 else 0.0
 
     by_city = sorted(city_map.values(), key=lambda x: x["city"])
-    return {"series": series, "month": {"expected": m_exp, "verified": m_ver, "pending": sums(mts, "pending"),
-                                         "outstanding": max(m_exp - m_ver, 0.0)},
-            "counts": {"active_drivers": len(drivers), "vehicles": len(all_vehicles),
+    return {"series": series, "month": {"expected": m_exp, "verified": m_ver_rent_applied, "verified_all": m_ver_all,
+                                         "pending": round(sums(mts, "pending"), 2),
+                                         "outstanding": m_outstanding, "collection_pct": m_pct},
+            "counts": {"active_drivers": len(drivers), "total_drivers": total_drivers,
+                       "vehicles": len(all_vehicles),
                        "vehicles_active": sum(1 for v in all_vehicles if v.get("status") == "Active"),
                        "pending_txns": await db.transactions.count_documents({"status": "pending"})},
             "by_city": by_city}

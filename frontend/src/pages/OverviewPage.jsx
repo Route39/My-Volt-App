@@ -29,7 +29,7 @@ export const useOverview = () => {
 export const MonthKpis = ({ data }) => {
   if (!data) return <div className="grid grid-cols-1 gap-3 w375:grid-cols-2 lg:grid-cols-4">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-[92px]" />)}</div>;
   const m = data.month;
-  const pct = m.expected ? (m.verified / m.expected) * 100 : 0;
+  const pct = m.collection_pct ?? (m.expected ? Math.min(100, (m.verified / m.expected) * 100) : 0);
   return (
     <div className="grid grid-cols-1 gap-3 w375:grid-cols-2 lg:grid-cols-4">
       <StatCard label="Rent expected (MTD)" value={inr(m.expected)} hint={`${data.counts.active_drivers} active drivers`} testId="ov-expected" />
@@ -162,7 +162,7 @@ export default function OverviewPage() {
           {data && (
             <div className="r-card px-4 py-3 text-[13px]">
               <div className="r-label mb-1.5">Fleet</div>
-              <div className="flex justify-between py-0.5"><span className="text-[#64748B]">Active drivers</span><span className="fig">{data.counts.active_drivers}</span></div>
+              <div className="flex justify-between py-0.5"><span className="text-[#64748B]">Active / total drivers</span><span className="fig">{data.counts.active_drivers} / {data.counts.total_drivers ?? data.counts.active_drivers}</span></div>
               <div className="flex justify-between py-0.5"><span className="text-[#64748B]">Vehicles (active / total)</span><span className="fig">{data.counts.vehicles_active} / {data.counts.vehicles}</span></div>
             </div>
           )}

@@ -116,15 +116,21 @@ export default function DriversPage() {
   const cityStats = useMemo(() => {
     const map = {};
     rows.forEach((d) => {
-      const c = d.city || "Other";
+      const c = normalizeCity(d.city) || "Other";
       if (!map[c]) map[c] = { city: c, count: 0, rentTotal: 0 };
       map[c].count += 1;
-      map[c].rentTotal += Number(d.daily_rent || 0);
+      if (d.status === "Active" && (d.payment_type || "rent") === "rent") {
+        map[c].rentTotal += Number(d.daily_rent || 0);
+      }
     });
     return Object.values(map).sort((a, b) => a.city.localeCompare(b.city));
   }, [rows]);
 
-  const totalRent = useMemo(() => filtered.reduce((acc, d) => acc + Number(d.daily_rent || 0), 0), [filtered]);
+  const activeRentalDrivers = useMemo(
+    () => filtered.filter((d) => d.status === "Active" && (d.payment_type || "rent") === "rent"),
+    [filtered]
+  );
+  const totalRent = useMemo(() => activeRentalDrivers.reduce((acc, d) => acc + Number(d.daily_rent || 0), 0), [activeRentalDrivers]);
   const activeCount = useMemo(() => filtered.filter((d) => d.status === "Active").length, [filtered]);
   const assignedCount = useMemo(() => filtered.filter((d) => !!d.current_vehicle_id).length, [filtered]);
 
@@ -183,7 +189,13 @@ export default function DriversPage() {
           <StatCard label="Showing drivers" value={filtered.length} hint={city === "all" ? "All cities" : city} testId="drivers-kpi-total" />
           <StatCard label="Active drivers" value={activeCount} tone="st-verified" testId="drivers-kpi-active" />
           <StatCard label="Assigned vehicles" value={assignedCount} tone="st-partial" testId="drivers-kpi-assigned" />
-          <StatCard label="Total daily rent" value={inr(totalRent)} tone="st-verified" hint="Expected daily fleet rent" testId="drivers-kpi-rent" />
+          <StatCard
+            label="Total daily rent"
+            value={inr(totalRent)}
+            tone="st-verified"
+            hint={`${activeRentalDrivers.length} active rental driver${activeRentalDrivers.length === 1 ? "" : "s"}`}
+            testId="drivers-kpi-rent"
+          />
         </div>
         {cityStats.length > 0 && (
           <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-1 [&>*]:shrink-0 md:flex-wrap md:overflow-visible" data-testid="drivers-city-pills">

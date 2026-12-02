@@ -29,19 +29,42 @@ const STATUSES = [
   ["rent_free", "Rent free"],
 ];
 
-const Kpis = ({ k, status, onToggleStatus }) => {
-  const pct = k.expected ? (k.verified / k.expected) * 100 : 0;
+const Kpis = ({ k, status, paymentType, onToggleStatus }) => {
+  const isCollectionPlan = paymentType === "salary" || paymentType === "commission";
+  const pct = k.collection_pct ?? (k.expected ? (k.verified / k.expected) * 100 : 0);
   const toggle = (target) => onToggleStatus(status === target ? "all" : target);
   return (
     <div className="grid grid-cols-1 gap-3 w375:grid-cols-2 md:grid-cols-4 w1600:grid-cols-8" data-testid="board-kpis">
-      <StatCard label="Eligible drivers" value={k.eligible} hint={`of ${k.total_drivers ?? k.eligible} total`} testId="kpi-eligible" active={status === "all"} onClick={() => onToggleStatus("all")} />
+      <StatCard
+        label="Active drivers"
+        value={k.active_drivers ?? k.eligible}
+        hint={`${k.eligible} billable · ${k.total_drivers ?? k.active_drivers} total`}
+        testId="kpi-eligible"
+        active={status === "all"}
+        onClick={() => onToggleStatus("all")}
+      />
       <StatCard label="Paid" value={k.paid} tone="st-verified" hint={k.partial ? `+${k.partial} partial` : "Verified"} testId="kpi-paid" active={status === "verified"} onClick={() => toggle("verified")} />
       <StatCard label="Unpaid" value={k.unpaid} tone="st-unpaid" hint="Not entered today" testId="kpi-unpaid" active={status === "unpaid"} onClick={() => toggle("unpaid")} />
       <StatCard label="Pending" value={k.pending} tone="st-pending" hint="Awaiting Accounts" testId="kpi-pending" active={status === "pending"} onClick={() => toggle("pending")} />
       <StatCard label="Rejected" value={k.rejected} tone="st-rejected" hint={k.issues_total ? `${k.issues_total} leave/issues` : "Needs retry"} testId="kpi-rejected" active={status === "rejected"} onClick={() => toggle("rejected")} />
-      <StatCard label="Expected rent" value={inr(k.expected)} hint="Rental fleet" testId="kpi-expected" />
-      <StatCard label="Verified collection" value={inr(k.verified)} tone="st-verified" hint={`${pct.toFixed(0)}% collected`} testId="kpi-verified">
-        <Progress value={pct} testId="kpi-progress" />
+      <StatCard
+        label="Expected rent"
+        value={inr(k.expected)}
+        hint={`${k.rental_eligible ?? 0} rental driver${(k.rental_eligible ?? 0) === 1 ? "" : "s"}`}
+        testId="kpi-expected"
+      />
+      <StatCard
+        label="Verified collection"
+        value={isCollectionPlan ? inr(k.verified_all ?? k.verified) : inr(k.verified)}
+        tone="st-verified"
+        hint={
+          isCollectionPlan
+            ? `${k.paid} paid`
+            : `${pct.toFixed(1)}% collected${k.other_verified > 0 ? ` (+${inr(k.other_verified)} other)` : ""}`
+        }
+        testId="kpi-verified"
+      >
+        {!isCollectionPlan && <Progress value={pct} testId="kpi-progress" />}
       </StatCard>
       <StatCard label="Outstanding" value={inr(k.outstanding)} tone="st-rejected" hint={k.rental_pending ? `${k.rental_pending} rental pending` : "Clear"} testId="kpi-outstanding" active={status === "pending_all"} onClick={() => toggle("pending_all")} />
     </div>
@@ -50,7 +73,7 @@ const Kpis = ({ k, status, onToggleStatus }) => {
 
 const PlanTabs = ({ k, paymentType, onChange }) => {
   const tabs = [
-    ["all", "All Plans", k?.total_drivers ?? 0],
+    ["all", "All Plans", k?.all_total_drivers ?? k?.total_drivers ?? 0],
     ["rent", "Rental Basis", k?.rental_total ?? 0],
     ["commission", "Commission (50/50)", k?.commission_total ?? 0],
     ["salary", "Salary Basis", k?.salary_total ?? 0],
@@ -287,7 +310,7 @@ export default function AllDriversPage() {
   return (
     <div className="space-y-4 fade-up">
       <PageHeader title="ALL DRIVERS" subtitle="Daily fleet rent, commission & salary collection overview." actions={<DateStepper value={day} onChange={(d) => { setDay(d); setParams((prev) => { const n = new URLSearchParams(prev); n.set("date", d); return n; }, { replace: true }); }} />} />
-      {data ? <Kpis k={data.kpis} status={f.status} onToggleStatus={(s) => setF((prev) => ({ ...prev, status: s }))} /> : <div className="h-[92px]" />}
+      {data ? <Kpis k={data.kpis} status={f.status} paymentType={f.payment_type} onToggleStatus={(s) => setF((prev) => ({ ...prev, status: s }))} /> : <div className="h-[92px]" />}
       <section className="r-card overflow-hidden">
         <PlanTabs k={data?.kpis} paymentType={f.payment_type} onChange={(pt) => setF((prev) => ({ ...prev, payment_type: pt }))} />
         <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">

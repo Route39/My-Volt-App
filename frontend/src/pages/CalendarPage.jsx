@@ -124,7 +124,7 @@ export default function CalendarPage() {
   const loadBoard = useCallback(async () => {
     setBoardLoading(true);
     try {
-      const r = await api.get("/board", { params: { date: todayIso(), page_size: 500 } });
+      const r = await api.get("/board", { params: { date: todayIso(), page_size: 2000 } });
       setBoard(r.data);
     } catch {
       // non-fatal
@@ -274,9 +274,9 @@ export default function CalendarPage() {
       {/* 5 Interactive Top Fleet & Pending Report KPI Cards */}
       <section className="grid grid-cols-1 gap-3 w375:grid-cols-2 lg:grid-cols-5" data-testid="calendar-top-kpis">
         <StatCard
-          label="Total Drivers"
-          value={board ? (k.total_drivers ?? 0) : "—"}
-          hint={board ? `${k.rental_total ?? 0} Rent · ${k.commission_total ?? 0} Comm · ${k.salary_total ?? 0} Salary` : "Loading…"}
+          label="Active Drivers"
+          value={board ? (k.active_drivers ?? k.total_drivers ?? 0) : "—"}
+          hint={board ? `${k.total_drivers ?? 0} total · ${k.rental_total ?? 0} Rent · ${k.commission_total ?? 0} Comm · ${k.salary_total ?? 0} Salary` : "Loading…"}
           testId="cal-kpi-total-drivers"
           active={showDirectory && schemeFilter === "all" && statusFilter === "all"}
           onClick={() => openReportPreset("all", "all")}
