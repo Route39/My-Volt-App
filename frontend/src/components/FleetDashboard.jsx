@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Car, KeyRound, CircleCheck, UserX, CarFront } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
+import { isoDate, todayIso } from "@/lib/format";
 
-const iso = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 const Card = ({ label, value, tone, Icon, tint, onClick }) => (
   <div onClick={onClick} className="cursor-pointer transition hover:-translate-y-0.5 hover:shadow-md rounded-xl border bg-card p-4">
     {Icon && <div className={`mb-3 inline-flex h-10 w-10 items-center justify-center rounded-xl ${tint}`}><Icon className="h-5 w-5" /></div>}
@@ -17,25 +17,30 @@ const Stat = ({ v, l, c, onClick }) => (
 );
 
 export default function FleetDashboard() {
-  const [date, setDate] = useState(iso(new Date()));
+  const [date, setDate] = useState(() => todayIso());
   const [city, setCity] = useState("All");
   const [data, setData] = useState(null);
   const nav = useNavigate();
   const go = (path, q = "") => nav(`${path}?${city === "All" ? "" : `city=${encodeURIComponent(city)}&`}${q}`);
   useEffect(() => {
-    const load = () => api.get("/overview/fleet", { params: { date } }).then((r) => setData(r.data)).catch(() => setData(null));
+    let active = true;
+    const load = () => api.get("/overview/fleet", { params: { date } }).then((r) => { if (active) setData(r.data); }).catch(() => { if (active) setData(null); });
     load();
     const onFocus = () => { if (!document.hidden) load(); };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     return () => {
+      active = false;
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
   }, [date]);
   const rows = useMemo(() => (data?.cities || []).filter((r) => city === "All" || r.city === city), [data, city]);
   const t = useMemo(() => rows.reduce((a, r) => { Object.keys(r).forEach((k) => { if (k !== "city") a[k] = (a[k] || 0) + r[k]; }); return a; }, {}), [rows]);
-  const today = iso(new Date()), yest = iso(new Date(Date.now() - 86400000));
+  const today = todayIso();
+  const yestDt = new Date(`${today}T00:00:00`);
+  yestDt.setDate(yestDt.getDate() - 1);
+  const yest = isoDate(yestDt);
   const chip = (on) => `rounded-full border px-3 py-1 text-sm ${on ? "bg-red-600 text-white border-red-600" : "bg-card hover:bg-muted"}`;
   const total = t.vehicles || 0, pct = total ? (t.rented || 0) / total : 0, R = 54, CIRC = 2 * Math.PI * R;
   return (

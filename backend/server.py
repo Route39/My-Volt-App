@@ -3185,7 +3185,7 @@ async def build_report(kind, report_date, driver_id, date_from, date_to, city=""
             rows.append(row)
         cols = ["Driver", "Driver ID", "Mobile", "City", "Vehicle", "Driver Status", "Payment Type", "Joining Date",
                 "Logged In App", "Last App Login (IST)", "Days Since Login", "App Activity", "KYC",
-                "Rent Due (₹)", "Unpaid Dates", "Payments Pending Verification", "Pending Verification Amount (₹)"]
+                "Rent Due (₹)", "Not Paid Dates", "Payments Pending Verification", "Pending Verification Amount (₹)"]
         if kind == "pending_drivers":
             return (f"Drivers With Pending Payments – {len(rows)} of {len(drivers)} drivers", cols, rows)
         return (f"Driver App Usage – Total {len(drivers)} · Logged in {n_login} · Active (2d) {n_active} · "
@@ -3393,8 +3393,19 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
         rows.sort(key=lambda r: (r.get(sort) is None, str(r.get(sort)).lower() if isinstance(r.get(sort), str) else (r.get(sort) or 0)),
                   reverse=dir == "desc")
     if format == "xlsx":
-        return await xlsx_response("all_drivers", f"All Drivers – {d.isoformat()}", [c for _, c in BOARD_COLS],
-                                   [[r.get(k) for k, _ in BOARD_COLS] for r in rows], user)
+        status_labels = {
+            "unpaid": "Not paid", "verified": "Verified", "pending": "Pending Verification",
+            "partial": "Pending / Partial", "rejected": "Rejected", "week_off": "Week Off",
+            "ev_issue": "EV Issue", "other_issue": "Other Issue", "rent_free": "Rent free",
+            "not_started": "Not started", "inactive": "Inactive",
+        }
+        return await xlsx_response(
+            "all_drivers",
+            f"All Drivers – {d.isoformat()}",
+            [c for _, c in BOARD_COLS],
+            [[status_labels.get(r.get(k), r.get(k)) if k == "status" else r.get(k) for k, _ in BOARD_COLS] for r in rows],
+            user,
+        )
     return {"date": d.isoformat(), "kpis": kpis, "total": len(rows), "page": page, "page_size": page_size,
             "rows": rows[(page - 1) * page_size: page * page_size]}
 

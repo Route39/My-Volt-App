@@ -14,10 +14,10 @@ import { getCachedFilterState, hasCachedFilterState, fetchFilterState, saveFilte
 
 const STATUSES = [
   ["all", "All statuses"],
-  ["pending_all", "All Pending / Unpaid"],
+  ["pending_all", "All Pending / Not paid"],
   ["verified", "Verified (Paid)"],
   ["pending", "Pending Verification"],
-  ["unpaid", "Unpaid"],
+  ["unpaid", "Not paid"],
   ["rejected", "Rejected"],
   ["partial", "Partial"],
   ["issues", "Week Off / Issues"],
@@ -29,7 +29,7 @@ const STATUSES = [
   ["rent_free", "Rent free"],
 ];
 
-const Kpis = ({ k, status, paymentType, onToggleStatus }) => {
+const Kpis = ({ k, day, status, paymentType, onToggleStatus }) => {
   const isCollectionPlan = paymentType === "salary" || paymentType === "commission";
   const pct = k.collection_pct ?? (k.expected ? (k.verified / k.expected) * 100 : 0);
   const toggle = (target) => onToggleStatus(status === target ? "all" : target);
@@ -44,7 +44,7 @@ const Kpis = ({ k, status, paymentType, onToggleStatus }) => {
         onClick={() => onToggleStatus("all")}
       />
       <StatCard label="Paid" value={k.paid} tone="st-verified" hint={k.partial ? `+${k.partial} partial` : "Verified"} testId="kpi-paid" active={status === "verified"} onClick={() => toggle("verified")} />
-      <StatCard label="Unpaid" value={k.unpaid} tone="st-unpaid" hint="Not entered today" testId="kpi-unpaid" active={status === "unpaid"} onClick={() => toggle("unpaid")} />
+      <StatCard label="Not paid" value={k.unpaid} tone="st-unpaid" hint={day === todayIso() ? "Not entered today" : "Not entered"} testId="kpi-unpaid" active={status === "unpaid"} onClick={() => toggle("unpaid")} />
       <StatCard label="Pending" value={k.pending} tone="st-pending" hint="Awaiting Accounts" testId="kpi-pending" active={status === "pending"} onClick={() => toggle("pending")} />
       <StatCard label="Rejected" value={k.rejected} tone="st-rejected" hint={k.issues_total ? `${k.issues_total} leave/issues` : "Needs retry"} testId="kpi-rejected" active={status === "rejected"} onClick={() => toggle("rejected")} />
       <StatCard
@@ -297,14 +297,15 @@ export default function AllDriversPage() {
   const key = JSON.stringify({ ...params_, page, refreshKey });
   useEffect(() => {
     if (!hydrated) return;
+    let active = true;
     setLoading(true);
     const t = setTimeout(() => {
       api.get("/board", { params: { ...params_, page, page_size: 25 } })
-        .then((r) => setData(r.data))
-        .catch((e) => toast.error(errMsg(e)))
-        .finally(() => setLoading(false));
+        .then((r) => { if (active) setData(r.data); })
+        .catch((e) => { if (active) toast.error(errMsg(e)); })
+        .finally(() => { if (active) setLoading(false); });
     }, 200);
-    return () => clearTimeout(t);
+    return () => { active = false; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydrated, key]);
 
@@ -334,7 +335,7 @@ export default function AllDriversPage() {
   return (
     <div className="space-y-4 fade-up">
       <PageHeader title="ALL DRIVERS" subtitle="Daily fleet rent, commission & salary collection overview." actions={<DateStepper value={day} onChange={(d) => { setDay(d); setParams((prev) => { const n = new URLSearchParams(prev); n.set("date", d); return n; }, { replace: true }); }} />} />
-      {data ? <Kpis k={data.kpis} status={f.status} paymentType={f.payment_type} onToggleStatus={(s) => setF((prev) => ({ ...prev, status: s }))} /> : <div className="h-[92px]" />}
+      {data ? <Kpis k={data.kpis} day={day} status={f.status} paymentType={f.payment_type} onToggleStatus={(s) => setF((prev) => ({ ...prev, status: s }))} /> : <div className="h-[92px]" />}
       <section className="r-card overflow-hidden">
         <PlanTabs k={data?.kpis} paymentType={f.payment_type} onChange={(pt) => setF((prev) => ({ ...prev, payment_type: pt }))} />
         <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">

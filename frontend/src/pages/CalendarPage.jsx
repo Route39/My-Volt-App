@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { CalendarSearch, FileSpreadsheet, ChevronRight, Search, Users, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ import { VehicleAssignDialog, AssignmentHistory } from "@/components/Vehicles";
 import { DriverFormDialog } from "@/components/DriverDialogs";
 import { StatusPill } from "@/components/StatusPill";
 import { useUser } from "@/context/UserContext";
-import { PageHeader, StatCard, EmptyState } from "@/components/kit";
+import { PageHeader, StatCard, EmptyState, DateStepper } from "@/components/kit";
 import { api, errMsg } from "@/lib/api";
 import { inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
 import { getCachedFilterState, hasCachedFilterState, fetchFilterState, saveFilterState, flushFilterState, clearFilterState } from "@/lib/filterStorage";
@@ -37,7 +37,8 @@ const SCHEME_TABS = [
 
 const STATUS_PILLS = [
   ["all", "All"],
-  ["pending_all", "Pending / Unpaid"],
+  ["pending_all", "Pending / Not paid"],
+  ["unpaid", "Not paid"],
   ["verified", "Paid Today"],
   ["pending", "Awaiting Verification"],
   ["rejected", "Rejected"],
@@ -86,10 +87,13 @@ export default function CalendarPage() {
   const [showDirectory, setShowDirectory] = useState(!driverId);
   const [hydrated, setHydrated] = useState(() => hasCachedFilterState(CAL_DIR_KEY));
   const [savedDirInit] = useState(() => getCachedFilterState(CAL_DIR_KEY, DEFAULT_CAL_DIR));
+  const [boardDate, setBoardDate] = useState(() => savedDirInit.boardDate || todayIso());
   const [schemeFilter, setSchemeFilter] = useState(savedDirInit.schemeFilter);
   const [statusFilter, setStatusFilter] = useState(savedDirInit.statusFilter);
   const [cityFilter, setCityFilter] = useState(savedDirInit.cityFilter);
   const [dirSearch, setDirSearch] = useState(savedDirInit.dirSearch);
+  const boardReqRef = useRef(0);
+  const calReqRef = useRef(0);
 
   useEffect(() => {
     if (hydrated) return;
@@ -97,6 +101,7 @@ export default function CalendarPage() {
     fetchFilterState(CAL_DIR_KEY).then((v) => {
       if (!active) return;
       if (v) {
+        if (v.boardDate) setBoardDate(v.boardDate);
         if (v.schemeFilter) setSchemeFilter(v.schemeFilter);
         if (v.statusFilter) setStatusFilter(v.statusFilter);
         if (v.cityFilter) setCityFilter(v.cityFilter);
@@ -110,8 +115,8 @@ export default function CalendarPage() {
 
   useEffect(() => {
     if (!hydrated) return;
-    saveFilterState(CAL_DIR_KEY, { schemeFilter, statusFilter, cityFilter, dirSearch });
-  }, [hydrated, schemeFilter, statusFilter, cityFilter, dirSearch]);
+    saveFilterState(CAL_DIR_KEY, { boardDate, schemeFilter, statusFilter, cityFilter, dirSearch });
+  }, [hydrated, boardDate, schemeFilter, statusFilter, cityFilter, dirSearch]);
 
   useEffect(() => () => flushFilterState(CAL_DIR_KEY), []);
 
@@ -122,19 +127,21 @@ export default function CalendarPage() {
   const monthKey = `${ym.y}-${String(ym.m + 1).padStart(2, "0")}`;
 
   const loadBoard = useCallback(async () => {
+    const reqId = ++boardReqRef.current;
     setBoardLoading(true);
     try {
-      const r = await api.get("/board", { params: { date: todayIso(), page_size: 2000 } });
-      setBoard(r.data);
+      const r = await api.get("/board", { params: { date: boardDate, page_size: 2000 } });
+      if (reqId === boardReqRef.current) setBoard(r.data);
     } catch {
       // non-fatal
     } finally {
-      setBoardLoading(false);
+      if (reqId === boardReqRef.current) setBoardLoading(false);
     }
-  }, []);
+  }, [boardDate]);
 
   const load = useCallback(async () => {
     if (!driverId) return setCal(null);
+    const reqId = ++calReqRef.current;
     setLoading(true);
     try {
       const [y, m] = monthKey.split("-").map(Number);
@@ -142,12 +149,13 @@ export default function CalendarPage() {
         api.get(`/drivers/${driverId}/calendar`, { params: { year: y, month: m } }),
         api.get("/transactions", { params: { driver_id: driverId } }),
       ]);
+      if (reqId !== calReqRef.current) return;
       setCal(c.data);
       setHistory(h.data);
     } catch (e) {
-      toast.error(errMsg(e));
+      if (reqId === calReqRef.current) toast.error(errMsg(e));
     } finally {
-      setLoading(false);
+      if (reqId === calReqRef.current) setLoading(false);
     }
   }, [driverId, monthKey]);
 
@@ -217,6 +225,7 @@ export default function CalendarPage() {
       active_drivers: rows.filter((r) => r.driver_status === "Active").length,
       paid: rows.filter((r) => r.status === "verified").length,
       verified: rentalEl.reduce((s, r) => s + Math.min(r.verified || 0, r.expected || 0), 0),
+      verified_all: rows.reduce((s, r) => s + (r.verified || 0), 0),
       rental_total: rental.length,
       rental_pending: rentalEl.filter((r) => pend.includes(r.status)).length,
       rental_outstanding: rentalEl.reduce((s, r) => s + (r.outstanding || 0), 0),
@@ -226,6 +235,8 @@ export default function CalendarPage() {
       salary_pending: sal.filter((r) => r.eligible && pend.includes(r.status)).length,
     };
   }, [board, cityFilter, cityBoardRows]);
+
+  const isTodayBoard = boardDate === todayIso();
 
   const dirCities = useMemo(() => {
     const set = new Set([...FLEET_CITIES, ...boardRows.map((r) => r.city).filter(Boolean)]);
@@ -271,7 +282,7 @@ export default function CalendarPage() {
       else if (d.status === "pending") pendingDays += 1;
       else if (d.status === "week_off") weekOffs += 1;
       else if (d.status === "ev_issue" || d.status === "other_issue") issueDays += 1;
-      else if (d.status === "none" && !d.is_joining && !d.rent_free && !d.disabled && d.date <= today) unpaidDays += 1;
+      else if (d.status === "rejected" || (d.status === "none" && !d.is_joining && !d.rent_free && !d.disabled && d.date <= today)) unpaidDays += 1;
     });
     return { paidDays, unpaidDays, pendingDays, weekOffs, issueDays, collected: cal.month_summary?.verified || 0 };
   }, [cal]);
@@ -342,10 +353,10 @@ export default function CalendarPage() {
           onClick={() => openReportPreset("salary", "pending_all")}
         />
         <StatCard
-          label="Paid Today (Verified)"
+          label={isTodayBoard ? "Paid Today (Verified)" : "Paid (Verified)"}
           value={board ? (k.paid ?? 0) : "—"}
           tone="st-verified"
-          hint={board ? `${inr(k.verified || 0)} collected today` : ""}
+          hint={board ? `${inr(k.verified_all ?? k.verified ?? 0)} collected${isTodayBoard ? " today" : ` on ${boardDate}`}` : ""}
           testId="cal-kpi-paid-today"
           active={showDirectory && schemeFilter === "all" && statusFilter === "verified"}
           onClick={() => openReportPreset("all", "verified")}
@@ -384,9 +395,12 @@ export default function CalendarPage() {
                 );
               })}
             </div>
-            <span className="text-xs font-medium text-[#64748B]">
-              Showing {filteredDirRows.length} driver{filteredDirRows.length !== 1 ? "s" : ""} · Click any row to open calendar
-            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <DateStepper value={boardDate} onChange={setBoardDate} />
+              <span className="text-xs font-medium text-[#64748B]">
+                Showing {filteredDirRows.length} driver{filteredDirRows.length !== 1 ? "s" : ""} · Click any row to open calendar
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 border-b p-3">
@@ -429,11 +443,11 @@ export default function CalendarPage() {
                       : "border-[#E5E7EB] bg-white text-[#475569] hover:bg-slate-50"
                   }`}
                 >
-                  {label}
+                  {key === "verified" ? (isTodayBoard ? "Paid Today" : "Paid") : label}
                 </button>
               ))}
             </div>
-            {(schemeFilter !== "all" || statusFilter !== "all" || cityFilter !== "all" || dirSearch) && (
+            {(!isTodayBoard || schemeFilter !== "all" || statusFilter !== "all" || cityFilter !== "all" || dirSearch) && (
               <Button
                 type="button"
                 variant="ghost"
@@ -441,6 +455,7 @@ export default function CalendarPage() {
                 className="h-8 ml-auto"
                 data-testid="cal-dir-filters-clear"
                 onClick={() => {
+                  setBoardDate(todayIso());
                   setSchemeFilter("all");
                   setStatusFilter("all");
                   setCityFilter("all");
@@ -461,8 +476,8 @@ export default function CalendarPage() {
                   <th>Plan</th>
                   <th>Vehicle</th>
                   <th>City</th>
-                  <th>Today Status</th>
-                  <th className="num">Paid Today</th>
+                  <th>{isTodayBoard ? "Today Status" : `Status (${boardDate})`}</th>
+                  <th className="num">{isTodayBoard ? "Paid Today" : "Paid"}</th>
                   <th className="num">Due</th>
                   <th>UTR</th>
                   <th />
@@ -476,7 +491,7 @@ export default function CalendarPage() {
                   <tr
                     key={r.id}
                     className={`clickable ${driverId === r.id ? "bg-[#FEF2F2]/60" : ""}`}
-                    onClick={() => go(r.id)}
+                    onClick={() => go(r.id, boardDate.slice(0, 7))}
                     data-testid={`cal-dir-row-${r.id}`}
                   >
                     <td>
@@ -555,7 +570,7 @@ export default function CalendarPage() {
                   <div className="text-base font-bold text-[#047857]">{monthTracking.paidDays}</div>
                 </div>
                 <div className="r-card px-3 py-2">
-                  <div className="text-[10px] font-bold uppercase text-[#64748B]">Unpaid Days</div>
+                  <div className="text-[10px] font-bold uppercase text-[#64748B]">Not paid Days</div>
                   <div className={`text-base font-bold ${monthTracking.unpaidDays > 0 ? "text-[#B91C1C]" : "text-slate-700"}`}>{monthTracking.unpaidDays}</div>
                 </div>
                 <div className="r-card px-3 py-2">

@@ -23,7 +23,7 @@ const REPORTS = [
   { id: "driver_history", label: "Driver Payment History", desc: "Full history for one driver" },
   { id: "staff_performance", label: "Staff Performance", desc: "Entries, approvals, delays per staff" },
   { id: "app_usage", label: "Driver App Usage", desc: "Who logged in, active / inactive, rent due, KYC" },
-  { id: "pending_drivers", label: "Drivers With Pending Payments", desc: "Name, mobile, unpaid dates, amount due" },
+  { id: "pending_drivers", label: "Drivers With Pending Payments", desc: "Name, mobile, not paid dates, amount due" },
 ];
 const NO_DATE_REPORTS = ["staff_performance", "app_usage", "pending_drivers"];
 
