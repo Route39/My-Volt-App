@@ -11,12 +11,6 @@ import CatchupScreen from "./CatchupScreen";
 import { useNavigate } from "react-router-dom";
 import { useNativeCamera } from "../../hooks/useNativeCamera";
 
-const STATUS_UI = {
-  active: { dot: "bg-red-500", label: "Active", text: "text-red-600" },
-  overdue: { dot: "bg-amber-500", label: "Overdue", text: "text-amber-600" },
-  blocked: { dot: "bg-red-500", label: "Blocked", text: "text-red-600" },
-};
-
 // Current hour (0-23) in IST (IST = UTC+5:30, no DST)
 const istHour = () => Math.floor(((Date.now() + 5.5 * 3600 * 1000) % (24 * 3600 * 1000)) / 3600000);
 
@@ -31,6 +25,7 @@ export default function DriverHome() {
   const nav = useNavigate();
   const [pay, setPay] = useState(null);
   const [payDay, setPayDay] = useState(null);
+  const [selectedCalDay, setSelectedCalDay] = useState(null);
   const [calKey, setCalKey] = useState(0);
   const [rejectProofTarget, setRejectProofTarget] = useState(null);
   const [showEndModal, setShowEndModal] = useState(false);
@@ -155,13 +150,30 @@ export default function DriverHome() {
   const todaySingleAmount = Number(account?.today_short ?? account?.today_due ?? driver?.daily_rent ?? 0);
   const firstUnpaidDate = unpaidDates[0] || account?.today_date;
   const barSingleAmount = todaySingleAmount > 0 ? todaySingleAmount : Number(rentByDate[firstUnpaidDate] ?? driver?.daily_rent ?? 0);
-  
+
+  const activeDueDay = selectedCalDay && selectedCalDay.status === "due" ? selectedCalDay : null;
+  const stickyDate = activeDueDay?.date || (todaySingleAmount > 0 ? account?.today_date : firstUnpaidDate);
+  const stickyAmount = activeDueDay ? Number(activeDueDay.daily_rate || driver?.daily_rent || 0) : barSingleAmount;
+  const stickyDateLabel = (() => {
+    if (!stickyDate) return todaySingleAmount > 0 ? "Today's Daily Rent" : "Pending Rent";
+    try {
+      const [yy, mm, dd] = stickyDate.split("-").map(Number);
+      const shortFmt = new Date(yy, mm - 1, dd).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+      if (stickyDate === account?.today_date) {
+        const shortDay = new Date(yy, mm - 1, dd).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+        return `Today's Rent · ${shortDay}`;
+      }
+      return `Rent for ${shortFmt}`;
+    } catch {
+      return `Rent for ${stickyDate}`;
+    }
+  })();
+
   const pkgName = (driver?.package_name || rental?.package_name || "").toLowerCase();
   const limit_km = driver?.package_limit_km || 0;
   const current_month_kms = driver?.current_month_kms || 0;
   const km_percentage = Math.min(100, (current_month_kms / limit_km) * 100);
 
-  const st = STATUS_UI[account?.status || "active"];
   const depositPaid = !deposit || deposit.amount === 0 || !deposit.action_required;
   
   // Must match the backend, which stores last_odometer_date in IST
@@ -617,112 +629,28 @@ export default function DriverHome() {
         </div>
       )}
 
-      {/* Stat grid */}
-      <div className="grid grid-cols-2 gap-3 mt-5">
-        <div className="rounded-3xl bg-white border border-slate-100 p-4 shadow-sm" data-testid="home-outstanding">
-          <div className="flex items-center gap-1.5 text-slate-500 text-xs">
-            <AlertTriangle className="w-3.5 h-3.5" />
-            {driver?.payment_type === "commission"
-              ? "Today's Commission"
-              : driver?.payment_type === "salary"
-              ? "Today's Collection"
-              : (account?.extra_km_due || 0) > 0
-              ? "Extra KM Due"
-              : "Today's Rent"}
+      {/* Security Deposit (shown only when unpaid) */}
+      {!depositPaid && deposit?.amount > 0 && (
+        <div className="space-y-3 mt-4">
+          <div className="rounded-3xl bg-white border border-slate-100 p-4 shadow-sm flex items-center justify-between" data-testid="home-deposit">
+            <div>
+              <div className="flex items-center gap-1.5 text-slate-500 text-xs"><Wallet className="w-3.5 h-3.5" /> Security Deposit</div>
+              <div className="text-xl font-extrabold mt-1 text-slate-900">{inr(deposit.pay_now)}</div>
+              <div className="text-[11px] mt-0.5 text-amber-600">{deposit.status === "partial" ? "Remaining amount due" : deposit.partial_enabled ? "Partial payment pending" : "Pending"}</div>
+            </div>
+            <button onClick={() => setPay("deposit")} data-testid="home-pay-deposit-btn"
+              className="h-10 px-4 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 transition-colors">
+              Pay Deposit
+            </button>
           </div>
-          {driver?.payment_type === "commission" ? (
-            <>
-              <div className={`text-xl font-extrabold mt-1 ${account?.today_paid ? "text-emerald-600" : "text-blue-700"}`}>
-                {account?.today_paid ? inr(account?.today_paid_amount || 0) : "Enter Amount"}
-              </div>
-              <div className={`text-[11px] mt-0.5 ${account?.today_paid ? "text-emerald-600 font-semibold" : "text-slate-500"}`}>
-                {account?.today_paid ? "Paid today" : `${driver?.commission_pct || 50}/${100 - (driver?.commission_pct || 50)} earnings split`}
-              </div>
-            </>
-          ) : driver?.payment_type === "salary" ? (
-            <>
-              <div className={`text-xl font-extrabold mt-1 ${account?.today_paid ? "text-emerald-600" : "text-emerald-700"}`}>
-                {account?.today_paid ? inr(account?.today_paid_amount || 0) : "Enter Earnings"}
-              </div>
-              <div className={`text-[11px] mt-0.5 ${account?.today_paid ? "text-emerald-600 font-semibold" : "text-slate-500"}`}>
-                {account?.today_paid ? "Paid today" : "Salary plan · daily collection"}
-              </div>
-            </>
-          ) : (account?.extra_km_due || 0) > 0 ? (
-            <div className="text-xl font-extrabold mt-1 text-amber-600">{inr(account.extra_km_due)}</div>
-          ) : (
-            <>
-              <div className={`text-xl font-extrabold mt-1 ${
-                todayIsWeekOff || isTodayFree || account?.today_paid
-                  ? "text-emerald-600"
-                  : todaySingleAmount > 0
-                  ? "text-amber-600"
-                  : "text-slate-900"
-              }`}>
-                {todayIsWeekOff || isTodayFree
-                  ? inr(0)
-                  : account?.today_paid
-                  ? inr(account?.today_paid_amount || driver?.daily_rent || 0)
-                  : inr(todaySingleAmount > 0 ? todaySingleAmount : (driver?.daily_rent || 0))}
-              </div>
-              <div className={`text-[11px] mt-0.5 ${
-                todayIsWeekOff || isTodayFree || account?.today_paid ? "text-emerald-600 font-semibold" : "text-amber-600"
-              }`}>
-                {todayIsWeekOff
-                  ? "Week-off · No need to pay"
-                  : isTodayFree
-                  ? "Free Rent Day"
-                  : account?.today_pending_verification
-                  ? "Pending verification"
-                  : account?.today_paid
-                  ? "Paid today"
-                  : unpaidDates.length > 1
-                  ? `${unpaidDates.length} unpaid dates · select date to pay`
-                  : todaySingleAmount > 0
-                  ? "Due today"
-                  : null}
-              </div>
-            </>
-          )}
         </div>
-        {!depositPaid && deposit?.amount > 0 && (
-          <div className="rounded-3xl bg-white border border-slate-100 p-4 shadow-sm" data-testid="home-deposit">
-            <div className="flex items-center gap-1.5 text-slate-500 text-xs"><Wallet className="w-3.5 h-3.5" /> Security Deposit</div>
-            <div className="text-xl font-extrabold mt-1 text-slate-900">{inr(deposit.pay_now)}</div>
-            <div className="text-[11px] mt-0.5 text-amber-600">{deposit.status === "partial" ? "Remaining amount due" : deposit.partial_enabled ? "Partial payment pending" : "Pending"}</div>
-          </div>
-        )}
-      </div>
-      
-      {/* Account status */}
-      <div className="rounded-3xl bg-white border border-slate-100 p-5 shadow-sm flex items-center justify-between mt-5" data-testid="home-status">
-        <span className="text-slate-500 text-sm">Rental Account Status</span>
-        {todayIsWeekOff ? (
-          <span className="inline-flex items-center gap-2 font-bold uppercase text-sm text-emerald-700">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Week Off
-          </span>
-        ) : (account?.status === "active" || (account?.today_paid && unpaidDates.length === 0)) ? (
-          <span className="inline-flex items-center gap-2 font-bold uppercase text-sm text-emerald-600">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" /> Active
-          </span>
-        ) : (
-          <span className={`inline-flex items-center gap-2 font-bold uppercase text-sm ${st.text}`}>
-            <span className={`w-2.5 h-2.5 rounded-full ${st.dot}`} /> {st.label}
-          </span>
-        )}
-      </div>
-
-      {/* Deposit CTA */}
-      {(!depositPaid && deposit?.amount > 0) && (
-        <button onClick={() => setPay("deposit")} data-testid="home-pay-deposit-btn"
-          className="w-full h-12 rounded-2xl bg-red-600 text-white font-semibold hover:bg-red-700 transition-colors mt-5">
-          Pay Security Deposit. {inr(deposit.pay_now)}
-        </button>
       )}
 
       {/* Rent & Payment Calendar directly on Home */}
-      <div className="mt-5">
+      <div className="mt-4">
         <DriverRentCalendar
+          compact={true}
+          onSelectDay={setSelectedCalDay}
           onPayDay={(day) => {
             setPayDay(day);
             setPay(day?.payment_type === "commission" ? "commission" : day?.payment_type === "salary" ? "salary" : "daily");
@@ -735,7 +663,7 @@ export default function DriverHome() {
       {/* Spacer to prevent content from hiding behind sticky bar */}
       <div className="h-24"></div>
 
-      {/* Sticky Bottom Payment Bar - shown when rent, extra-km, commission, or salary collection is payable, or week-off notice */}
+      {/* Sticky Bottom Payment Bar - ONE single Pay button synced with selected calendar date */}
       {todayIsWeekOff && unpaidDates.length === 0 && !((account?.extra_km_due || 0) > 0) ? (
         <div className="fixed bottom-16 left-1/2 -translate-x-1/2 bg-emerald-50 border-t border-emerald-200 shadow-[0_-4px_12px_rgba(0,0,0,0.05)] p-4 flex items-center justify-between z-40 max-w-md w-full" data-testid="home-week-off-bottom-bar">
           <div className="flex items-center gap-2.5">
@@ -778,11 +706,10 @@ export default function DriverHome() {
             ) : (
               <>
                 <div className="text-2xl font-bold text-red-600 leading-none mb-1" data-testid="home-sticky-rent-amount">
-                  {inr(barSingleAmount)}
+                  {inr(stickyAmount)}
                 </div>
-                <div className="text-xs text-slate-700 font-medium">
-                  {todaySingleAmount > 0 ? "Today's Daily Rent" : "Pending Rent"}
-                  {unpaidDates.length > 1 ? " · Select date from 1 Dec" : ""}
+                <div className="text-xs text-slate-700 font-medium" data-testid="home-sticky-rent-label">
+                  {stickyDateLabel}
                 </div>
               </>
             )}
@@ -810,7 +737,7 @@ export default function DriverHome() {
         </div>
       )}
 
-      <PayModals pay={pay} setPay={handleSetPay} data={data} refresh={handleRefreshAll} lockRent={rentMandatory} selectedDay={payDay} />
+      <PayModals pay={pay} setPay={handleSetPay} data={data} refresh={handleRefreshAll} lockRent={rentMandatory} selectedDay={payDay} defaultDate={stickyDate} />
       <RejectProofModal
         target={rejectProofTarget}
         onClose={() => setRejectProofTarget(null)}
@@ -873,7 +800,7 @@ export default function DriverHome() {
 }
 
 // Shared modal launcher reused across pages
-export function PayModals({ pay, setPay, data, refresh, lockRent = false, selectedDay = null }) {
+export function PayModals({ pay, setPay, data, refresh, lockRent = false, selectedDay = null, defaultDate = null }) {
   const { rental, account, deposit, driver } = data || {};
   const isSalary = driver?.payment_type === "salary";
   const isCommission = driver?.payment_type === "commission";
@@ -887,6 +814,8 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false, select
     if (pay === "daily" || pay === "rent") {
       if (selectedDay?.date) {
         setPickedDate(selectedDay.date);
+      } else if (defaultDate) {
+        setPickedDate(defaultDate);
       } else {
         const def =
           account?.today_date && unpaidDates.includes(account.today_date)
@@ -896,7 +825,7 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false, select
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pay, selectedDay?.date, account?.today_date]);
+  }, [pay, selectedDay?.date, defaultDate, account?.today_date]);
 
   const effectiveDate = selectedDay ? selectedDay.date : (pickedDate || account?.today_date || new Date().toISOString().split("T")[0]);
   const isEffectiveFree = !selectedDay && !isSalary && !isCommission && effectiveDate === account?.today_date && isTodayFree;

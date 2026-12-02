@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Calendar, Clock, AlertCircle, Sparkles, Load
 import dapi from "../../lib/driverApi";
 import { inr, fmtDateTime } from "../../lib/format";
 
-export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedProof = null, refreshKey = 0 }) {
+export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedProof = null, onSelectDay = null, compact = false, refreshKey = 0 }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState(null);
@@ -20,6 +20,11 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
   const [month, setMonth] = useState(isBeforeMin ? MIN_MONTH : istM);
   const canGoPrev = year > MIN_YEAR || (year === MIN_YEAR && month > MIN_MONTH);
 
+  const selectDay = (d) => {
+    setSelectedDay(d);
+    if (d) onSelectDay?.(d);
+  };
+
   const fetchCal = async (y, m) => {
     setLoading(true);
     try {
@@ -28,7 +33,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
       // Default selected day to today if in current month
       const todayIso = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
       const found = res.data.days.find((d) => d.date === todayIso) || res.data.days[res.data.days.length - 1];
-      setSelectedDay(found);
+      selectDay(found);
     } catch (e) {
       console.error(e);
     } finally {
@@ -262,7 +267,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
               return (
                 <button
                   key={d.date}
-                  onClick={() => setSelectedDay(d)}
+                  onClick={() => selectDay(d)}
                   data-testid={`date-chip-${d.date}`}
                   className={`shrink-0 w-14 py-2 px-1 rounded-2xl flex flex-col items-center justify-between text-center transition-all ${
                     isSel
@@ -332,7 +337,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
               return (
                 <button
                   key={d.date}
-                  onClick={() => setSelectedDay(d)}
+                  onClick={() => selectDay(d)}
                   data-testid={`cal-day-${d.date}`}
                   className={`h-11 rounded-xl relative flex flex-col items-center justify-center font-bold text-xs transition-all ${
                     isSel ? (isPaid ? "ring-2 ring-emerald-600 scale-105 shadow-md z-10" : "ring-2 ring-red-500 scale-105 shadow-md z-10") : ""
@@ -388,8 +393,13 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
       )}
 
       {/* Selected Day Inspector (shared across Filter & Grid views) */}
-      {!loading && selectedDay && (
-        <div className="rounded-2xl bg-slate-50 border border-slate-200/90 p-4 space-y-2.5 animate-in fade-in" data-testid="cal-selected-day-info">
+      {!loading && selectedDay && (() => {
+        const showCompact = compact && ["paid", "verified", "partial", "pending", "rejected", "rent_free", "joining"].includes(selectedDay.status);
+        if (compact && !showCompact) return null;
+        return (
+        <div className={compact ? "space-y-2 animate-in fade-in" : "rounded-2xl bg-slate-50 border border-slate-200/90 p-4 space-y-2.5 animate-in fade-in"} data-testid="cal-selected-day-info">
+          {!compact && (
+            <>
           <div className="flex items-center justify-between">
             <div>
               <div className="text-xs font-bold text-slate-500">Selected Date</div>
@@ -441,6 +451,8 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
               )}
             </span>
           </div>
+            </>
+          )}
 
           {selectedDay.status === "before_joining" ? (
             <div className="rounded-xl bg-slate-100 border border-slate-200 p-2.5 text-xs text-slate-600 font-medium">
@@ -731,7 +743,8 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
             </div>
           ) : null}
         </div>
-      )}
+        );
+      })()}
 
       {receiptModal && (
         <div
