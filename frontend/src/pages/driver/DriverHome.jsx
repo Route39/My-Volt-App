@@ -158,14 +158,18 @@ export default function DriverHome() {
     if (!stickyDate) return todaySingleAmount > 0 ? "Today's Daily Rent" : "Pending Rent";
     try {
       const [yy, mm, dd] = stickyDate.split("-").map(Number);
-      const shortFmt = new Date(yy, mm - 1, dd).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+      const longFmt = new Date(yy, mm - 1, dd).toLocaleDateString("en-IN", {
+        weekday: "long",
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
       if (stickyDate === account?.today_date) {
-        const shortDay = new Date(yy, mm - 1, dd).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-        return `Today's Rent · ${shortDay}`;
+        return `${longFmt} · Today`;
       }
-      return `Rent for ${shortFmt}`;
+      return longFmt;
     } catch {
-      return `Rent for ${stickyDate}`;
+      return stickyDate;
     }
   })();
 
@@ -664,7 +668,7 @@ export default function DriverHome() {
       <div className="h-24"></div>
 
       {/* Sticky Bottom Payment Bar - ONE single Pay button synced with selected calendar date */}
-      {todayIsWeekOff && unpaidDates.length === 0 && !((account?.extra_km_due || 0) > 0) ? (
+      {todayIsWeekOff && unpaidDates.length === 0 && !((account?.extra_km_due || 0) > 0) && !activeDueDay ? (
         <div className="fixed bottom-16 left-1/2 -translate-x-1/2 bg-emerald-50 border-t border-emerald-200 shadow-[0_-4px_12px_rgba(0,0,0,0.05)] p-4 flex items-center justify-between z-40 max-w-md w-full" data-testid="home-week-off-bottom-bar">
           <div className="flex items-center gap-2.5">
             <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />
@@ -675,7 +679,7 @@ export default function DriverHome() {
           </div>
           <span className="text-xs font-extrabold px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">₹0 Due</span>
         </div>
-      ) : (!isTodayFree || unpaidDates.length > 0 || (account?.extra_km_due || 0) > 0) && ((account?.extra_km_due || 0) > 0 || unpaidDates.length > 0 || todaySingleAmount > 0 || ((driver?.payment_type === "commission" || driver?.payment_type === "salary") && !account?.today_paid && !isTodayFree)) && (
+      ) : (!isTodayFree || unpaidDates.length > 0 || (account?.extra_km_due || 0) > 0 || !!activeDueDay) && ((account?.extra_km_due || 0) > 0 || unpaidDates.length > 0 || todaySingleAmount > 0 || !!activeDueDay || ((driver?.payment_type === "commission" || driver?.payment_type === "salary") && !account?.today_paid && !isTodayFree)) && (
         <div className="fixed bottom-16 left-1/2 -translate-x-1/2 bg-white border-t border-slate-200 shadow-[0_-4px_12px_rgba(0,0,0,0.05)] p-4 flex items-center justify-between z-40 max-w-md w-full">
           <div>
             {(account?.extra_km_due || 0) > 0 ? (
@@ -690,17 +694,17 @@ export default function DriverHome() {
                 <div className="text-base font-extrabold text-slate-900 leading-none mb-1">
                   Commission ({driver?.commission_pct || 50}/{100 - (driver?.commission_pct || 50)})
                 </div>
-                <div className="text-xs text-slate-600 font-medium">
-                  Enter today&apos;s payable share
+                <div className="text-xs text-slate-700 font-semibold" data-testid="home-sticky-rent-label">
+                  {stickyDateLabel}
                 </div>
               </>
             ) : driver?.payment_type === "salary" ? (
               <>
                 <div className="text-base font-extrabold text-slate-900 leading-none mb-1">
-                  Today&apos;s Collection
+                  {stickyDate === account?.today_date ? "Today's Collection" : "Pending Collection"}
                 </div>
-                <div className="text-xs text-slate-600 font-medium">
-                  Enter today&apos;s earnings
+                <div className="text-xs text-slate-700 font-semibold" data-testid="home-sticky-rent-label">
+                  {stickyDateLabel}
                 </div>
               </>
             ) : (
@@ -708,7 +712,7 @@ export default function DriverHome() {
                 <div className="text-2xl font-bold text-red-600 leading-none mb-1" data-testid="home-sticky-rent-amount">
                   {inr(stickyAmount)}
                 </div>
-                <div className="text-xs text-slate-700 font-medium" data-testid="home-sticky-rent-label">
+                <div className="text-xs text-slate-700 font-semibold" data-testid="home-sticky-rent-label">
                   {stickyDateLabel}
                 </div>
               </>
@@ -720,7 +724,7 @@ export default function DriverHome() {
               if ((account?.extra_km_due || 0) > 0) {
                 setPay("extra_km");
               } else {
-                setPayDay(null);
+                setPayDay({ date: stickyDate, daily_rate: stickyAmount, payment_type: driver?.payment_type || "rent" });
                 setPay("daily");
               }
             }}
@@ -833,7 +837,16 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false, select
   const fmtSelected = (() => {
     try {
       const [y, m, d] = effectiveDate.split("-").map(Number);
-      return new Date(y, m - 1, d).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+      return new Date(y, m - 1, d).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+    } catch (e) {
+      return effectiveDate;
+    }
+  })();
+
+  const fmtSelectedLong = (() => {
+    try {
+      const [y, m, d] = effectiveDate.split("-").map(Number);
+      return new Date(y, m - 1, d).toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "short", year: "numeric" });
     } catch (e) {
       return effectiveDate;
     }
@@ -850,9 +863,9 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false, select
   const dailyTitle = selectedDay
     ? (isCommission ? `Pay Commission (${fmtSelected})` : isSalary ? `Pay Collection (${fmtSelected})` : `Pay Rent (${fmtSelected})`)
     : isSalary
-    ? "Pay Today's Collection"
+    ? `Pay Collection (${fmtSelected})`
     : isCommission
-    ? "Pay Today's Commission"
+    ? `Pay Commission (${fmtSelected})`
     : isEffectiveFree
     ? "No Rent Required Today"
     : `Pay Rent (${fmtSelected})`;
@@ -866,14 +879,14 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false, select
     : Number(rentByDate[effectiveDate] ?? driver?.daily_rent ?? 0);
 
   const dailyLines = isCommission ? [
-    { label: "Date", value: fmtSelected },
+    { label: "Date", value: fmtSelectedLong },
     { label: "Plan", value: `Commission (${driver?.commission_pct || 50}/${100 - (driver?.commission_pct || 50)} Split)` },
   ] : isSalary ? [
-    { label: "Date", value: fmtSelected },
+    { label: "Date", value: fmtSelectedLong },
     { label: "Plan", value: "Salary Basis" },
   ] : [
     {
-      label: isEffectiveFree ? `Today (${fmtSelected}) - Free Day` : `Rent for ${fmtSelected}`,
+      label: isEffectiveFree ? `${fmtSelectedLong} - Free Day` : `Rent for ${fmtSelectedLong}`,
       value: isEffectiveFree ? "₹0 (Waived)" : inr(dailyAmount),
       strong: true,
     },
@@ -887,7 +900,7 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false, select
         title={dailyTitle}
         amount={dailyAmount}
         commissionPct={driver?.commission_pct || 50}
-        extraParams={!isSalary && !isCommission && effectiveDate ? { payment_date: effectiveDate } : (selectedDay ? { payment_date: selectedDay.date } : {})}
+        extraParams={effectiveDate ? { payment_date: effectiveDate } : (selectedDay ? { payment_date: selectedDay.date } : {})}
         allowZero={isSalary || isCommission || isEffectiveFree}
         dismissible={true}
         lines={dailyLines}
