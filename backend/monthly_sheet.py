@@ -46,6 +46,7 @@ STATUS_FILLS = {
     "EV Issue (No Ride)": ("EFF6FF", "1D4ED8"),
     "Other Issue": ("F8FAFC", "334155"),
     "Rent Free": ("F8FAFC", "64748B"),
+    "Relieved": ("F1F5F9", "64748B"),
     "Before Start": ("F4F6F8", "94A3B8"),
     "Future": ("F4F6F8", "94A3B8"),
 }
@@ -125,7 +126,7 @@ def _clean_utr_cell(val: Any) -> str:
     return str(val).strip().upper()
 
 
-def _day_status_snapshot(drv: dict, ds: str, d_obj: date, day_txns: list[dict], today_dt: date, allow_future: bool, rent_start_fn: Callable[[dict], str]):
+def _day_status_snapshot(drv: dict, ds: str, d_obj: date, day_txns: list[dict], today_dt: date, allow_future: bool, rent_start_fn: Callable[[dict], str], is_relieved_fn: Optional[Callable[[dict, str], bool]] = None):
     rs = rent_start_fn(drv) or ""
     joining_str = drv.get("joining_date") or ""
     is_joining = bool(joining_str and ds == joining_str)
@@ -144,6 +145,8 @@ def _day_status_snapshot(drv: dict, ds: str, d_obj: date, day_txns: list[dict], 
         status_label = "Verified" if approved >= float(drv.get("daily_rent") or 0) else "Partial"
     elif day_txns:
         status_label = "Rejected"
+    elif is_relieved_fn and is_relieved_fn(drv, ds):
+        status_label = "Relieved"
     elif ds_info and ds_info.get("no_ride"):
         status_label = ACTION_LABELS.get(
             "ev_issue_no_ride" if ds_info.get("type") == "ev_issue" else ds_info.get("type"),
@@ -249,6 +252,7 @@ def build_monthly_workbook(
     only_unpaid: bool = False,
     status_filter: str = "all",
     vehicles: Optional[list[dict]] = None,
+    is_relieved_fn: Optional[Callable[[dict, str], bool]] = None,
 ) -> bytes:
     first = date(year, month, 1)
     last = date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
@@ -308,7 +312,7 @@ def build_monthly_workbook(
         ds = d_obj.isoformat()
         day_txns = txns_by_driver_date.get((drv["id"], ds), [])
         st_label, act_v, amt_v, utr_v, meth_v, veh_v, rem_v = _day_status_snapshot(
-            drv, ds, d_obj, day_txns, today_dt, allow_future, rent_start_fn
+            drv, ds, d_obj, day_txns, today_dt, allow_future, rent_start_fn, is_relieved_fn=is_relieved_fn
         )
         if st_label == "Not Paid":
             unpaid_counts[drv["id"]] = unpaid_counts.get(drv["id"], 0) + 1

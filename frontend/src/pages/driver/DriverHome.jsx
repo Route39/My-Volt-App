@@ -739,6 +739,20 @@ export default function DriverHome() {
           </div>
           <span className="text-xs font-extrabold px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 shrink-0">Paid</span>
         </div>
+      ) : sel?.status === "inactive" ? (
+        <div className="fixed bottom-16 left-1/2 -translate-x-1/2 bg-slate-50 border-t border-slate-200 shadow-[0_-4px_12px_rgba(0,0,0,0.05)] p-4 flex items-center justify-between z-40 max-w-md w-full" data-testid="home-inactive-bottom-bar">
+          <div className="min-w-0">
+            <div className="text-sm font-extrabold text-slate-800 leading-tight truncate">
+              {sel.status_label || "Inactive (Relieved)"}
+            </div>
+            <div className="text-xs text-slate-600 font-medium truncate">
+              {sel.reason || `No rent on ${fmtShortDay(sel.date)} (₹0)`}
+            </div>
+          </div>
+          <span className="text-xs font-extrabold px-3 py-1.5 rounded-full bg-slate-200 text-slate-700 border border-slate-300 shrink-0">
+            ₹0 Due
+          </span>
+        </div>
       ) : (selIsWeekOff || selIsFree || (!sel && todayIsWeekOff && unpaidDates.length === 0)) ? (
         <div className="fixed bottom-16 left-1/2 -translate-x-1/2 bg-emerald-50 border-t border-emerald-200 shadow-[0_-4px_12px_rgba(0,0,0,0.05)] p-4 flex items-center justify-between z-40 max-w-md w-full" data-testid="home-week-off-bottom-bar">
           <div className="flex items-center gap-2.5 min-w-0">

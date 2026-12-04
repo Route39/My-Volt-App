@@ -726,8 +726,9 @@ async def get_driver_or_404(did):
 @api.get("/drivers")
 async def list_drivers(q: str = "", city: str = "", status: str = "", sort: str = "driver_code", order: str = "asc", format: str = "json", user=Depends(current_user)):
     f = driver_filter(q)
-    if city and city != "all":
-        f["city"] = city_query_filter(city)
+    cq = city_query_filter(city)
+    if cq:
+        f["city"] = cq
     if status and status != "all":
         f["status"] = status
     drivers = await db.drivers.find(f, P).to_list(20000)
@@ -1168,8 +1169,9 @@ async def list_vehicles(q: str = "", city: str = "", status: str = "", assignmen
         if matched_vids:
             ors.append({"vehicle_id": {"$in": matched_vids}})
         f = {"$or": ors}
-    if city and city != "all":
-        f["city"] = city_query_filter(city)
+    cq = city_query_filter(city)
+    if cq:
+        f["city"] = cq
     if status and status not in ("all", "available", "rented"):
         f["status"] = status
     vehicles = await db.vehicles.find(f, P).to_list(20000)
@@ -1738,7 +1740,7 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
     for t in txns:
         by_date.setdefault(t["payment_date"], []).append(t)
     rs, today = rent_start(drv), today_ist()
-    free = set(drv.get("rent_free_dates") or [])
+    free = _driver_free_dates(drv)
     free_enabled = bool(settings.get("free_rent_enabled"))
     free_date_str = settings.get("free_rent_date") or today.isoformat()
     free_until = bool(settings.get("free_rent_until", True))
@@ -2216,8 +2218,9 @@ async def _load_calendar_sheet_context(scope: str, driver_id: Optional[str], cit
         fname_part = re.sub(r"[^A-Za-z0-9_-]+", "_", drivers[0].get("driver_code") or drivers[0]["id"])
     else:
         f: dict[str, Any] = {"status": "Active"}
-        if city and city.lower() != "all":
-            f["city"] = city_query_filter(city)
+        cq = city_query_filter(city)
+        if cq:
+            f["city"] = cq
         drivers = await db.drivers.find(f, P).to_list(20000)
         if not drivers:
             raise HTTPException(404, f"No active drivers found for {city or 'selected filter'}")
@@ -2256,9 +2259,13 @@ async def export_calendar_sheet(
     )
     vf: dict[str, Any] = {"status": {"$ne": "Inactive"}}
     if scope == "driver" and drivers and drivers[0].get("city"):
-        vf["city"] = city_query_filter(drivers[0]["city"])
-    elif scope == "city" and city and city.lower() != "all":
-        vf["city"] = city_query_filter(city)
+        cq = city_query_filter(drivers[0]["city"])
+        if cq:
+            vf["city"] = cq
+    elif scope == "city":
+        cq = city_query_filter(city)
+        if cq:
+            vf["city"] = cq
     vehicles = await db.vehicles.find(vf, P).to_list(20000)
 
     title = f"MyVolt Monthly Rent Sheet — {label} ({ym_prefix})"
@@ -2279,6 +2286,7 @@ async def export_calendar_sheet(
         only_unpaid=only_unpaid,
         status_filter=status_filter,
         vehicles=vehicles,
+        is_relieved_fn=_is_driver_relieved_on,
     )
     await audit(user, "Monthly rent sheet exported", "report", fname_part, None, title)
     fname = f"myvolt_rent_{fname_part}_{ym_prefix}.xlsx".lower()
@@ -2324,7 +2332,7 @@ async def preview_calendar_sheet_rows(
         ds = d_obj.isoformat()
         day_txns = by_dd.get((drv["id"], ds), [])
         st_label, act_v, amt_v, utr_v, meth_v, veh_v, rem_v = monthly_sheet._day_status_snapshot(
-            drv, ds, d_obj, day_txns, today_dt, allow_future, rent_start
+            drv, ds, d_obj, day_txns, today_dt, allow_future, rent_start, is_relieved_fn=_is_driver_relieved_on
         )
         if not monthly_sheet.matches_status_filter(st_label, status_filter, only_unpaid):
             continue
@@ -3217,8 +3225,9 @@ def txn_rows(txns, extra=()):
 async def build_report(kind, report_date, driver_id, date_from, date_to, city=""):
     rng = {k: v for k, v in [("$gte", date_from), ("$lte", date_to)] if v}
     base = {"payment_date": rng} if rng else {}
-    if city and city != "all":
-        base["city"] = city_query_filter(city)
+    cq = city_query_filter(city)
+    if cq:
+        base["city"] = cq
     sort = [("payment_date", -1), ("submitted_at", -1)]
     if kind == "daily":
         d = report_date or today_ist().isoformat()
@@ -3314,8 +3323,9 @@ async def build_report(kind, report_date, driver_id, date_from, date_to, city=""
                 f"Never logged in {n_never} · With rent due {n_due}", cols, rows)
     if kind == "inactive_drivers":
         f = {"status": "Inactive"}
-        if city:
-            f["city"] = city_query_filter(city)
+        cq = city_query_filter(city)
+        if cq:
+            f["city"] = cq
         inactive_drvs = await db.drivers.find(f, P).to_list(20000)
         inactive_drvs.sort(key=lambda d: (d.get("relieving_date") or "", natural_sort_key(d.get("driver_code") or d.get("id") or "")))
         rows = [
@@ -3459,8 +3469,9 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
     except ValueError:
         raise HTTPException(400, "Invalid date")
     f = driver_filter(q)
-    if city and city != "all":
-        f["city"] = city_query_filter(city)
+    cq = city_query_filter(city)
+    if cq:
+        f["city"] = cq
     if active == "active":
         f["status"] = "Active"
     elif active == "inactive":
@@ -3955,9 +3966,7 @@ async def _driver_account(drv):
         start = max(start, date.fromisoformat(launch_date_str))
     except ValueError:
         pass
-    free = set(drv.get("rent_free_dates") or [])
-    if join_free and join:
-        free.add(join)
+    free = _driver_free_dates(drv)
 
     free_enabled = bool(settings.get("free_rent_enabled"))
     free_date_str = settings.get("free_rent_date") or today_str
@@ -6016,7 +6025,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
     for t in txns:
         by_date.setdefault(t["payment_date"], []).append(t)
     rs, today = rent_start(drv), today_ist()
-    free = set(drv.get("rent_free_dates") or [])
+    free = _driver_free_dates(drv)
     free_enabled = bool(settings.get("free_rent_enabled"))
     free_date_str = settings.get("free_rent_date") or today.isoformat()
     free_until = bool(settings.get("free_rent_until", True))
@@ -6127,10 +6136,22 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             status = "upcoming"
             status_label = "Upcoming"
 
+        relieved_reason = None
+        if is_relieved:
+            for p in (drv.get("inactive_periods") or []):
+                r0, r1 = p.get("relieving_date"), p.get("rejoin_date")
+                if r0 and ds >= r0 and (not r1 or ds < r1):
+                    relieved_reason = p.get("relieving_reason") or None
+                    break
+            if not relieved_reason:
+                relieved_reason = drv.get("relieving_reason") or drv.get("last_relieving_reason") or "Relieved / Inactive period"
+
         day_reason = ("Before driver's rent start date" if (joining_date_str and ds >= joining_date_str and is_before_joining) else "Before joining date") if is_before_joining else (
             f"App online payments launch on {launch_date_str}" if is_pre_launch_past else (
-                free_reason if is_global_free else (
-                    rejected[-1].get("rejection_reason") if (status == "rejected" and rejected) else (drv.get("day_statuses") or {}).get(ds, {}).get("reason")
+                f"Relieved ({relieved_reason})" if is_relieved else (
+                    free_reason if is_global_free else (
+                        rejected[-1].get("rejection_reason") if (status == "rejected" and rejected) else (drv.get("day_statuses") or {}).get(ds, {}).get("reason")
+                    )
                 )
             )
         )

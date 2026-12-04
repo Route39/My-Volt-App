@@ -192,8 +192,8 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
                   {FLEET_CITIES.map((c) => (
                     <SelectItem key={c} value={c}>{c}</SelectItem>
                   ))}
-                  {f.city && !FLEET_CITIES.includes(f.city) && f.city !== "Bengaluru" && (
-                    <SelectItem value={f.city}>{f.city}</SelectItem>
+                  {f.city && !FLEET_CITIES.includes(normalizeCity(f.city)) && (
+                    <SelectItem value={normalizeCity(f.city)}>{normalizeCity(f.city)}</SelectItem>
                   )}
                 </SelectContent>
               </Select>

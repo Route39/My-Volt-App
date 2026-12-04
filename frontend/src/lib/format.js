@@ -47,7 +47,17 @@ export const STATUS = {
 export const ROLE_LABEL = { staff: "Staff", accounts: "Accounts", admin: "Admin" };
 
 export const FLEET_CITIES = ["Chennai", "Bangalore", "Coimbatore", "Tiruppur"];
-export const normalizeCity = (c) => (c === "Bengaluru" ? "Bangalore" : c || "Bangalore");
+export const normalizeCity = (c) => {
+  const s = (c || "").trim();
+  if (!s) return "Bangalore";
+  const l = s.toLowerCase();
+  if (l === "bengaluru" || l === "bangalore" || l === "blr") return "Bangalore";
+  if (l === "tirupur" || l === "tiruppur") return "Tiruppur";
+  if (l === "chennai" || l === "madras" || l === "chn") return "Chennai";
+  if (l === "coimbatore" || l === "cbe") return "Coimbatore";
+  if (l === "hyderabad" || l === "hyd") return "Hyderabad";
+  return s;
+};
 
 export const getCityPrefix = (val) => {
   if (!val) return "";
