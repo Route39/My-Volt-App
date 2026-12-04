@@ -57,6 +57,7 @@ export default function VerificationPage() {
   const [psum, setPsum] = useState(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [syncingRzp, setSyncingRzp] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
 
   const [approveTarget, setApproveTarget] = useState(null);
@@ -177,6 +178,23 @@ export default function VerificationPage() {
     } finally { setBusy(false); }
   };
 
+  const syncRazorpay = async () => {
+    setSyncingRzp(true);
+    try {
+      const { data } = await api.post("/admin/razorpay/reconcile");
+      if (data.reconciled > 0) {
+        toast.success(`Synced ${data.reconciled} completed Razorpay payment${data.reconciled > 1 ? "s" : ""} (checked ${data.checked})`);
+        setRefreshTick((k) => k + 1);
+      } else {
+        toast.info(`Razorpay up to date (checked ${data.checked} pending order${data.checked === 1 ? "" : "s"})`);
+      }
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setSyncingRzp(false);
+    }
+  };
+
   const cell = (k) => `${psum?.[k]?.count ?? 0} · ${inr(psum?.[k]?.amount ?? 0)}`;
   const periodLabel = fmtPeriod(period);
 
@@ -211,6 +229,9 @@ export default function VerificationPage() {
           <div className="flex items-center gap-2">
             <Input type="month" value={month} onChange={(e) => onMonth(e.target.value)} className="h-9 w-44" data-testid="filter-month" />
             {month && <Button variant="ghost" size="sm" className="h-9" onClick={() => onMonth("")}><X className="h-4 w-4" /></Button>}
+            <Button variant="outline" size="sm" className="h-9" onClick={syncRazorpay} disabled={syncingRzp} data-testid="sync-razorpay-button">
+              <RefreshCw className={`mr-1 h-4 w-4 ${syncingRzp ? "animate-spin" : ""}`} />Sync Razorpay
+            </Button>
             <Button variant="outline" size="sm" className="h-9" onClick={() => setRefreshTick((k) => k + 1)} data-testid="verification-refresh">
               <RefreshCw className={`mr-1 h-4 w-4 ${loading ? "animate-spin" : ""}`} />Refresh
             </Button>

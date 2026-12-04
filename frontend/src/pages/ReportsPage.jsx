@@ -24,8 +24,9 @@ const REPORTS = [
   { id: "staff_performance", label: "Staff Performance", desc: "Entries, approvals, delays per staff" },
   { id: "app_usage", label: "Driver App Usage", desc: "Who logged in, active / inactive, rent due, KYC" },
   { id: "pending_drivers", label: "Drivers With Pending Payments", desc: "Name, mobile, not paid dates, amount due" },
+  { id: "inactive_drivers", label: "Inactive Drivers List", desc: "All inactive drivers with relieving date, reason & count" },
 ];
-const NO_DATE_REPORTS = ["staff_performance", "app_usage", "pending_drivers"];
+const NO_DATE_REPORTS = ["staff_performance", "app_usage", "pending_drivers", "inactive_drivers"];
 
 const Cell = ({ v, col }) => (typeof v === "number" && /₹/.test(col) ? inr(v) : v ?? "—");
 

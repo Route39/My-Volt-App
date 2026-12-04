@@ -92,6 +92,11 @@ INDEXES: dict[str, list[IndexModel]] = {
                             IndexModel([("vehicle_id", ASCENDING)], name="vehicle")],
     "counters": [IndexModel([("id", ASCENDING)], name="id", unique=True)],
     "user_state": [IndexModel([("user_id", ASCENDING), ("key", ASCENDING)], name="user_key", unique=True)],
+    "driver_payment_orders": [
+        IndexModel([("id", ASCENDING)], name="dpo_id", unique=True),
+        IndexModel([("driver_id", ASCENDING), ("status", ASCENDING), ("created_at", DESCENDING)], name="dpo_drv_status"),
+        IndexModel([("gateway_order_id", ASCENDING)], name="dpo_gw_order"),
+    ],
 }
 
 
@@ -272,6 +277,9 @@ class DriverIn(BaseModel):
     joining_date: str
     handover_date: Optional[str] = None
     rent_start_date: Optional[str] = None
+    relieving_date: Optional[str] = None
+    relieving_reason: Optional[str] = None
+    rejoin_date: Optional[str] = None
     daily_rent: Optional[float] = 0.0
     payment_type: Literal["rent", "commission", "salary"] = "rent"
     salary: Optional[float] = None
@@ -616,6 +624,22 @@ def is_legacy_month_date(ds: str, settings: Optional[dict] = None) -> bool:
     return bool(ds and "2026-10-01" <= ds < launch)
 
 
+def _is_driver_relieved_on(drv, ds: str) -> bool:
+    if not ds:
+        return False
+    for p in (drv.get("inactive_periods") or []):
+        r0 = p.get("relieving_date")
+        r1 = p.get("rejoin_date")
+        if r0 and ds >= r0 and (not r1 or ds < r1):
+            return True
+    rel = drv.get("relieving_date")
+    rej = drv.get("rejoin_date")
+    if rel and drv.get("status") == "Inactive" and ds >= rel:
+        if not rej or ds < rej:
+            return True
+    return False
+
+
 def _driver_free_dates(drv) -> set:
     free = set(drv.get("rent_free_dates") or [])
     free.update(drv.get("week_off_dates") or [])
@@ -664,7 +688,7 @@ def expected_between(drv, start: date, end: date, settings: Optional[dict] = Non
     total = 0.0
     for i in range((end - s).days + 1):
         d = (s + timedelta(days=i)).isoformat()
-        if d in free or (settings and _is_date_in_free_rent(d, settings)):
+        if d in free or _is_driver_relieved_on(drv, d) or (settings and _is_date_in_free_rent(d, settings)):
             continue
         day_base = float(over[d]) if d in over else daily_rate
         total += max(day_base - adj_by_date.get(d, 0.0), 0.0)
@@ -723,21 +747,32 @@ async def list_drivers(q: str = "", city: str = "", status: str = "", sort: str 
     else:
         drivers.sort(key=lambda d: natural_sort_key(d.get("driver_code") or d.get("id") or ""), reverse=rev)
     if format == "xlsx":
-        headers = ["DRIVER ID", "DRIVER NAME", "PHONE NUMBER", "CITY", "JOINING DATE", "RENT"]
+        headers = [
+            "DRIVER ID", "DRIVER NAME", "PHONE NUMBER", "CITY", "STATUS", "PLAN",
+            "VEHICLE", "JOINING DATE", "RELIEVING DATE", "RELIEVING REASON", "REJOIN DATE", "DAILY RENT (₹)",
+        ]
         rows = [
             [
                 d.get("driver_code"),
                 d.get("name"),
                 d.get("mobile"),
                 d.get("city"),
+                d.get("status") or "Active",
+                d.get("payment_type") or "rent",
+                d.get("current_vehicle_id") or d.get("vehicle_no") or "—",
                 d.get("joining_date"),
+                d.get("relieving_date") or "—",
+                d.get("relieving_reason") or "—",
+                d.get("rejoin_date") or "—",
                 d.get("daily_rent"),
             ]
             for d in drivers
         ]
+        kind_name = "inactive_drivers" if status == "Inactive" else "drivers"
+        title_str = f"Inactive Drivers List – {len(drivers)} drivers" if status == "Inactive" else "Drivers Master"
         return await xlsx_response(
-            "drivers",
-            "Drivers Master",
+            kind_name,
+            title_str,
             headers,
             rows,
             user,
@@ -790,6 +825,20 @@ async def create_driver(body: DriverCreate, user=Depends(require("staff", "accou
     data = body.model_dump(exclude={"driver_code", "current_vehicle_id"})
     data["handover_date"] = data["handover_date"] or data["joining_date"]
     data["rent_start_date"] = data["rent_start_date"] or data["handover_date"]
+    data["relieving_date"] = (data.get("relieving_date") or "").strip() or None
+    data["relieving_reason"] = (data.get("relieving_reason") or "").strip() or None
+    data["rejoin_date"] = (data.get("rejoin_date") or "").strip() or None
+    for dk in ("joining_date", "handover_date", "rent_start_date", "relieving_date", "rejoin_date"):
+        if data.get(dk):
+            try:
+                date.fromisoformat(data[dk])
+            except ValueError:
+                raise HTTPException(400, f"Invalid {dk.replace('_', ' ')} format; expected YYYY-MM-DD")
+    if data["relieving_date"]:
+        if not data["relieving_reason"] or len(data["relieving_reason"]) < 2:
+            raise HTTPException(400, "Relieving reason is required when relieving date is entered")
+        if data.get("status") != "Inactive":
+            raise HTTPException(400, "Please mark this driver as Inactive before saving with a relieving date")
     
     # Strictly enforce 100% unique mobile number
     mobile = importer.clean_mobile(data.get("mobile"))
@@ -812,7 +861,7 @@ async def create_driver(body: DriverCreate, user=Depends(require("staff", "accou
         code = await next_code("driver", city_prefix(data["city"]))
     stored_veh_no = (body.vehicle_no or "").strip().upper() if body.vehicle_no else ""
     doc = {"id": new_driver_id, "driver_code": code, **data, "vehicle_no": stored_veh_no,
-           "current_vehicle_id": None, "adjustments": [], "created_at": now_iso()}
+           "current_vehicle_id": None, "adjustments": [], "inactive_periods": [], "created_at": now_iso()}
     await db.drivers.insert_one(doc)
     doc.pop("_id", None)
     await audit(user, "Driver created", "driver", doc["id"], None,
@@ -832,12 +881,72 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
         new.pop("vehicle_no", None)
     new["handover_date"] = new["handover_date"] or new["joining_date"]
     new["rent_start_date"] = new["rent_start_date"] or new["handover_date"]
-    for dk in ("joining_date", "handover_date", "rent_start_date"):
+    new["relieving_date"] = (new.get("relieving_date") or "").strip() or None
+    new["relieving_reason"] = (new.get("relieving_reason") or "").strip() or None
+    new["rejoin_date"] = (new.get("rejoin_date") or "").strip() or None
+    for dk in ("joining_date", "handover_date", "rent_start_date", "relieving_date", "rejoin_date"):
         if new.get(dk):
             try:
                 date.fromisoformat(new[dk])
             except ValueError:
-                raise HTTPException(400, "Invalid date format; expected YYYY-MM-DD")
+                raise HTTPException(400, f"Invalid {dk.replace('_', ' ')} format; expected YYYY-MM-DD")
+
+    old_status = old.get("status")
+    was_inactive = old_status == "Inactive"
+    inactive_periods = list(old.get("inactive_periods") or [])
+    rejoin_dt_val = new.get("rejoin_date")
+    is_rejoining = bool(rejoin_dt_val and (was_inactive or rejoin_dt_val != old.get("rejoin_date")))
+    activating_from_inactive = bool(was_inactive and new.get("status") == "Active")
+
+    if is_rejoining:
+        if new.get("status") != "Active":
+            raise HTTPException(400, "Please mark this driver as Active before saving with a rejoin date")
+        rel_ref = new.get("relieving_date") or old.get("relieving_date")
+        if rel_ref and rejoin_dt_val < rel_ref:
+            raise HTTPException(400, "Rejoin date cannot be earlier than relieving date")
+        if was_inactive:
+            rel_prev = old.get("relieving_date") or new.get("relieving_date")
+            if rel_prev:
+                entry = {
+                    "relieving_date": rel_prev,
+                    "relieving_reason": old.get("relieving_reason") or new.get("relieving_reason") or "",
+                    "rejoin_date": rejoin_dt_val,
+                    "rejoined_at": now_iso(),
+                }
+                if not any(p.get("relieving_date") == rel_prev and p.get("rejoin_date") == rejoin_dt_val for p in inactive_periods):
+                    inactive_periods.append(entry)
+            new["last_relieving_date"] = rel_prev
+            new["last_relieving_reason"] = old.get("relieving_reason") or new.get("relieving_reason")
+            new["relieving_date"] = None
+            new["relieving_reason"] = None
+    elif activating_from_inactive:
+        # Activated without explicit rejoin_date -> archive open relieving period if present using today's IST date
+        rel_prev = old.get("relieving_date") or new.get("relieving_date")
+        if rel_prev:
+            eff_rejoin = today_ist().isoformat()
+            entry = {
+                "relieving_date": rel_prev,
+                "relieving_reason": old.get("relieving_reason") or new.get("relieving_reason") or "",
+                "rejoin_date": eff_rejoin,
+                "rejoined_at": now_iso(),
+            }
+            if not any(p.get("relieving_date") == rel_prev and p.get("rejoin_date") == eff_rejoin for p in inactive_periods):
+                inactive_periods.append(entry)
+            new["last_relieving_date"] = rel_prev
+            new["last_relieving_reason"] = old.get("relieving_reason") or new.get("relieving_reason")
+            new["rejoin_date"] = eff_rejoin
+            new["relieving_date"] = None
+            new["relieving_reason"] = None
+    elif new["relieving_date"]:
+        if not new["relieving_reason"] or len(new["relieving_reason"]) < 2:
+            raise HTTPException(400, "Relieving reason is required when relieving date is entered")
+        if new.get("status") != "Inactive":
+            raise HTTPException(400, "Please mark this driver as Inactive before saving with a relieving date")
+        if not was_inactive and new.get("rejoin_date") == old.get("rejoin_date"):
+            # Clear prior cycle rejoin_date when starting a fresh relieving period
+            new["rejoin_date"] = None
+
+    new["inactive_periods"] = inactive_periods
 
     # Clear stale custom package label so live daily_rent / scheme is always reflected in Driver App
     new["app_package_name"] = None
@@ -866,11 +975,17 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
         await db.transactions.update_many({"driver_id": did}, {"$set": {"driver_code": code}})
     await db.drivers.update_one({"id": did}, {"$set": new})
     for k, v in new.items():
-        if k == "app_package_name":
+        if k in ("app_package_name", "inactive_periods"):
             continue
         if old.get(k) != v:
             action = "Rental amount changed" if k == "daily_rent" else "Driver information changed"
             await audit(user, action, "driver", did, f"{k}: {old.get(k)}", f"{k}: {v}", did)
+    if new.get("status") == "Inactive" and (old_status != "Inactive" or (new.get("relieving_date") and new.get("relieving_date") != old.get("relieving_date"))):
+        await audit(user, "Driver relieved / marked inactive", "driver", did, old_status,
+                    f"Inactive from {new.get('relieving_date') or 'today'} · Reason: {new.get('relieving_reason') or '—'}", did)
+    elif was_inactive and new.get("status") == "Active":
+        await audit(user, "Driver rejoined", "driver", did, f"Inactive ({old.get('relieving_date') or '—'})",
+                    f"Active · Rejoin Date: {new.get('rejoin_date') or 'today'}", did)
     if vehicle_field_provided and target_vid != old.get("current_vehicle_id"):
         drv_now = await get_driver_or_404(did)
         await assign_vehicle(drv_now, target_vid, user, "Updated from Driver Profile")
@@ -1649,6 +1764,7 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
         ds_info = day_statuses.get(ds)
 
         is_global_free = _is_date_in_free_rent(ds, settings)
+        is_relieved = _is_driver_relieved_on(drv, ds)
 
         pt = drv.get("payment_type") or "rent"
         day_due = _driver_day_due(drv, ds) if pt == "rent" else 0.0
@@ -1662,6 +1778,8 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
             status = "verified" if (pt in ("salary", "commission") or is_legacy or approved >= day_due) else "partial"
         elif day_txns:
             status = "rejected"
+        elif is_relieved:
+            status = "inactive"
         elif ds_info and ds_info.get("no_ride"):
             status = ds_info["type"]
         elif is_global_free or (ds in free):
@@ -1672,7 +1790,9 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
             status = "none"
 
         disabled, reason = False, None
-        if is_global_free:
+        if is_relieved:
+            disabled, reason = True, f"Relieved ({drv.get('relieving_reason') or drv.get('last_relieving_reason') or 'Inactive'})"
+        elif is_global_free:
             reason = free_reason
         elif not is_legacy and ds < rs and not is_joining_free:
             disabled, reason = True, "Before rent start date"
@@ -1681,7 +1801,7 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
         days.append({
             "date": ds, "status": status, "disabled": disabled, "reason": reason,
             "is_joining": is_joining_free,
-            "rent_free": is_joining_free or (ds in free) or is_global_free, "adjusted": ds in adj_dates,
+            "rent_free": is_joining_free or is_relieved or (ds in free) or is_global_free, "adjusted": ds in adj_dates,
             "day_status": ds_info,
             "amount": sum(t["amount"] for t in active) if active else (day_txns[-1]["amount"] if day_txns else 0),
             "txns": [{k: t.get(k) for k in ["id", "amount", "status", "utr", "method", "is_split", "submitted_by_name",
@@ -3190,6 +3310,34 @@ async def build_report(kind, report_date, driver_id, date_from, date_to, city=""
             return (f"Drivers With Pending Payments – {len(rows)} of {len(drivers)} drivers", cols, rows)
         return (f"Driver App Usage – Total {len(drivers)} · Logged in {n_login} · Active (2d) {n_active} · "
                 f"Never logged in {n_never} · With rent due {n_due}", cols, rows)
+    if kind == "inactive_drivers":
+        f = {"status": "Inactive"}
+        if city:
+            f["city"] = city_query_filter(city)
+        inactive_drvs = await db.drivers.find(f, P).to_list(20000)
+        inactive_drvs.sort(key=lambda d: (d.get("relieving_date") or "", natural_sort_key(d.get("driver_code") or d.get("id") or "")))
+        rows = [
+            [
+                d.get("name"),
+                d.get("driver_code"),
+                d.get("mobile"),
+                d.get("city"),
+                d.get("current_vehicle_id") or d.get("vehicle_no") or "—",
+                d.get("payment_type") or "rent",
+                d.get("joining_date") or "—",
+                d.get("relieving_date") or "—",
+                d.get("relieving_reason") or "—",
+                d.get("rejoin_date") or "—",
+                d.get("status") or "Inactive",
+                float(d.get("daily_rent") or 0),
+            ]
+            for d in inactive_drvs
+        ]
+        cols = [
+            "Driver", "Driver ID", "Mobile", "City", "Vehicle", "Payment Type",
+            "Joining Date", "Relieving Date", "Relieving Reason", "Rejoin Date", "Status", "Daily Rent (₹)",
+        ]
+        return (f"Inactive Drivers List – {len(rows)} inactive driver{'s' if len(rows) != 1 else ''}", cols, rows)
     raise HTTPException(404, "Unknown report")
 
 
@@ -3230,15 +3378,16 @@ def day_row(drv, txns, d: date, settings: Optional[dict] = None):
     ds = d.isoformat()
     ptype = drv.get("payment_type") or "rent"
     is_active = drv.get("status") == "Active"
+    relieved = _is_driver_relieved_on(drv, ds)
     started = _driver_started_on(drv, ds)
     global_free = _is_date_in_free_rent(ds, settings) if settings else False
     free = global_free or (ds in _driver_free_dates(drv))
-    eligible = is_active and started and not free
+    eligible = is_active and not relieved and started and not free
     adj = sum(float(a.get("amount") or 0.0) for a in drv.get("adjustments") or [] if a.get("date") == ds)
     expected = round(max(float(drv.get("daily_rent") or 0.0) - adj, 0.0), 2) if (eligible and ptype == "rent") else 0.0
     act = [t for t in txns if t["status"] != "rejected"]
     verified = sum(float(t["amount"]) for t in act if t["status"] == "approved")
-    if not is_active:
+    if not is_active or relieved:
         st = "inactive"
     elif not started:
         st = "not_started"
@@ -3467,8 +3616,9 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
     start, month_start = today - timedelta(days=days - 1), today.replace(day=1)
     first = min(start, month_start).isoformat()
     DRV_PROJ = {"_id": 0, "id": 1, "name": 1, "city": 1, "status": 1, "payment_type": 1, "daily_rent": 1,
-                "rent_start_date": 1, "handover_date": 1, "joining_date": 1, "rent_free_dates": 1,
-                "week_off_dates": 1, "day_statuses": 1, "adjustments": 1, "day_expected": 1, "current_vehicle_id": 1}
+                "rent_start_date": 1, "handover_date": 1, "joining_date": 1, "relieving_date": 1, "rejoin_date": 1,
+                "inactive_periods": 1, "rent_free_dates": 1, "week_off_dates": 1, "day_statuses": 1,
+                "adjustments": 1, "day_expected": 1, "current_vehicle_id": 1}
     drivers = await db.drivers.find({"status": "Active"}, DRV_PROJ).to_list(20000)
     total_drivers = await db.drivers.count_documents({})
     settings = await get_settings()
@@ -3584,7 +3734,7 @@ def _driver_token(drv):
                        "exp": datetime.now(timezone.utc) + timedelta(days=DRIVER_TOKEN_DAYS)}, JWT_SECRET, algorithm=JWT_ALG)
 
 
-async def current_app_driver(request: _Request):
+async def _resolve_app_driver(request: _Request, allow_inactive: bool = False):
     token = request.cookies.get("driver_access_token")
     auth = request.headers.get("Authorization", "")
     if not token and auth.lower().startswith("bearer "):
@@ -3600,9 +3750,17 @@ async def current_app_driver(request: _Request):
     drv = await db.drivers.find_one({"id": payload.get("sub")}, P)
     if not drv:
         raise HTTPException(401, "Driver not found")
-    if drv.get("status") == "Inactive":
-        raise HTTPException(403, "Your account is inactive. Please contact Route39.")
+    if drv.get("status") == "Inactive" and not allow_inactive:
+        raise HTTPException(403, "Your account is inactive. Contact your field supervisor.")
     return drv
+
+
+async def current_app_driver(request: _Request):
+    return await _resolve_app_driver(request, allow_inactive=False)
+
+
+async def current_app_driver_allow_inactive(request: _Request):
+    return await _resolve_app_driver(request, allow_inactive=True)
 
 
 def _send_otp_sms(mobile, otp):
@@ -3646,7 +3804,7 @@ async def driver_request_otp(body: DriverOTPRequest):
     if not drv:
         raise HTTPException(400, "Driver not found with this mobile number")
     if drv.get("status") == "Inactive":
-        raise HTTPException(403, "Your account is inactive. Please contact Route39.")
+        raise HTTPException(403, "Your account is inactive. Contact your field supervisor.")
     if mob in REVIEWER_PHONES:
         return {"message": "OTP sent successfully", "expires_in": OTP_TTL_SECONDS, "resend_after": OTP_RESEND_COOLDOWN_SECONDS}
 
@@ -3682,7 +3840,7 @@ async def driver_login(body: DriverOTPLogin, response: Response):
     if not drv:
         raise HTTPException(401, "Invalid mobile number or OTP")
     if drv.get("status") == "Inactive":
-        raise HTTPException(403, "Your account is inactive. Please contact Route39.")
+        raise HTTPException(403, "Your account is inactive. Contact your field supervisor.")
 
     otp_in = (body.otp or "").strip()
     is_valid = (mob in REVIEWER_PHONES and _secrets.compare_digest(otp_in, REVIEWER_OTP))
@@ -3720,6 +3878,8 @@ async def driver_logout(response: Response):
 
 # ---------- driver app: rent account (computed from MyVolt rent rules) ----------
 def _driver_day_due(drv, ds):
+    if _is_driver_relieved_on(drv, ds):
+        return 0.0
     if joining_is_free_day(drv):
         join = drv.get("joining_date")
         try:
@@ -3750,6 +3910,40 @@ async def _driver_account(drv):
     today_str = today.isoformat()
     settings = await get_settings()
     launch_date_str = settings.get("app_launch_date") or "2026-12-01"
+    if drv.get("status") == "Inactive":
+        ptype = drv.get("payment_type") or "rent"
+        return {
+            "status": "inactive",
+            "payment_type": ptype,
+            "scheme_label": "Salary Basis" if ptype == "salary" else ("Commission Basis" if ptype == "commission" else "Rental Basis"),
+            "salary": float(drv.get("salary") or 0.0),
+            "commission_pct": float(drv.get("commission_pct") or 50.0),
+            "rent_due": 0.0,
+            "outstanding_amount": 0.0,
+            "extra_km_due": 0,
+            "unpaid_dates": [],
+            "rent_by_date": {},
+            "overdue_days": 0,
+            "today_date": today_str,
+            "today_due": 0.0,
+            "today_short": 0.0,
+            "today_paid": True,
+            "today_is_week_off": False,
+            "today_day_status": None,
+            "launch_date": launch_date_str,
+            "today_pending_verification": False,
+            "today_paid_amount": 0.0,
+            "daily_rent": float(drv.get("daily_rent") or 0),
+            "pending_catchup": False,
+            "rent_popup_locked": False,
+            "historical_rent_due": 0.0,
+            "historical_unpaid_dates": [],
+            "is_free_today": True,
+            "free_rent_active": False,
+            "free_rent_reason": None,
+            "free_rent_image_url": None,
+            "free_rent_date": None,
+        }
     join = drv.get("joining_date")
     join_free = joining_is_free_day(drv)
     start = date.fromisoformat(rent_start(drv)) if (drv.get("rent_start_date") or drv.get("handover_date") or join) else today
@@ -3798,7 +3992,7 @@ async def _driver_account(drv):
     d = start
     while d <= today:
         ds = d.isoformat()
-        if ds not in free:
+        if ds not in free and not _is_driver_relieved_on(drv, ds):
             due_d = _driver_day_due(drv, ds)
             applied += min(paid.get(ds, 0.0), due_d)
             short = round(due_d - paid.get(ds, 0.0), 2)
@@ -3918,10 +4112,13 @@ def _driver_rental(drv):
 
 
 @api.get("/driver/me")
-async def driver_me(drv=Depends(current_app_driver)):
+async def driver_me(drv=Depends(current_app_driver_allow_inactive)):
+    if drv.get("status") != "Inactive":
+        await _reconcile_razorpay_orders(driver_id=drv["id"], lookback_days=14)
     today_dt = today_ist()
     today_str = today_dt.isoformat()
     suspended = drv.get("status") == "Suspended"
+    is_inactive = drv.get("status") == "Inactive"
 
     settings = await get_settings()
     free_enabled = bool(settings.get("free_rent_enabled"))
@@ -3991,11 +4188,15 @@ async def driver_me(drv=Depends(current_app_driver)):
             ),
             "package_rate": float(drv.get("daily_rent") or 0) if (drv.get("payment_type") or "rent") == "rent" else 0.0,
             "joining_date": drv.get("joining_date"), "rent_start_date": drv.get("rent_start_date"),
+            "relieving_date": drv.get("relieving_date"), "relieving_reason": drv.get("relieving_reason"),
+            "rejoin_date": drv.get("rejoin_date"),
             "paid_leaves": drv.get("paid_leaves", []),
         },
         "rental": _driver_rental(drv), "account": await _driver_account(drv), "deposit": None,
         "free_rent": free_rent_info,
         "rejected_payments": unresolved_rejected,
+        "inactive_account": is_inactive,
+        "inactive_message": "Your account is inactive. Contact your field supervisor." if is_inactive else None,
         "admin_block": "temporary" if suspended else None,
         "admin_block_reason": (drv.get("app_admin_block_reason") or "Suspended by Route39") if suspended else None,
         "week_off": None, "package_due": None,
@@ -4302,6 +4503,8 @@ async def driver_submit_reject_proof(
 async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_driver)):
     if body.kind not in ("daily", "outstanding", "salary", "commission", "extra_km", "deposit"):
         raise HTTPException(400, "This payment type is not available.")
+    # Sync any prior completed Razorpay payment for this driver before creating a new order
+    await _reconcile_razorpay_orders(driver_id=drv["id"], lookback_days=14, force=True)
     acct = await _driver_account(drv)
     ptype = body.kind if body.kind in ("salary", "commission") else (body.payment_type or drv.get("payment_type") or "rent")
 
@@ -4411,11 +4614,13 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
                 {
                     "amount": amount_paise,
                     "currency": "INR",
+                    "payment_capture": 1,
                     "receipt": oid_[:40],
                     "notes": {
                         "driver_id": drv["id"],
                         "driver_code": drv.get("driver_code") or "",
                         "driver_name": drv.get("name") or "",
+                        "city": drv.get("city") or "",
                         "payment_id": oid_,
                         "dates": ",".join(dates[:5]),
                     },
@@ -4564,11 +4769,43 @@ async def _finalize_driver_payment(
     rzp_signature: Optional[str] = None,
 ) -> dict:
     paid_at = now_iso()
+    stale_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+
+    # Check if already cleanly finalized (paid WITH existing transaction docs)
+    cur_order = await db.driver_payment_orders.find_one({"id": order["id"]}, P) or order
+    if cur_order.get("status") == "paid" and cur_order.get("txn_ids"):
+        existing_cnt = await db.transactions.count_documents({"id": {"$in": cur_order["txn_ids"]}})
+        if existing_cnt > 0:
+            efid = cur_order.get("file_id")
+            ep_shots = cur_order.get("platform_screenshots") or {}
+            return {
+                "already": True,
+                "transaction_id": cur_order.get("utr") or cur_order.get("transaction_id") or gateway_txn_id,
+                "utr": cur_order.get("utr") or cur_order.get("transaction_id") or gateway_txn_id,
+                "razorpay_payment_id": cur_order.get("razorpay_payment_id") or gateway_txn_id,
+                "file_id": efid,
+                "receipt_url": f"/api/driver/files/{efid}" if efid else None,
+                "platform_screenshots": ep_shots,
+                "platform_screenshot_urls": {k: f"/api/driver/files/{v}" for k, v in ep_shots.items() if v},
+                "paid_at": cur_order.get("verified_at") or paid_at,
+                "amount": cur_order.get("amount") or order.get("amount"),
+                "method": cur_order.get("method") or method_label,
+                "txn_ids": cur_order.get("txn_ids") or [],
+                "payment_date": (cur_order.get("paid_dates") or [None])[0],
+            }
+
     claimed = await db.driver_payment_orders.find_one_and_update(
-        {"id": order["id"], "status": {"$ne": "paid"}},
+        {
+            "id": order["id"],
+            "$or": [
+                {"status": {"$nin": ["paid", "processing"]}},
+                {"status": "processing", "processing_at": {"$lt": stale_cutoff}},
+                {"status": "paid", "$or": [{"txn_ids": {"$exists": False}}, {"txn_ids": []}]},
+            ],
+        },
         {"$set": {
-            "status": "paid",
-            "verified_at": paid_at,
+            "status": "processing",
+            "processing_at": paid_at,
             "razorpay_payment_id": gateway_txn_id,
             "razorpay_order_id": rzp_order_id,
             "razorpay_signature": rzp_signature,
@@ -4593,188 +4830,217 @@ async def _finalize_driver_payment(
             "paid_at": existing.get("verified_at") or paid_at,
             "amount": existing.get("amount") or order.get("amount"),
             "method": existing.get("method") or method_label,
+            "txn_ids": existing.get("txn_ids") or [],
             "payment_date": (existing.get("paid_dates") or [None])[0],
         }
 
-    # Fetch exact Bank UTR / RRN and payment mode from Razorpay Payment API when available
-    exact_utr = gateway_txn_id
-    rzp_sub_method = None
-    rzp_vpa = None
-    if rzp_client and gateway_txn_id and str(gateway_txn_id).startswith("pay_"):
-        try:
-            rzp_payment = await asyncio.to_thread(rzp_client.payment.fetch, gateway_txn_id)
-            acq = (rzp_payment or {}).get("acquirer_data") or {}
-            cand = acq.get("rrn") or acq.get("upi_transaction_id") or acq.get("bank_transaction_id") or acq.get("auth_code")
-            if cand and len(_utr_key(str(cand))) >= 6:
-                exact_utr = str(cand).strip().upper()
-            rzp_sub_method = (rzp_payment or {}).get("method")
-            rzp_vpa = (rzp_payment or {}).get("vpa")
-        except Exception as exc:
-            logger.info("Razorpay payment.fetch skipped/fallback for %s: %s", gateway_txn_id, exc)
+    try:
+        # Fetch exact Bank UTR / RRN and payment mode from Razorpay Payment API when available
+        exact_utr = gateway_txn_id
+        rzp_sub_method = None
+        rzp_vpa = None
+        if rzp_client and gateway_txn_id and str(gateway_txn_id).startswith("pay_"):
+            try:
+                rzp_payment = await asyncio.to_thread(rzp_client.payment.fetch, gateway_txn_id)
+                acq = (rzp_payment or {}).get("acquirer_data") or {}
+                cand = acq.get("rrn") or acq.get("upi_transaction_id") or acq.get("bank_transaction_id") or acq.get("auth_code")
+                if cand and len(_utr_key(str(cand))) >= 6:
+                    exact_utr = str(cand).strip().upper()
+                rzp_sub_method = (rzp_payment or {}).get("method")
+                rzp_vpa = (rzp_payment or {}).get("vpa")
+            except Exception as exc:
+                logger.info("Razorpay payment.fetch skipped/fallback for %s: %s", gateway_txn_id, exc)
 
-    dates = order.get("covers_dates") or [today_ist().isoformat()]
-    covers_amounts = order.get("covers_amounts") or {}
-    order_amount = float(order.get("amount") or drv.get("daily_rent") or 0.0)
-    per_day_amt = round(order_amount / max(len(dates), 1), 2)
-    veh = await db.vehicles.find_one({"vehicle_id": drv.get("current_vehicle_id")}, P) if drv.get("current_vehicle_id") else None
-    platform_screenshots = order.get("platform_screenshots") or {}
-    order_ptype = order.get("payment_type") or drv.get("payment_type") or "rent"
+        drv_name = drv.get("name") or "Driver"
+        drv_city = drv.get("city") or "Bangalore"
+        dates = order.get("covers_dates") or [today_ist().isoformat()]
+        covers_amounts = order.get("covers_amounts") or {}
+        order_amount = float(order.get("amount") or drv.get("daily_rent") or 0.0)
+        per_day_amt = round(order_amount / max(len(dates), 1), 2)
+        veh = await db.vehicles.find_one({"vehicle_id": drv.get("current_vehicle_id")}, P) if drv.get("current_vehicle_id") else None
+        platform_screenshots = order.get("platform_screenshots") or {}
+        order_ptype = order.get("payment_type") or drv.get("payment_type") or "rent"
 
-    admin_users = await db.users.find({"active": True, "role": {"$in": ["admin", "accounts", "staff"]}}, {"_id": 0, "id": 1}).to_list(200)
+        admin_users = await db.users.find({"active": True, "role": {"$in": ["admin", "accounts", "staff"]}}, {"_id": 0, "id": 1}).to_list(200)
 
-    total = 0.0
-    created_ids = []
-    first_fid = None
-    for idx, d in enumerate(dates):
-        amt = float(covers_amounts.get(d)) if (len(dates) > 1 and covers_amounts.get(d) is not None) else (per_day_amt if len(dates) > 1 else order_amount)
-        amt = round(amt, 2)
-        prior = await db.transactions.find_one({"driver_id": drv["id"], "payment_date": d, "status": {"$ne": "rejected"}})
-        utr_val = exact_utr if len(dates) == 1 else f"{exact_utr}-{idx + 1}"
+        total = 0.0
+        created_ids = []
+        first_fid = None
+        for idx, d in enumerate(dates):
+            amt = float(covers_amounts.get(d)) if (len(dates) > 1 and covers_amounts.get(d) is not None) else (per_day_amt if len(dates) > 1 else order_amount)
+            amt = round(amt, 2)
 
-        # Auto-generate official Razorpay Payment Receipt Screenshot PNG and store in files
-        fid = None
-        try:
-            png_bytes = await asyncio.to_thread(
-                _generate_razorpay_receipt_png,
-                drv,
-                veh,
-                d,
-                amt,
-                utr_val,
-                gateway_txn_id,
-                rzp_order_id,
-                paid_at,
-                rzp_sub_method,
-                rzp_vpa,
-                order_ptype,
-                drv.get("commission_pct"),
+            # Idempotency guard: avoid creating duplicate transaction rows on retries/concurrent webhook
+            existing_txn = await db.transactions.find_one(
+                {"$or": [
+                    {"app_payment_id": order["id"], "payment_date": d},
+                    *([{"razorpay_payment_id": gateway_txn_id, "payment_date": d}] if gateway_txn_id else []),
+                ]},
+                P,
             )
-            storage_path = f"{APP_NAME}/screenshots/razorpay/{drv['id']}/{uuid.uuid4()}.png"
-            put_res = await asyncio.to_thread(storage.put_object, storage_path, png_bytes, "image/png")
-            fid = str(uuid.uuid4())
-            await db.files.insert_one({
-                "id": fid,
-                "storage_path": put_res["path"],
-                "content_type": "image/png",
-                "original_filename": f"razorpay_{d}_{utr_val}.png",
-                "size": len(png_bytes),
-                "uploaded_by": RAZORPAY_VERIFIER["id"],
-                "owner_driver_id": drv["id"],
-                "sha256": hashlib.sha256(png_bytes).hexdigest(),
-                "is_deleted": False,
-                "created_at": paid_at,
-            })
-            if first_fid is None:
-                first_fid = fid
-        except Exception as exc:
-            logger.error("Failed to generate Razorpay receipt image for %s: %s", order["id"], exc)
+            if existing_txn:
+                created_ids.append(existing_txn["id"])
+                if first_fid is None and existing_txn.get("file_id"):
+                    first_fid = existing_txn["file_id"]
+                total += float(existing_txn.get("amount") or amt)
+                continue
 
-        txn_id = f"TXN-APP-{uuid.uuid4().hex[:6].upper()}"
-        while await db.transactions.find_one({"id": txn_id}):
-            txn_id = f"TXN-APP-{uuid.uuid4().hex[:6].upper()}"
-        txn = {
-            "id": txn_id,
-            "driver_id": drv["id"],
-            "driver_name": drv["name"],
-            "driver_code": drv.get("driver_code"),
-            "vehicle_id": veh["vehicle_id"] if veh else None,
-            "vehicle_no": veh["reg_no"] if veh else drv.get("vehicle_no"),
-            "city": drv["city"],
-            "payment_date": d,
-            "amount": amt,
-            "utr": utr_val,
-            "method": method_label,
-            "file_id": fid,
-            "remarks": f"Online payment via {method_label}" + (f" ({rzp_sub_method.upper()})" if rzp_sub_method else "") + (f" · Order {rzp_order_id}" if rzp_order_id else ""),
-            "payment_type": order_ptype,
-            "earnings": order.get("earnings"),
-            "platform_screenshots": platform_screenshots,
-            "is_split": bool(prior),
-            "status": "pending",
-            "source": "driver_app",
-            "app_payment_id": order["id"],
-            "razorpay_payment_id": gateway_txn_id,
-            "razorpay_order_id": rzp_order_id,
-            "razorpay_utr": exact_utr,
-            "razorpay_method": rzp_sub_method,
-            "razorpay_vpa": rzp_vpa,
-            "submitted_by": DRIVER_APP_USER["id"],
-            "submitted_by_name": DRIVER_APP_USER["name"],
-            "submitted_at": paid_at,
-            "verified_by": None,
-            "verified_by_name": None,
-            "verified_at": None,
-            "rejection_reason": None,
-            "rejection_history": [],
-            "corrections": [],
-            "version": 1,
-        }
-        await db.transactions.insert_one(txn)
-        created_ids.append(txn_id)
-        await audit(
-            DRIVER_APP_USER,
-            "Payment submitted via Driver App (Pending Accounts)",
-            "transaction",
-            txn_id,
-            None,
-            f"{inr(amt)} · UTR {utr_val} · {gateway_txn_id} · {method_label} · driver app ({txn['payment_type']}) · pending accounts verification",
-            drv["id"],
-        )
+            prior = await db.transactions.find_one({"driver_id": drv["id"], "payment_date": d, "status": {"$ne": "rejected"}})
+            utr_val = exact_utr if len(dates) == 1 else f"{exact_utr}-{idx + 1}"
 
-        # Notify admin / accounts / staff users in real time
-        try:
-            fmt_d = date.fromisoformat(d).strftime("%d %b %Y")
-        except Exception:
-            fmt_d = d
-        notif_msg = f"{drv['name']} ({drv.get('driver_code') or drv.get('mobile')}) paid {inr(amt)} for {fmt_d} via Razorpay · UTR {utr_val} — Pending Accounts Verification"
-        if admin_users:
-            await db.notifications.insert_many([
-                {
-                    "id": str(uuid.uuid4()),
-                    "user_id": au["id"],
-                    "type": "driver_payment_received",
-                    "txn_id": txn_id,
-                    "driver_id": drv["id"],
-                    "driver_name": drv.get("name"),
-                    "driver_code": drv.get("driver_code"),
-                    "amount": amt,
-                    "payment_date": d,
-                    "utr": utr_val,
-                    "method": method_label,
-                    "file_id": fid,
-                    "read": False,
+            # Auto-generate official Razorpay Payment Receipt Screenshot PNG and store in files
+            fid = None
+            try:
+                png_bytes = await asyncio.to_thread(
+                    _generate_razorpay_receipt_png,
+                    drv,
+                    veh,
+                    d,
+                    amt,
+                    utr_val,
+                    gateway_txn_id,
+                    rzp_order_id,
+                    paid_at,
+                    rzp_sub_method,
+                    rzp_vpa,
+                    order_ptype,
+                    drv.get("commission_pct"),
+                )
+                storage_path = f"{APP_NAME}/screenshots/razorpay/{drv['id']}/{uuid.uuid4()}.png"
+                put_res = await asyncio.to_thread(storage.put_object, storage_path, png_bytes, "image/png")
+                fid = str(uuid.uuid4())
+                await db.files.insert_one({
+                    "id": fid,
+                    "storage_path": put_res["path"],
+                    "content_type": "image/png",
+                    "original_filename": f"razorpay_{d}_{utr_val}.png",
+                    "size": len(png_bytes),
+                    "uploaded_by": RAZORPAY_VERIFIER["id"],
+                    "owner_driver_id": drv["id"],
+                    "sha256": hashlib.sha256(png_bytes).hexdigest(),
+                    "is_deleted": False,
                     "created_at": paid_at,
-                    "message": notif_msg,
-                }
-                for au in admin_users
-            ])
-        total += amt
+                })
+                if first_fid is None:
+                    first_fid = fid
+            except Exception as exc:
+                logger.error("Failed to generate Razorpay receipt image for %s: %s", order["id"], exc)
 
-    await db.driver_payment_orders.update_one(
-        {"id": order["id"]},
-        {"$set": {
-            "txn_ids": created_ids,
-            "paid_dates": dates,
+            txn_id = f"TXN-APP-{uuid.uuid4().hex[:6].upper()}"
+            while await db.transactions.find_one({"id": txn_id}):
+                txn_id = f"TXN-APP-{uuid.uuid4().hex[:6].upper()}"
+            txn = {
+                "id": txn_id,
+                "driver_id": drv["id"],
+                "driver_name": drv_name,
+                "driver_code": drv.get("driver_code"),
+                "vehicle_id": veh["vehicle_id"] if veh else None,
+                "vehicle_no": veh["reg_no"] if veh else drv.get("vehicle_no"),
+                "city": drv_city,
+                "payment_date": d,
+                "amount": amt,
+                "utr": utr_val,
+                "method": method_label,
+                "file_id": fid,
+                "remarks": f"Online payment via {method_label}" + (f" ({rzp_sub_method.upper()})" if rzp_sub_method else "") + (f" · Order {rzp_order_id}" if rzp_order_id else ""),
+                "payment_type": order_ptype,
+                "earnings": order.get("earnings"),
+                "platform_screenshots": platform_screenshots,
+                "is_split": bool(prior),
+                "status": "pending",
+                "source": "driver_app",
+                "app_payment_id": order["id"],
+                "razorpay_payment_id": gateway_txn_id,
+                "razorpay_order_id": rzp_order_id,
+                "razorpay_utr": exact_utr,
+                "razorpay_method": rzp_sub_method,
+                "razorpay_vpa": rzp_vpa,
+                "submitted_by": DRIVER_APP_USER["id"],
+                "submitted_by_name": DRIVER_APP_USER["name"],
+                "submitted_at": paid_at,
+                "verified_by": None,
+                "verified_by_name": None,
+                "verified_at": None,
+                "rejection_reason": None,
+                "rejection_history": [],
+                "corrections": [],
+                "version": 1,
+            }
+            await db.transactions.insert_one(txn)
+            created_ids.append(txn_id)
+            await audit(
+                DRIVER_APP_USER,
+                "Payment submitted via Driver App (Pending Accounts)",
+                "transaction",
+                txn_id,
+                None,
+                f"{inr(amt)} · UTR {utr_val} · {gateway_txn_id} · {method_label} · driver app ({txn['payment_type']}) · pending accounts verification",
+                drv["id"],
+            )
+
+            # Notify admin / accounts / staff users in real time
+            try:
+                fmt_d = date.fromisoformat(d).strftime("%d %b %Y")
+            except Exception:
+                fmt_d = d
+            notif_msg = f"{drv_name} ({drv.get('driver_code') or drv.get('mobile')}) paid {inr(amt)} for {fmt_d} via Razorpay · UTR {utr_val} — Pending Accounts Verification"
+            if admin_users:
+                await db.notifications.insert_many([
+                    {
+                        "id": str(uuid.uuid4()),
+                        "user_id": au["id"],
+                        "type": "driver_payment_received",
+                        "txn_id": txn_id,
+                        "driver_id": drv["id"],
+                        "driver_name": drv_name,
+                        "driver_code": drv.get("driver_code"),
+                        "amount": amt,
+                        "payment_date": d,
+                        "utr": utr_val,
+                        "method": method_label,
+                        "file_id": fid,
+                        "read": False,
+                        "created_at": paid_at,
+                        "message": notif_msg,
+                    }
+                    for au in admin_users
+                ])
+            total += amt
+
+        await db.driver_payment_orders.update_one(
+            {"id": order["id"]},
+            {"$set": {
+                "status": "paid",
+                "verified_at": paid_at,
+                "txn_ids": created_ids,
+                "paid_dates": dates,
+                "utr": exact_utr,
+                "file_id": first_fid,
+                "receipt_url": f"/api/driver/files/{first_fid}" if first_fid else None,
+            }, "$unset": {"processing_at": ""}},
+        )
+        return {
+            "already": False,
+            "transaction_id": exact_utr,
             "utr": exact_utr,
+            "razorpay_payment_id": gateway_txn_id,
             "file_id": first_fid,
             "receipt_url": f"/api/driver/files/{first_fid}" if first_fid else None,
-        }},
-    )
-    return {
-        "already": False,
-        "transaction_id": exact_utr,
-        "utr": exact_utr,
-        "razorpay_payment_id": gateway_txn_id,
-        "file_id": first_fid,
-        "receipt_url": f"/api/driver/files/{first_fid}" if first_fid else None,
-        "platform_screenshots": platform_screenshots,
-        "platform_screenshot_urls": {k: f"/api/driver/files/{v}" for k, v in platform_screenshots.items() if v},
-        "paid_at": paid_at,
-        "amount": round(total, 2),
-        "method": method_label,
-        "txn_ids": created_ids,
-        "payment_date": dates[0] if dates else None,
-    }
+            "platform_screenshots": platform_screenshots,
+            "platform_screenshot_urls": {k: f"/api/driver/files/{v}" for k, v in platform_screenshots.items() if v},
+            "paid_at": paid_at,
+            "amount": round(total, 2),
+            "method": method_label,
+            "txn_ids": created_ids,
+            "payment_date": dates[0] if dates else None,
+        }
+    except Exception as exc:
+        logger.exception("_finalize_driver_payment failed for order %s: %s", order["id"], exc)
+        await db.driver_payment_orders.update_one(
+            {"id": order["id"], "status": "processing"},
+            {"$set": {"status": "pending", "finalize_error": str(exc)}, "$unset": {"processing_at": ""}},
+        )
+        raise
 
 
 @api.post("/driver/payments/verify")
@@ -4782,33 +5048,34 @@ async def driver_payments_verify(body: DriverVerifyIn, drv=Depends(current_app_d
     order = await db.driver_payment_orders.find_one({"id": body.payment_id, "driver_id": drv["id"]}, P)
     if not order:
         raise HTTPException(404, "Payment order not found")
-    if order.get("status") == "paid":
+    if order.get("status") == "paid" and order.get("txn_ids"):
         efid = order.get("file_id")
         ep_shots = order.get("platform_screenshots") or {}
         first_tid = (order.get("txn_ids") or [None])[0]
         first_txn = await db.transactions.find_one({"id": first_tid}, {"_id": 0, "status": 1}) if first_tid else None
-        t_st = (first_txn or {}).get("status") or "pending"
-        return {
-            "ok": True,
-            "already": True,
-            "status": "paid",
-            "txn_status": t_st,
-            "pending_verification": t_st == "pending",
-            "payment_status": _STATUS_FOR_APP.get(t_st, t_st),
-            "transaction_id": order.get("utr") or order.get("transaction_id") or order.get("razorpay_payment_id"),
-            "utr": order.get("utr") or order.get("transaction_id") or order.get("razorpay_payment_id"),
-            "razorpay_payment_id": order.get("razorpay_payment_id") or order.get("transaction_id"),
-            "file_id": efid,
-            "receipt_url": f"/api/driver/files/{efid}" if efid else None,
-            "platform_screenshots": ep_shots,
-            "platform_screenshot_urls": {k: f"/api/driver/files/{v}" for k, v in ep_shots.items() if v},
-            "paid_at": order.get("verified_at"),
-            "kind": order.get("kind"),
-            "amount": order.get("amount"),
-            "method": order.get("method") or "Razorpay",
-            "payment_date": (order.get("paid_dates") or order.get("covers_dates") or [None])[0],
-            "account": await _driver_account(drv),
-        }
+        if first_txn:
+            t_st = first_txn.get("status") or "pending"
+            return {
+                "ok": True,
+                "already": True,
+                "status": "paid",
+                "txn_status": t_st,
+                "pending_verification": t_st == "pending",
+                "payment_status": _STATUS_FOR_APP.get(t_st, t_st),
+                "transaction_id": order.get("utr") or order.get("transaction_id") or order.get("razorpay_payment_id"),
+                "utr": order.get("utr") or order.get("transaction_id") or order.get("razorpay_payment_id"),
+                "razorpay_payment_id": order.get("razorpay_payment_id") or order.get("transaction_id"),
+                "file_id": efid,
+                "receipt_url": f"/api/driver/files/{efid}" if efid else None,
+                "platform_screenshots": ep_shots,
+                "platform_screenshot_urls": {k: f"/api/driver/files/{v}" for k, v in ep_shots.items() if v},
+                "paid_at": order.get("verified_at"),
+                "kind": order.get("kind"),
+                "amount": order.get("amount"),
+                "method": order.get("method") or "Razorpay",
+                "payment_date": (order.get("paid_dates") or order.get("covers_dates") or [None])[0],
+                "account": await _driver_account(drv),
+            }
 
     if order.get("gateway") == "razorpay":
         if not (body.razorpay_order_id and body.razorpay_payment_id and body.razorpay_signature):
@@ -4882,18 +5149,198 @@ async def driver_payments_webhook(request: Request):
         data = {}
     if data.get("event") not in ("payment.captured", "order.paid"):
         return {"status": "ignored"}
-    entity = (((data.get("payload") or {}).get("payment") or {}).get("entity") or {})
-    if (entity.get("status") or "").lower() != "captured":
+    pay_entity = (((data.get("payload") or {}).get("payment") or {}).get("entity") or {})
+    ord_entity = (((data.get("payload") or {}).get("order") or {}).get("entity") or {})
+    pay_ok = (pay_entity.get("status") or "").lower() == "captured"
+    ord_ok = (ord_entity.get("status") or "").lower() == "paid"
+    if not (pay_ok or ord_ok):
         return {"status": "ignored"}
-    order_id = entity.get("order_id")
-    pay_id = entity.get("id")
+    order_id = pay_entity.get("order_id") or ord_entity.get("id")
+    pay_id = pay_entity.get("id")
     if order_id:
         order = await db.driver_payment_orders.find_one({"gateway_order_id": order_id}, P)
-        if order and order.get("status") != "paid":
+        if order and (order.get("status") != "paid" or not order.get("txn_ids")):
             drv = await db.drivers.find_one({"id": order["driver_id"]}, P)
             if drv:
                 await _finalize_driver_payment(order, drv, pay_id or f"WH-{order_id}", "Razorpay", rzp_order_id=order_id)
     return {"status": "ok"}
+
+
+async def _reconcile_razorpay_orders(
+    driver_id: Optional[str] = None,
+    payment_id: Optional[str] = None,
+    lookback_days: int = 14,
+    force: bool = False,
+    max_orders: int = 30,
+) -> dict:
+    if not rzp_client:
+        return {"checked": 0, "reconciled": 0, "results": []}
+    query: Dict[str, Any] = {
+        "gateway": "razorpay",
+        "gateway_order_id": {"$type": "string", "$gt": ""},
+        "$or": [
+            {"status": {"$ne": "paid"}},
+            {"txn_ids": {"$exists": False}},
+            {"txn_ids": []},
+        ],
+    }
+    if driver_id:
+        query["driver_id"] = driver_id
+    if payment_id:
+        query["id"] = payment_id
+    elif lookback_days > 0:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).isoformat()
+        query["created_at"] = {"$gte": cutoff}
+
+    try:
+        candidates = await db.driver_payment_orders.find(query, P).sort("created_at", -1).to_list(max_orders)
+    except Exception as exc:
+        logger.warning("Reconcile order lookup failed: %s", exc)
+        return {"checked": 0, "reconciled": 0, "results": []}
+
+    if not candidates:
+        return {"checked": 0, "reconciled": 0, "results": []}
+
+    throttle_cutoff = (datetime.now(timezone.utc) - timedelta(seconds=15)).isoformat()
+    checked = 0
+    reconciled = 0
+    results = []
+
+    for order in candidates:
+        gw_oid = order.get("gateway_order_id")
+        if not gw_oid:
+            continue
+        if not force and (order.get("last_reconciled_at") or "") > throttle_cutoff:
+            continue
+        checked += 1
+        try:
+            await db.driver_payment_orders.update_one(
+                {"id": order["id"]},
+                {"$set": {"last_reconciled_at": now_iso()}},
+            )
+            pay_resp = await asyncio.to_thread(rzp_client.order.payments, gw_oid)
+            items = pay_resp.get("items", []) if isinstance(pay_resp, dict) else (pay_resp if isinstance(pay_resp, list) else [])
+            captured = next((p for p in items if (p.get("status") or "").lower() == "captured"), None)
+            if not captured:
+                auth_p = next((p for p in items if (p.get("status") or "").lower() == "authorized"), None)
+                if auth_p:
+                    cap_amt = int(auth_p.get("amount") or order.get("amount_paise") or round(float(order.get("amount") or 0) * 100))
+                    try:
+                        await asyncio.to_thread(rzp_client.payment.capture, auth_p["id"], cap_amt)
+                        captured = auth_p
+                    except Exception as cap_exc:
+                        if "already" in str(cap_exc).lower():
+                            captured = auth_p
+                        else:
+                            logger.warning("Razorpay auto-capture skipped for %s/%s: %s", order["id"], auth_p.get("id"), cap_exc)
+            if captured:
+                drv = await db.drivers.find_one({"id": order["driver_id"]}, P)
+                if drv:
+                    fin = await _finalize_driver_payment(
+                        order,
+                        drv,
+                        captured.get("id") or f"RZP-{gw_oid}",
+                        "Razorpay",
+                        rzp_order_id=gw_oid,
+                    )
+                    reconciled += 1
+                    results.append({
+                        "payment_id": order["id"],
+                        "driver_id": drv["id"],
+                        "driver_name": drv.get("name"),
+                        "city": drv.get("city"),
+                        "amount": fin.get("amount"),
+                        "utr": fin.get("utr"),
+                        "txn_ids": fin.get("txn_ids") or [],
+                        "already": fin.get("already", False),
+                        "res": fin,
+                    })
+        except Exception as exc:
+            logger.warning("Reconcile Razorpay order %s (%s) failed: %s", order.get("id"), gw_oid, exc)
+
+    return {"checked": checked, "reconciled": reconciled, "results": results}
+
+
+class DriverReconcileIn(BaseModel):
+    payment_id: Optional[str] = None
+
+
+@api.post("/driver/payments/reconcile")
+async def driver_payments_reconcile(body: Optional[DriverReconcileIn] = None, drv=Depends(current_app_driver)):
+    pid = body.payment_id if body else None
+    rec = await _reconcile_razorpay_orders(driver_id=drv["id"], payment_id=pid, lookback_days=14, force=True)
+    order = None
+    if pid:
+        order = await db.driver_payment_orders.find_one({"id": pid, "driver_id": drv["id"]}, P)
+    elif rec["results"]:
+        last_pid = rec["results"][0]["payment_id"]
+        order = await db.driver_payment_orders.find_one({"id": last_pid, "driver_id": drv["id"]}, P)
+
+    paid = bool(order and order.get("status") == "paid" and order.get("txn_ids"))
+    payment_payload = None
+    if paid and order:
+        efid = order.get("file_id")
+        ep_shots = order.get("platform_screenshots") or {}
+        first_tid = (order.get("txn_ids") or [None])[0]
+        first_txn = await db.transactions.find_one({"id": first_tid}, {"_id": 0, "status": 1}) if first_tid else None
+        t_st = (first_txn or {}).get("status") or "pending"
+        payment_payload = {
+            "ok": True,
+            "reconciled": True,
+            "status": "paid",
+            "txn_status": t_st,
+            "pending_verification": t_st == "pending",
+            "payment_status": _STATUS_FOR_APP.get(t_st, t_st),
+            "transaction_id": order.get("utr") or order.get("transaction_id") or order.get("razorpay_payment_id"),
+            "utr": order.get("utr") or order.get("transaction_id") or order.get("razorpay_payment_id"),
+            "razorpay_payment_id": order.get("razorpay_payment_id") or order.get("transaction_id"),
+            "file_id": efid,
+            "receipt_url": f"/api/driver/files/{efid}" if efid else None,
+            "platform_screenshots": ep_shots,
+            "platform_screenshot_urls": {k: f"/api/driver/files/{v}" for k, v in ep_shots.items() if v},
+            "paid_at": order.get("verified_at"),
+            "kind": order.get("kind"),
+            "amount": order.get("amount"),
+            "method": order.get("method") or "Razorpay",
+            "payment_date": (order.get("paid_dates") or order.get("covers_dates") or [None])[0],
+        }
+    return {
+        "ok": True,
+        "checked": rec["checked"],
+        "reconciled": rec["reconciled"],
+        "paid": paid,
+        "payment": payment_payload,
+        "account": await _driver_account(drv),
+    }
+
+
+@api.post("/admin/razorpay/reconcile")
+async def admin_razorpay_reconcile(
+    driver_id: str = "",
+    days: int = Query(14, ge=1, le=90),
+    user=Depends(require("staff", "accounts", "admin")),
+):
+    rec = await _reconcile_razorpay_orders(
+        driver_id=driver_id.strip() or None,
+        lookback_days=days,
+        force=True,
+        max_orders=100,
+    )
+    summary = [
+        {k: v for k, v in r.items() if k != "res"}
+        for r in rec["results"]
+    ]
+    if rec["reconciled"]:
+        await audit(
+            user,
+            "Razorpay payments reconciled",
+            "payment",
+            driver_id.strip() or "all",
+            None,
+            f"Checked {rec['checked']} order(s), synced {rec['reconciled']} payment(s)",
+            driver_id.strip() or None,
+        )
+    return {"checked": rec["checked"], "reconciled": rec["reconciled"], "results": summary}
 
 
 @api.get("/driver/files/{fid}")
@@ -5234,6 +5681,7 @@ async def driver_submit_kyc(
 @api.get("/driver/calendar")
 async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional[int] = Query(None),
                               drv=Depends(current_app_driver)):
+    await _reconcile_razorpay_orders(driver_id=drv["id"], lookback_days=14)
     now = today_ist()
     y = year or now.year
     m = month or now.month
@@ -5269,12 +5717,13 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         active_total = sum(float(t.get("amount") or 0) for t in active)
         
         is_global_free = _is_date_in_free_rent(ds, settings)
+        is_relieved = _is_driver_relieved_on(drv, ds)
         day_status_type = ((drv.get("day_statuses") or {}).get(ds) or {}).get("type")
         is_week_off = (day_status_type == "week_off") or (ds in (drv.get("week_off_dates") or []))
         pt = drv.get("payment_type") or "rent"
         base_daily_rent = float(drv.get("daily_rent", 0.0) or 0.0) if pt == "rent" else 0.0
         day_due = _driver_day_due(drv, ds) if pt == "rent" else 0.0
-        is_adj_waived = bool(pt == "rent" and base_daily_rent > 0 and day_due <= 0 and not is_before_joining)
+        is_adj_waived = bool(pt == "rent" and base_daily_rent > 0 and day_due <= 0 and not is_before_joining and not is_relieved)
         is_pre_launch_past = bool(ds < launch_date_str and ds < today.isoformat() and not active and not rejected)
         is_paid_day = (pt in ("salary", "commission") and active_total > 0) or (
             pt == "rent" and day_due > 0 and (active_total >= day_due or approved >= day_due)
@@ -5286,6 +5735,9 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         elif is_joining_free:
             status = "joining" if not active else ("verified" if approved else "pending")
             status_label = "Joining Day (Free)"
+        elif is_relieved and not active and not rejected:
+            status = "inactive"
+            status_label = "Inactive (Relieved)"
         elif is_global_free or (ds in free) or is_week_off or is_adj_waived:
             status = "rent_free"
             status_label = "Week-off (No Need to Pay)" if is_week_off else ("No Rent (Waived)" if (is_adj_waived and not is_global_free and ds not in free) else "No Rent (Free Day)")
@@ -5377,12 +5829,12 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             "status_label": status_label,
             "payment_type": pt,
             "commission_pct": float(drv.get("commission_pct") or 50.0) if pt == "commission" else None,
-            "is_free": is_before_joining or is_joining_free or is_global_free or is_pre_launch_past or (ds in free) or is_week_off or is_adj_waived,
+            "is_free": is_before_joining or is_joining_free or is_relieved or is_global_free or is_pre_launch_past or (ds in free) or is_week_off or is_adj_waived,
             "is_week_off": is_week_off,
             "is_paid": bool(is_paid_day),
             "is_tomorrow": (ds == tomorrow_str),
             "amount": sum(t["amount"] for t in active) if active else 0,
-            "daily_rate": 0 if (is_before_joining or is_joining_free or is_global_free or is_pre_launch_past or (ds in free) or is_week_off or is_adj_waived or pt == "salary") else day_due,
+            "daily_rate": 0 if (is_before_joining or is_joining_free or is_relieved or is_global_free or is_pre_launch_past or (ds in free) or is_week_off or is_adj_waived or pt == "salary") else day_due,
             "reason": day_reason,
             "rejection_reason": rejected[-1].get("rejection_reason") if rejected else None,
             "rejected_txn_id": rejected[-1]["id"] if rejected else None,
@@ -5418,20 +5870,21 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         cal_start_str = max(cal_start_str, join_next_str)
     cal_start_str = max(cal_start_str, launch_date_str)
     unpaid_dates_all = []
-    cur_u = date.fromisoformat(cal_start_str)
-    while cur_u <= today:
-        uds = cur_u.isoformat()
-        if uds not in free and not _is_date_in_free_rent(uds, settings):
-            u_act = [t for t in by_date.get(uds, []) if t["status"] != "rejected"]
-            u_tot = sum(float(t.get("amount") or 0) for t in u_act)
-            if pt_drv in ("salary", "commission"):
-                if u_tot <= 0:
-                    unpaid_dates_all.append(uds)
-            else:
-                u_due = _driver_day_due(drv, uds)
-                if u_due > 0 and u_tot < u_due:
-                    unpaid_dates_all.append(uds)
-        cur_u += timedelta(days=1)
+    if drv.get("status") != "Inactive":
+        cur_u = date.fromisoformat(cal_start_str)
+        while cur_u <= today:
+            uds = cur_u.isoformat()
+            if uds not in free and not _is_driver_relieved_on(drv, uds) and not _is_date_in_free_rent(uds, settings):
+                u_act = [t for t in by_date.get(uds, []) if t["status"] != "rejected"]
+                u_tot = sum(float(t.get("amount") or 0) for t in u_act)
+                if pt_drv in ("salary", "commission"):
+                    if u_tot <= 0:
+                        unpaid_dates_all.append(uds)
+                else:
+                    u_due = _driver_day_due(drv, uds)
+                    if u_due > 0 and u_tot < u_due:
+                        unpaid_dates_all.append(uds)
+            cur_u += timedelta(days=1)
 
     return {
         "year": y,
@@ -5538,15 +5991,32 @@ async def run_seed():
         logger.error("ID migration failed: %s", e)
 
 
+async def periodic_razorpay_reconcile():
+    await asyncio.sleep(20)
+    while True:
+        try:
+            res = await _reconcile_razorpay_orders(lookback_days=14, max_orders=50)
+            if res.get("reconciled"):
+                logger.info("Periodic Razorpay reconciler synced %s payment(s)", res["reconciled"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Periodic Razorpay reconciler error: %s", exc)
+        await asyncio.sleep(90)
+
+
 @app.on_event("startup")
 async def startup():
     app.state.index_task = asyncio.create_task(ensure_indexes())
     app.state.seed_task = asyncio.create_task(run_seed())
+    app.state.rzp_reconcile_task = asyncio.create_task(periodic_razorpay_reconcile())
 
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    for t in (app.state.index_task, app.state.seed_task):
+    for t in (app.state.index_task, app.state.seed_task, getattr(app.state, "rzp_reconcile_task", None)):
+        if not t:
+            continue
         t.cancel()
         with suppress(asyncio.CancelledError):
             await t

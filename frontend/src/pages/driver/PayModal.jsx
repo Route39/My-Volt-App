@@ -155,6 +155,34 @@ export default function PayModal({
             })
           ).data;
 
+      const tryReconcileOrder = async (paymentId) => {
+        try {
+          const { data: rec } = await dapi.post("/driver/payments/reconcile", { payment_id: paymentId });
+          if (rec?.paid && rec?.payment) return rec.payment;
+        } catch {
+          // non-fatal fallback
+        }
+        return null;
+      };
+
+      const verifyWithRetry = async (payload) => {
+        try {
+          const { data } = await dapi.post("/driver/payments/verify", payload);
+          return data;
+        } catch (err1) {
+          // Wait briefly and retry once in case UPI app resume raced with network
+          await new Promise((r) => setTimeout(r, 1500));
+          try {
+            const { data } = await dapi.post("/driver/payments/verify", payload);
+            return data;
+          } catch (err2) {
+            const reconciled = await tryReconcileOrder(payload.payment_id);
+            if (reconciled) return reconciled;
+            throw err2 || err1;
+          }
+        }
+      };
+
       let verifyRes;
       if (order.gateway === "razorpay") {
         const isAndroidNative = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
@@ -172,7 +200,7 @@ export default function PayModal({
             })
               .then(async (data) => {
                 try {
-                  let resObj = data.response;
+                  let resObj = data?.response ?? data;
                   if (typeof resObj === "string") {
                     try {
                       resObj = JSON.parse(resObj);
@@ -180,19 +208,36 @@ export default function PayModal({
                       // keep raw object if parse fails
                     }
                   }
-                  const verifyData = await dapi.post("/driver/payments/verify", {
-                    payment_id: order.payment_id,
-                    razorpay_order_id: resObj.razorpay_order_id,
-                    razorpay_payment_id: resObj.razorpay_payment_id,
-                    razorpay_signature: resObj.razorpay_signature,
-                  });
-                  resolve(verifyData.data);
+                  const payId = resObj?.razorpay_payment_id || data?.razorpay_payment_id;
+                  const ordId = resObj?.razorpay_order_id || data?.razorpay_order_id || order.order_id;
+                  const sig = resObj?.razorpay_signature || data?.razorpay_signature;
+                  if (payId && sig) {
+                    const verifyData = await verifyWithRetry({
+                      payment_id: order.payment_id,
+                      razorpay_order_id: ordId,
+                      razorpay_payment_id: payId,
+                      razorpay_signature: sig,
+                    });
+                    resolve(verifyData);
+                    return;
+                  }
+                  const reconciled = await tryReconcileOrder(order.payment_id);
+                  if (reconciled) {
+                    resolve(reconciled);
+                    return;
+                  }
+                  reject(new Error("Could not verify Razorpay response"));
                 } catch (err) {
                   reject(err);
                 }
               })
-              .catch((err) => {
-                // Razorpay returns a JSON error when the user cancels / backs out of the payment
+              .catch(async (err) => {
+                // Even if SDK reports cancelled/closed, check Razorpay first in case UPI payment captured
+                const reconciled = await tryReconcileOrder(order.payment_id);
+                if (reconciled) {
+                  resolve(reconciled);
+                  return;
+                }
                 let info = err;
                 try {
                   const raw = err?.message ?? err?.response ?? err;
@@ -224,18 +269,28 @@ export default function PayModal({
               theme: { color: "#DC2626" },
               handler: async (res) => {
                 try {
-                  const { data } = await dapi.post("/driver/payments/verify", {
+                  const verified = await verifyWithRetry({
                     payment_id: order.payment_id,
-                    razorpay_order_id: res.razorpay_order_id,
+                    razorpay_order_id: res.razorpay_order_id || order.order_id,
                     razorpay_payment_id: res.razorpay_payment_id,
                     razorpay_signature: res.razorpay_signature,
                   });
-                  resolve(data);
+                  resolve(verified);
                 } catch (e) {
                   reject(e);
                 }
               },
-              modal: { ondismiss: () => reject(new Error("cancelled")) },
+              modal: {
+                ondismiss: async () => {
+                  // Reconcile silently on dismiss in case UPI intent/QR succeeded before modal closed
+                  const reconciled = await tryReconcileOrder(order.payment_id);
+                  if (reconciled) {
+                    resolve(reconciled);
+                    return;
+                  }
+                  reject(new Error("cancelled"));
+                },
+              },
             });
             rz.open();
           });

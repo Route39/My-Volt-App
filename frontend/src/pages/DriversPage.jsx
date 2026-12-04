@@ -37,6 +37,7 @@ export default function DriversPage() {
   const [importOpen, setImportOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportingInactive, setExportingInactive] = useState(false);
   const [status, setStatus] = useState(() => savedInit?.status || "all");
   const [city, setCity] = useState(() => new URLSearchParams(window.location.search).get("city") || savedInit?.city || "all");
   const [vehicleFilter, setVehicleFilter] = useState(() => {
@@ -130,8 +131,13 @@ export default function DriversPage() {
     () => filtered.filter((d) => d.status === "Active" && (d.payment_type || "rent") === "rent"),
     [filtered]
   );
+  const cityScopedRows = useMemo(
+    () => rows.filter((d) => city === "all" || normalizeCity(d.city) === normalizeCity(city)),
+    [rows, city]
+  );
+  const activeAllCount = useMemo(() => cityScopedRows.filter((d) => d.status === "Active").length, [cityScopedRows]);
+  const inactiveAllCount = useMemo(() => cityScopedRows.filter((d) => d.status === "Inactive").length, [cityScopedRows]);
   const totalRent = useMemo(() => activeRentalDrivers.reduce((acc, d) => acc + Number(d.daily_rent || 0), 0), [activeRentalDrivers]);
-  const activeCount = useMemo(() => filtered.filter((d) => d.status === "Active").length, [filtered]);
   const assignedCount = useMemo(() => filtered.filter((d) => !!d.current_vehicle_id).length, [filtered]);
 
   const load = useCallback(() => api.get("/drivers", { params: { q } }).then((r) => setRows(r.data)), [q]);
@@ -141,19 +147,23 @@ export default function DriversPage() {
     return () => clearTimeout(t);
   }, [hydrated, load]);
 
-  const exportXlsx = async () => {
-    setExporting(true);
+  const exportXlsx = async (forcedStatus = null) => {
+    const isInactiveExport = forcedStatus === "Inactive";
+    if (isInactiveExport) setExportingInactive(true);
+    else setExporting(true);
     try {
-      const params = { q };
+      const params = { q: isInactiveExport ? "" : q };
       if (city !== "all") params.city = city;
-      if (status !== "all") params.status = status;
+      const effStatus = forcedStatus || (status !== "all" ? status : "");
+      if (effStatus) params.status = effStatus;
       params.format = "xlsx";
       const r = await api.get("/drivers", { params, responseType: "blob" });
-      downloadBlob(r.data, `myvolt_drivers_${todayIso()}.xlsx`);
+      downloadBlob(r.data, isInactiveExport ? `myvolt_inactive_drivers_${todayIso()}.xlsx` : `myvolt_drivers_${todayIso()}.xlsx`);
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
-      setExporting(false);
+      if (isInactiveExport) setExportingInactive(false);
+      else setExporting(false);
     }
   };
 
@@ -161,14 +171,18 @@ export default function DriversPage() {
     <div className="space-y-4 fade-up">
       <PageHeader
         title="Driver Management"
-        subtitle={`${rows.length} drivers · Manage profiles, daily rent and vehicle assignments`}
+        subtitle={`${rows.length} drivers · ${activeAllCount} active · ${inactiveAllCount} inactive`}
         actions={
           <div className="flex w-full flex-wrap gap-2 sm:w-auto [&>button]:flex-1 sm:[&>button]:flex-none">
             <Button variant="outline" onClick={() => setSheetOpen(true)} data-testid="drivers-monthly-sheet-button">
               <FileSpreadsheet className="mr-1.5 h-4 w-4 text-[#047857]" />
               Monthly Excel Sheet
             </Button>
-            <Button variant="outline" onClick={exportXlsx} disabled={exporting} data-testid="export-drivers-button">
+            <Button variant="outline" onClick={() => exportXlsx("Inactive")} disabled={exportingInactive} data-testid="download-inactive-drivers-button">
+              {exportingInactive ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Download className="mr-1.5 h-4 w-4 text-[#B91C1C]" />}
+              Inactive Excel ({inactiveAllCount})
+            </Button>
+            <Button variant="outline" onClick={() => exportXlsx()} disabled={exporting} data-testid="export-drivers-button">
               {exporting ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Download className="mr-1.5 h-4 w-4" />}
               Export Excel
             </Button>
@@ -185,9 +199,33 @@ export default function DriversPage() {
       />
 
       <section className="space-y-2.5" data-testid="drivers-summary-bar">
-        <div className="grid grid-cols-1 gap-3 w375:grid-cols-2 lg:grid-cols-4">
-          <StatCard label="Showing drivers" value={filtered.length} hint={city === "all" ? "All cities" : city} testId="drivers-kpi-total" />
-          <StatCard label="Active drivers" value={activeCount} tone="st-verified" testId="drivers-kpi-active" />
+        <div className="grid grid-cols-1 gap-3 w375:grid-cols-2 lg:grid-cols-5">
+          <StatCard
+            label="Showing drivers"
+            value={filtered.length}
+            hint={`${cityScopedRows.length} total${city === "all" ? "" : ` in ${city}`}`}
+            testId="drivers-kpi-total"
+            active={status === "all"}
+            onClick={() => setStatus("all")}
+          />
+          <StatCard
+            label="Active drivers"
+            value={activeAllCount}
+            tone="st-verified"
+            hint="Click to filter Active"
+            testId="drivers-kpi-active"
+            active={status === "Active"}
+            onClick={() => setStatus(status === "Active" ? "all" : "Active")}
+          />
+          <StatCard
+            label="Inactive drivers"
+            value={inactiveAllCount}
+            tone="st-rejected"
+            hint="Click to view relieved"
+            testId="drivers-kpi-inactive"
+            active={status === "Inactive"}
+            onClick={() => setStatus(status === "Inactive" ? "all" : "Inactive")}
+          />
           <StatCard label="Assigned vehicles" value={assignedCount} tone="st-partial" testId="drivers-kpi-assigned" />
           <StatCard
             label="Total daily rent"
@@ -243,6 +281,17 @@ export default function DriversPage() {
               ))}
             </SelectContent>
           </Select>
+          <Select value={status} onValueChange={setStatus}>
+            <SelectTrigger className="h-9 w-full w425:w-[calc(50%-4px)] sm:w-[155px]" data-testid="drivers-filter-status">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All statuses</SelectItem>
+              <SelectItem value="Active">Active</SelectItem>
+              <SelectItem value="Inactive">Inactive ({inactiveAllCount})</SelectItem>
+              <SelectItem value="Suspended">Suspended</SelectItem>
+            </SelectContent>
+          </Select>
           <Select value={vehicleFilter} onValueChange={setVehicleFilter}>
             <SelectTrigger className="h-9 w-full w425:w-[calc(50%-4px)] sm:w-[170px]" data-testid="drivers-filter-vehicle">
               <SelectValue />
@@ -282,6 +331,7 @@ export default function DriversPage() {
                 <SortTh label="CITY" k="city" sort={sort} onSort={setSort} />
                 <SortTh label="VEHICLE" k="current_vehicle_id" sort={sort} onSort={setSort} />
                 <SortTh label="JOINING DATE" k="joining_date" sort={sort} onSort={setSort} />
+                <th>STATUS</th>
                 <SortTh label="RENT" k="daily_rent" sort={sort} onSort={setSort} />
                 <th></th>
               </tr>
@@ -306,6 +356,27 @@ export default function DriversPage() {
                     )}
                   </td>
                   <td className="font-mono text-xs">{d.joining_date || "—"}</td>
+                  <td>
+                    <span className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                      d.status === "Active"
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                        : d.status === "Suspended"
+                        ? "border-red-200 bg-red-50 text-red-700"
+                        : "border-slate-300 bg-slate-100 text-slate-700"
+                    }`}>
+                      {d.status || "Active"}
+                    </span>
+                    {d.status === "Inactive" && d.relieving_date && (
+                      <div className="text-[10px] text-slate-500 mt-0.5" title={d.relieving_reason || ""}>
+                        Relieved: {d.relieving_date}
+                      </div>
+                    )}
+                    {d.status === "Active" && d.rejoin_date && (
+                      <div className="text-[10px] text-emerald-700 mt-0.5">
+                        Rejoined: {d.rejoin_date}
+                      </div>
+                    )}
+                  </td>
                   <td className="font-semibold">
                     {d.payment_type === "salary" ? (
                       <span className="text-emerald-700 font-bold text-xs bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
@@ -342,7 +413,7 @@ export default function DriversPage() {
               ))}
               {!paged.slice.length && (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-muted-foreground">No drivers found</td>
+                  <td colSpan={9} className="py-8 text-center text-muted-foreground">No drivers found</td>
                 </tr>
               )}
             </tbody>

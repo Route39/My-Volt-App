@@ -12,7 +12,7 @@ import { useUser } from "@/context/UserContext";
 import { VehicleSelect, useVehicles, invalidateVehiclesCache } from "@/components/Vehicles";
 import { fmtDate, fmtDateTime, inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
 
-const EMPTY = { name: "", mobile: "", city: "Bangalore", joining_date: "", handover_date: "", rent_start_date: "", payment_type: "rent", daily_rent: "", salary: "", commission_pct: "50", driver_code: "", status: "Active", current_vehicle_id: "" };
+const EMPTY = { name: "", mobile: "", city: "Bangalore", joining_date: "", handover_date: "", rent_start_date: "", relieving_date: "", relieving_reason: "", rejoin_date: "", payment_type: "rent", daily_rent: "", salary: "", commission_pct: "50", driver_code: "", status: "Active", current_vehicle_id: "" };
 
 const F = ({ label, children }) => <div className="space-y-1"><Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{label}</Label>{children}</div>;
 
@@ -25,6 +25,7 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
   const [f, setF] = useState(EMPTY);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showRejoin, setShowRejoin] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -38,6 +39,9 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
               joining_date: driver.joining_date || "",
               handover_date: driver.handover_date || driver.joining_date || "",
               rent_start_date: driver.rent_start_date || driver.handover_date || driver.joining_date || "",
+              relieving_date: driver.relieving_date || "",
+              relieving_reason: driver.relieving_reason || "",
+              rejoin_date: driver.rejoin_date || "",
               payment_type: driver.payment_type || "rent",
               daily_rent: driver.daily_rent !== undefined && driver.daily_rent !== null ? String(driver.daily_rent) : "",
               salary: driver.salary !== undefined && driver.salary !== null ? String(driver.salary) : "",
@@ -48,6 +52,7 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
             }
           : { ...EMPTY, joining_date: today, handover_date: today, rent_start_date: today, payment_type: "rent", daily_rent: "850", current_vehicle_id: "" }
       );
+      setShowRejoin(false);
       setConfirmDelete(false);
     }
   }, [open, driver]);
@@ -81,6 +86,28 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
       toast.error("Enter a valid daily rent amount greater than ₹0");
       return;
     }
+    const isActivatingFromInactive = driver?.status === "Inactive" && f.status === "Active";
+    if (f.relieving_date && !isActivatingFromInactive) {
+      if (!f.relieving_reason?.trim() || f.relieving_reason.trim().length < 2) {
+        toast.error("Relieving reason is required when relieving date is entered");
+        return;
+      }
+      if (f.status !== "Inactive") {
+        toast.error("Mark this driver as Inactive before saving with a relieving date");
+        return;
+      }
+    }
+    if (driver?.status === "Inactive" && f.rejoin_date) {
+      if (f.status !== "Active") {
+        toast.error("Change status to Active before saving with a rejoin date");
+        return;
+      }
+      const relRef = f.relieving_date || driver?.relieving_date;
+      if (relRef && f.rejoin_date < relRef) {
+        toast.error("Rejoin date cannot be earlier than relieving date");
+        return;
+      }
+    }
     setBusy(true);
     const body = {
       name: f.name.trim(),
@@ -89,6 +116,9 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
       joining_date: f.joining_date || null,
       handover_date: f.handover_date || f.joining_date || null,
       rent_start_date: f.rent_start_date || f.handover_date || f.joining_date || null,
+      relieving_date: f.relieving_date || null,
+      relieving_reason: f.relieving_date ? (f.relieving_reason || "").trim() : null,
+      rejoin_date: f.rejoin_date || null,
       payment_type: f.payment_type || "rent",
       daily_rent: f.payment_type === "rent" ? (Number(f.daily_rent) || 0) : 0,
       salary: f.payment_type === "salary" ? (Number(f.salary) || 0) : null,
@@ -261,6 +291,119 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
                 </SelectContent>
               </Select>
             </F>
+            <F label="RELIEVING DATE (OPTIONAL)">
+              <div className="flex items-center gap-1.5">
+                <Input
+                  type="date"
+                  value={f.relieving_date}
+                  onChange={set("relieving_date")}
+                  data-testid="driver-form-relieving-date"
+                />
+                {f.relieving_date && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-9 w-9 shrink-0 text-slate-400 hover:text-slate-700"
+                    title="Clear relieving date"
+                    onClick={() => setF((prev) => ({ ...prev, relieving_date: "", relieving_reason: "" }))}
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
+                )}
+              </div>
+              <p className="text-[11px] text-muted-foreground leading-tight">
+                No rent charged from relieving date onwards.
+              </p>
+            </F>
+            {(f.relieving_date || f.relieving_reason) && (
+              <div className="sm:col-span-2 space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                <F label="RELIEVING REASON *">
+                  <Input
+                    required={!!f.relieving_date}
+                    minLength={2}
+                    value={f.relieving_reason}
+                    onChange={(e) => setF((prev) => ({ ...prev, relieving_reason: e.target.value }))}
+                    placeholder="Enter reason for relieving (required)"
+                    data-testid="driver-form-relieving-reason"
+                  />
+                </F>
+                {f.relieving_date && f.status !== "Inactive" && !(driver?.status === "Inactive" && f.rejoin_date) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800" data-testid="driver-form-mark-inactive-banner">
+                    <span className="font-semibold">Mark this driver as Inactive before saving.</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="destructive"
+                      className="h-7 text-xs"
+                      onClick={() => setF((prev) => ({ ...prev, status: "Inactive" }))}
+                      data-testid="driver-form-mark-inactive-btn"
+                    >
+                      Mark Inactive
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+            {driver && (driver.status === "Inactive" || driver.rejoin_date || (driver.inactive_periods || []).length > 0) && (
+              <div className="sm:col-span-2 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-700">Rejoin Inactive Driver</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Original Joining Date ({driver.joining_date || "—"}) &amp; Driver ID ({driver.driver_code || "—"}) stay unchanged.
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-xs"
+                    onClick={() => setShowRejoin((v) => !v)}
+                    data-testid="driver-form-rejoin-toggle"
+                  >
+                    {showRejoin ? "Hide Rejoin" : (driver.status === "Inactive" ? "Rejoin Driver" : "Show Rejoin Date")}
+                  </Button>
+                </div>
+                {showRejoin && (
+                  <div className="space-y-2 pt-1 border-t border-slate-200">
+                    <F label="REJOIN DATE">
+                      <Input
+                        type="date"
+                        min={driver.relieving_date || f.relieving_date || undefined}
+                        value={f.rejoin_date}
+                        onChange={set("rejoin_date")}
+                        data-testid="driver-form-rejoin-date"
+                      />
+                    </F>
+                    {driver.status === "Inactive" && f.rejoin_date && f.status !== "Active" && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900" data-testid="driver-form-mark-active-banner">
+                        <span className="font-semibold">Change driver status to Active before saving rejoin.</span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="h-7 bg-[#047857] hover:bg-[#065F46] text-white text-xs"
+                          onClick={() => setF((prev) => ({ ...prev, status: "Active" }))}
+                          data-testid="driver-form-mark-active-btn"
+                        >
+                          Mark Active
+                        </Button>
+                      </div>
+                    )}
+                    {(driver.inactive_periods || []).length > 0 && (
+                      <div className="space-y-1 pt-1">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Past Relieving / Rejoin History</div>
+                        {driver.inactive_periods.map((p, idx) => (
+                          <div key={idx} className="text-[11px] text-slate-600">
+                            Relieved: <b>{p.relieving_date}</b> ({p.relieving_reason || "—"}) → Rejoined: <b>{p.rejoin_date}</b>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="sm:col-span-2">
               <F label="ASSIGNED VEHICLE">
                 <VehicleSelect

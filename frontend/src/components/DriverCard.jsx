@@ -68,6 +68,15 @@ export const DriverCard = ({ driver, onChangeVehicle, onEdit }) => (
       <Field label="Vehicle handover" value={fmtDate(driver.handover_date)} testId="driver-card-handover" />
       <Field label="Rent starts" value={fmtDate(driver.rent_start_date)} testId="driver-card-rent-start" />
       <Field label="Rent-free days" value={(driver.rent_free_dates || []).length} testId="driver-card-rent-free" />
+      {driver.relieving_date && (
+        <Field label="Relieving date" value={fmtDate(driver.relieving_date)} testId="driver-card-relieving-date" />
+      )}
+      {driver.relieving_reason && (
+        <Field label="Relieving reason" value={driver.relieving_reason} testId="driver-card-relieving-reason" />
+      )}
+      {driver.rejoin_date && (
+        <Field label="Rejoin date" value={fmtDate(driver.rejoin_date)} testId="driver-card-rejoin-date" />
+      )}
     </div>
   </section>
 );

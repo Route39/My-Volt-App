@@ -51,9 +51,10 @@ function DriverShell() {
   }, [refresh]);
 
   // While the week-off lock screen is showing, re-check exactly at the next midnight (IST) so it disappears right when the day ends
+  const isInactiveAccount = !!(data?.inactive_account || data?.driver?.status === "Inactive");
   const weekOffLocked = !!data?.week_off?.locked;
   const adminBlocked = !!data?.admin_block;
-  const appLocked = weekOffLocked || adminBlocked;   // a lock popup is showing over the Home screen
+  const appLocked = isInactiveAccount || weekOffLocked || adminBlocked;   // a lock popup is showing over the Home screen
   useEffect(() => {
     if (!weekOffLocked) return;
     const ist = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
@@ -77,8 +78,8 @@ function DriverShell() {
     }
   };
 
-  // Admin / auto block: the Home screen is rendered (blurred) behind the block popup, which is shown at the
-  // bottom of this component. Other tabs are not reachable: always send the driver to Home.
+  // Inactive / Admin / auto block: only Home (behind overlay) is reachable.
+  if (isInactiveAccount && loc.pathname !== "/driver") return <Navigate to="/driver" replace />;
   if (adminBlocked && loc.pathname !== "/driver") return <Navigate to="/driver" replace />;
 
   // Approved week-off day: the Home screen is rendered normally (blurred) behind the lock popup, which is
@@ -89,6 +90,11 @@ function DriverShell() {
 
   // Redirect any legacy /driver/kyc links to Home
   if (loc.pathname.startsWith("/driver/kyc")) return <Navigate to="/driver" replace />;
+
+  // Inactive account: render dedicated screen directly without mounting Home/Calendar queries
+  if (isInactiveAccount) {
+    return <InactiveAccountScreen driver={data?.driver} message={data?.inactive_message} />;
+  }
 
   return (
     <div className="h-[100dvh] w-full bg-slate-100 flex flex-col items-center overflow-hidden" onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
@@ -109,8 +115,10 @@ function DriverShell() {
           ))}
         </nav>
       </div>
-      {/* Approved week-off day: popup over the (blurred, untouchable) app; no close button, goes away after midnight */}
-      {adminBlocked
+      {/* Inactive / Admin block / Approved week-off day overlay */}
+      {isInactiveAccount
+        ? <InactiveAccountScreen driver={data?.driver} message={data?.inactive_message} />
+        : adminBlocked
         ? <AdminBlockedScreen type={data.admin_block} reason={data.admin_block_reason} />
         : weekOffLocked && <WeekOffLockScreen date={data.week_off.date} />}
       {/* Commission / Salary package drivers: pay the collected amount (X until 12:00 noon, then it stays) */}
@@ -141,6 +149,42 @@ function WeekOffLockScreen({ date }) {
 
 
 const SUPPORT_PHONE = "+918393943939"; // TODO: support number
+
+function InactiveAccountScreen({ driver, message }) {
+  const { logout, refresh } = useDriver();
+  return (
+    <div className="fixed inset-0 z-[100] bg-slate-900/70 backdrop-blur-sm flex items-center justify-center px-6" data-testid="inactive-account-screen">
+      <div className="w-full max-w-sm bg-white rounded-3xl p-7 text-center shadow-xl">
+        <div className="w-20 h-20 mx-auto rounded-full bg-red-100 flex items-center justify-center mb-5">
+          <Ban className="w-10 h-10 text-red-600" />
+        </div>
+        <h1 className="text-xl font-extrabold text-slate-900">Account Inactive</h1>
+        <p className="text-sm font-medium text-slate-600 mt-2" data-testid="inactive-account-message">
+          {message || "Your account is inactive. Contact your field supervisor."}
+        </p>
+        {driver?.name && (
+          <div className="mt-4 p-3 rounded-2xl bg-slate-50 border border-slate-100 text-left space-y-1 text-xs">
+            <div className="font-semibold text-slate-800">{driver.name}{driver.driver_code ? ` · ${driver.driver_code}` : ""}</div>
+            {driver.relieving_date && (
+              <div className="text-slate-600">Relieving Date: <span className="font-semibold text-slate-800">{driver.relieving_date}</span></div>
+            )}
+            {driver.relieving_reason && (
+              <div className="text-slate-600">Reason: <span className="font-medium text-slate-800">{driver.relieving_reason}</span></div>
+            )}
+          </div>
+        )}
+        <a href={`tel:${SUPPORT_PHONE}`}
+          className="mt-6 w-full h-12 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-semibold flex items-center justify-center gap-2">
+          <PhoneCall className="w-4 h-4" /> Contact Field Supervisor
+        </a>
+        <button onClick={refresh} className="mt-3 text-sm text-slate-500 underline">Check again</button>
+        <button onClick={logout} className="mt-4 w-full text-xs text-slate-400 flex items-center justify-center gap-1">
+          <LogOut className="w-3.5 h-3.5" /> Logout
+        </button>
+      </div>
+    </div>
+  );
+}
 
 function AdminBlockedScreen({ type, reason }) {
   const { logout, refresh } = useDriver();
