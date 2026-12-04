@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Receipt, CheckCircle2, FileText, X, Loader2, AlertTriangle, Wallet, Upload } from "lucide-react";
+import { Receipt, CheckCircle2, FileText, X, Loader2, AlertTriangle, Wallet, Upload, RefreshCw } from "lucide-react";
+import { toast } from "sonner";
 import { useDriver } from "../../context/DriverAuthContext";
 import dapi from "../../lib/driverApi";
 import { inr, fmtDate } from "../../lib/format";
@@ -26,6 +27,7 @@ const STATUS_UI = {
 export default function DriverPayments() {
   const { data, refresh } = useDriver();
   const [items, setItems] = useState(null);
+  const [syncing, setSyncing] = useState(false);
   const [pay, setPay] = useState(null);
   const [payDay, setPayDay] = useState(null);
   const [rejectProofTarget, setRejectProofTarget] = useState(null);
@@ -33,6 +35,24 @@ export default function DriverPayments() {
 
   const loadPayments = () => {
     dapi.get("/driver/payments").then((r) => setItems(r.data)).catch(() => setItems([]));
+  };
+
+  const syncPayments = async () => {
+    setSyncing(true);
+    try {
+      const { data: rec } = await dapi.post("/driver/payments/reconcile");
+      if (rec?.reconciled > 0) {
+        toast.success(`Synced ${rec.reconciled} payment${rec.reconciled > 1 ? "s" : ""}`);
+      } else {
+        toast.info("Payments are up to date");
+      }
+      loadPayments();
+      refresh();
+    } catch {
+      loadPayments();
+    } finally {
+      setSyncing(false);
+    }
   };
 
   useEffect(() => {
@@ -71,7 +91,19 @@ export default function DriverPayments() {
 
   return (
     <div className="px-5 pt-6 space-y-4 pb-20" data-testid="driver-payments">
-      <h1 className="text-2xl font-extrabold text-slate-900">Payments</h1>
+      <div className="flex items-center justify-between gap-2">
+        <h1 className="text-2xl font-extrabold text-slate-900">Payments</h1>
+        <button
+          type="button"
+          onClick={syncPayments}
+          disabled={syncing}
+          data-testid="driver-payments-sync-btn"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 active:scale-95 transition-all disabled:opacity-60"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
+          <span>{syncing ? "Syncing..." : "Sync / Refresh"}</span>
+        </button>
+      </div>
       {items === null ? (
         <div className="space-y-3">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-20 rounded-3xl bg-slate-100 animate-pulse" />)}</div>
       ) : items.length === 0 ? (

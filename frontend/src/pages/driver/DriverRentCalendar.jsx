@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { ChevronLeft, ChevronRight, Calendar, Clock, AlertCircle, Sparkles, Loader2, LayoutGrid, ListFilter, Wallet, CheckCircle2, FileText, X, ShieldCheck, Upload } from "lucide-react";
 import dapi from "../../lib/driverApi";
 import { inr, fmtDateTime } from "../../lib/format";
@@ -7,6 +7,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState(null);
+  const selectedDateRef = useRef(null);
   const [statusFilter, setStatusFilter] = useState("all"); // "all", "week_off", "paid", "due"
   const [viewMode, setViewMode] = useState("filter"); // "filter" (clean filter list) vs "grid"
   const [inlineReceipt, setInlineReceipt] = useState({ loading: false, url: null });
@@ -21,6 +22,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
   const canGoPrev = year > MIN_YEAR || (year === MIN_YEAR && month > MIN_MONTH);
 
   const selectDay = (d) => {
+    selectedDateRef.current = d?.date || null;
     setSelectedDay(d);
     if (d) onSelectDay?.(d);
   };
@@ -31,9 +33,13 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
       const res = await dapi.get(`/driver/calendar?year=${y}&month=${m}`);
       setData(res.data);
       if (Array.isArray(res.data.unpaid_dates)) onUnpaidDatesChange?.(res.data.unpaid_dates);
-      // Default selected day to today if in current month
+      // Preserve previously selected date when refreshing after payment, otherwise default to today
       const todayIso = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-      const found = res.data.days.find((d) => d.date === todayIso) || res.data.days[res.data.days.length - 1];
+      const prevDate = selectedDateRef.current;
+      const found =
+        (prevDate && res.data.days.find((d) => d.date === prevDate)) ||
+        res.data.days.find((d) => d.date === todayIso) ||
+        res.data.days[res.data.days.length - 1];
       selectDay(found);
     } catch (e) {
       console.error(e);

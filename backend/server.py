@@ -1040,14 +1040,16 @@ def city_query_filter(city: str):
         return None
     cl = c.lower()
     if cl in ("bengaluru", "bangalore", "blr"):
-        return {"$in": ["Bengaluru", "Bangalore"]}
+        return {"$regex": r"^\s*(bengaluru|bangalore|blr)\s*$", "$options": "i"}
     if cl in ("tirupur", "tiruppur"):
-        return {"$in": ["Tiruppur", "Tirupur"]}
+        return {"$regex": r"^\s*(tiruppur|tirupur)\s*$", "$options": "i"}
     if cl in ("chennai", "madras", "chn"):
-        return {"$in": ["Chennai", "Madras"]}
+        return {"$regex": r"^\s*(chennai|madras|chn)\s*$", "$options": "i"}
     if cl in ("coimbatore", "cbe"):
-        return {"$in": ["Coimbatore"]}
-    return c
+        return {"$regex": r"^\s*(coimbatore|cbe)\s*$", "$options": "i"}
+    if cl in ("hyderabad", "hyd"):
+        return {"$regex": r"^\s*(hyderabad|hyd)\s*$", "$options": "i"}
+    return {"$regex": r"^\s*" + re.escape(c) + r"\s*$", "$options": "i"}
 
 
 def reg_key(reg):
@@ -4234,6 +4236,7 @@ COMMISSION_PLATFORMS = ("rapido", "ola", "uber")
 
 @api.get("/driver/payments")
 async def driver_payments(drv=Depends(current_app_driver)):
+    await _reconcile_razorpay_orders(driver_id=drv["id"], lookback_days=14)
     txns = await db.transactions.find({"driver_id": drv["id"]}, P).sort("submitted_at", -1).to_list(2000)
     groups = {}
     for t in txns:
@@ -4852,7 +4855,7 @@ async def _finalize_driver_payment(
                 logger.info("Razorpay payment.fetch skipped/fallback for %s: %s", gateway_txn_id, exc)
 
         drv_name = drv.get("name") or "Driver"
-        drv_city = drv.get("city") or "Bangalore"
+        drv_city = normalize_city_name(drv.get("city") or "Bangalore")
         dates = order.get("covers_dates") or [today_ist().isoformat()]
         covers_amounts = order.get("covers_amounts") or {}
         order_amount = float(order.get("amount") or drv.get("daily_rent") or 0.0)
@@ -5078,28 +5081,69 @@ async def driver_payments_verify(body: DriverVerifyIn, drv=Depends(current_app_d
             }
 
     if order.get("gateway") == "razorpay":
-        if not (body.razorpay_order_id and body.razorpay_payment_id and body.razorpay_signature):
-            raise HTTPException(400, "Missing Razorpay payment verification parameters")
-        if order.get("gateway_order_id") and body.razorpay_order_id != order["gateway_order_id"]:
-            raise HTTPException(400, "Razorpay order ID mismatch")
-        try:
-            await asyncio.to_thread(
-                rzp_client.utility.verify_payment_signature,
-                {
-                    "razorpay_order_id": body.razorpay_order_id,
-                    "razorpay_payment_id": body.razorpay_payment_id,
-                    "razorpay_signature": body.razorpay_signature,
-                },
-            )
-        except Exception:
+        gw_oid = order.get("gateway_order_id")
+        sig_ok = False
+        if body.razorpay_order_id and body.razorpay_payment_id and body.razorpay_signature:
+            if gw_oid and body.razorpay_order_id != gw_oid:
+                raise HTTPException(400, "Razorpay order ID mismatch")
+            try:
+                await asyncio.to_thread(
+                    rzp_client.utility.verify_payment_signature,
+                    {
+                        "razorpay_order_id": body.razorpay_order_id,
+                        "razorpay_payment_id": body.razorpay_payment_id,
+                        "razorpay_signature": body.razorpay_signature,
+                    },
+                )
+                sig_ok = True
+            except Exception as sig_exc:
+                logger.warning("Razorpay signature verify failed for %s; checking server-side status: %s", order["id"], sig_exc)
+
+        verified_pay_id = body.razorpay_payment_id
+        verified_ord_id = body.razorpay_order_id or gw_oid
+        if not sig_ok and rzp_client:
+            # Server-to-server Razorpay fallback before rejecting (handles Android/UPI response quirks)
+            try:
+                cand_pay = None
+                if verified_pay_id and str(verified_pay_id).startswith("pay_"):
+                    fetched = await asyncio.to_thread(rzp_client.payment.fetch, verified_pay_id)
+                    if fetched and (not gw_oid or not fetched.get("order_id") or fetched.get("order_id") == gw_oid):
+                        cand_pay = fetched
+                if not cand_pay and gw_oid:
+                    pay_resp = await asyncio.to_thread(rzp_client.order.payments, gw_oid)
+                    items = pay_resp.get("items", []) if isinstance(pay_resp, dict) else (pay_resp if isinstance(pay_resp, list) else [])
+                    cand_pay = next((p for p in items if (p.get("status") or "").lower() == "captured"), None) or next(
+                        (p for p in items if (p.get("status") or "").lower() == "authorized"), None
+                    )
+                if cand_pay:
+                    pst = (cand_pay.get("status") or "").lower()
+                    if pst == "authorized":
+                        cap_amt = int(cand_pay.get("amount") or order.get("amount_paise") or round(float(order.get("amount") or 0) * 100))
+                        try:
+                            await asyncio.to_thread(rzp_client.payment.capture, cand_pay["id"], cap_amt)
+                            pst = "captured"
+                        except Exception as cap_exc:
+                            if "already" in str(cap_exc).lower():
+                                pst = "captured"
+                    if pst == "captured":
+                        verified_pay_id = cand_pay.get("id") or verified_pay_id
+                        verified_ord_id = cand_pay.get("order_id") or verified_ord_id
+                        sig_ok = True
+            except Exception as fb_exc:
+                logger.warning("Razorpay server fallback verify check failed for %s: %s", order["id"], fb_exc)
+
+        if not sig_ok:
+            if not (body.razorpay_order_id and body.razorpay_payment_id and body.razorpay_signature):
+                raise HTTPException(400, "Missing Razorpay payment verification parameters")
             await db.driver_payment_orders.update_one({"id": order["id"]}, {"$set": {"status": "failed"}})
             raise HTTPException(400, "Payment signature verification failed")
+
         res = await _finalize_driver_payment(
             order,
             drv,
-            body.razorpay_payment_id,
+            verified_pay_id,
             "Razorpay",
-            rzp_order_id=body.razorpay_order_id,
+            rzp_order_id=verified_ord_id,
             rzp_signature=body.razorpay_signature,
         )
     else:
@@ -5166,6 +5210,26 @@ async def driver_payments_webhook(request: Request):
     return {"status": "ok"}
 
 
+import weakref
+import time as _time
+
+_SWEEP_LOCKS = weakref.WeakKeyDictionary()
+_RZP_UNMATCHED_CACHE = {}
+
+
+def _get_sweep_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _SWEEP_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SWEEP_LOCKS[loop] = lock
+    return lock
+
+
+async def _rzp_call(fn, *args, timeout: float = 8.0, **kwargs):
+    return await asyncio.wait_for(asyncio.to_thread(fn, *args, **kwargs), timeout=timeout)
+
+
 async def _reconcile_razorpay_orders(
     driver_id: Optional[str] = None,
     payment_id: Optional[str] = None,
@@ -5175,9 +5239,11 @@ async def _reconcile_razorpay_orders(
 ) -> dict:
     if not rzp_client:
         return {"checked": 0, "reconciled": 0, "results": []}
-    query: Dict[str, Any] = {
+    query: dict = {
         "gateway": "razorpay",
         "gateway_order_id": {"$type": "string", "$gt": ""},
+        "status": {"$ne": "cancelled"},
+        "deleted_at": {"$exists": False},
         "$or": [
             {"status": {"$ne": "paid"}},
             {"txn_ids": {"$exists": False}},
@@ -5202,47 +5268,287 @@ async def _reconcile_razorpay_orders(
         return {"checked": 0, "reconciled": 0, "results": []}
 
     throttle_cutoff = (datetime.now(timezone.utc) - timedelta(seconds=15)).isoformat()
-    checked = 0
-    reconciled = 0
-    results = []
+    to_check = [
+        o for o in candidates
+        if o.get("gateway_order_id") and (force or (o.get("last_reconciled_at") or "") <= throttle_cutoff)
+    ]
+    if not to_check:
+        return {"checked": 0, "reconciled": 0, "results": []}
 
-    for order in candidates:
-        gw_oid = order.get("gateway_order_id")
-        if not gw_oid:
-            continue
-        if not force and (order.get("last_reconciled_at") or "") > throttle_cutoff:
-            continue
-        checked += 1
-        try:
-            await db.driver_payment_orders.update_one(
-                {"id": order["id"]},
-                {"$set": {"last_reconciled_at": now_iso()}},
-            )
-            pay_resp = await asyncio.to_thread(rzp_client.order.payments, gw_oid)
-            items = pay_resp.get("items", []) if isinstance(pay_resp, dict) else (pay_resp if isinstance(pay_resp, list) else [])
-            captured = next((p for p in items if (p.get("status") or "").lower() == "captured"), None)
-            if not captured:
-                auth_p = next((p for p in items if (p.get("status") or "").lower() == "authorized"), None)
-                if auth_p:
-                    cap_amt = int(auth_p.get("amount") or order.get("amount_paise") or round(float(order.get("amount") or 0) * 100))
-                    try:
-                        await asyncio.to_thread(rzp_client.payment.capture, auth_p["id"], cap_amt)
-                        captured = auth_p
-                    except Exception as cap_exc:
-                        if "already" in str(cap_exc).lower():
+    sem = asyncio.Semaphore(8)
+
+    async def _check_one(order):
+        gw_oid = order["gateway_order_id"]
+        async with sem:
+            try:
+                await db.driver_payment_orders.update_one(
+                    {"id": order["id"]},
+                    {"$set": {"last_reconciled_at": now_iso()}},
+                )
+                pay_resp = await _rzp_call(rzp_client.order.payments, gw_oid, timeout=6.0)
+                items = pay_resp.get("items", []) if isinstance(pay_resp, dict) else (pay_resp if isinstance(pay_resp, list) else [])
+                captured = next((p for p in items if (p.get("status") or "").lower() == "captured"), None)
+                if not captured:
+                    auth_p = next((p for p in items if (p.get("status") or "").lower() == "authorized"), None)
+                    if auth_p:
+                        cap_amt = int(auth_p.get("amount") or order.get("amount_paise") or round(float(order.get("amount") or 0) * 100))
+                        try:
+                            await _rzp_call(rzp_client.payment.capture, auth_p["id"], cap_amt, timeout=6.0)
                             captured = auth_p
+                        except Exception as cap_exc:
+                            if "already" in str(cap_exc).lower():
+                                captured = auth_p
+                            else:
+                                logger.warning("Razorpay auto-capture skipped for %s/%s: %s", order["id"], auth_p.get("id"), cap_exc)
+                if captured:
+                    drv = await db.drivers.find_one({"id": order["driver_id"]}, P)
+                    if drv:
+                        fin = await _finalize_driver_payment(
+                            order,
+                            drv,
+                            captured.get("id") or f"RZP-{gw_oid}",
+                            "Razorpay",
+                            rzp_order_id=gw_oid,
+                        )
+                        return {
+                            "payment_id": order["id"],
+                            "driver_id": drv["id"],
+                            "driver_name": drv.get("name"),
+                            "city": drv.get("city"),
+                            "amount": fin.get("amount"),
+                            "utr": fin.get("utr"),
+                            "txn_ids": fin.get("txn_ids") or [],
+                            "already": fin.get("already", False),
+                            "res": fin,
+                        }
+            except Exception as exc:
+                logger.warning("Reconcile Razorpay order %s (%s) failed: %s", order.get("id"), gw_oid, exc)
+            return None
+
+    outcomes = await asyncio.gather(*(_check_one(o) for o in to_check))
+    results = [r for r in outcomes if r]
+    return {"checked": len(to_check), "reconciled": len(results), "results": results}
+
+
+async def _reconcile_razorpay_gateway_payments(
+    lookback_days: int = 14,
+    driver_id: Optional[str] = None,
+    max_pages: int = 3,
+) -> dict:
+    """Two-way Razorpay sweep: pulls recent captured/authorized payments directly from Razorpay
+    with batch DB preloading + bounded concurrency so even orphaned payments are recorded quickly."""
+    if not rzp_client:
+        return {"checked": 0, "reconciled": 0, "results": []}
+
+    lock = _get_sweep_lock()
+    async with lock:
+        from_ts = int((datetime.now(timezone.utc) - timedelta(days=max(lookback_days, 1))).timestamp())
+        try:
+            all_items = []
+            for page_idx in range(max_pages):
+                resp = await _rzp_call(
+                    rzp_client.payment.all,
+                    {"from": from_ts, "count": 100, "skip": page_idx * 100},
+                    timeout=8.0,
+                )
+                batch = resp.get("items", []) if isinstance(resp, dict) else (resp if isinstance(resp, list) else [])
+                if not batch:
+                    break
+                all_items.extend(batch)
+                if len(batch) < 100:
+                    break
+        except Exception as exc:
+            logger.warning("Razorpay gateway sweep payment.all failed: %s", exc)
+            return {"checked": 0, "reconciled": 0, "results": []}
+
+        eligible = [
+            p for p in all_items
+            if p.get("id") and (p.get("status") or "").lower() in ("captured", "authorized")
+        ]
+        if not eligible:
+            return {"checked": 0, "reconciled": 0, "results": []}
+
+        # 3 batch DB queries instead of N+1 sequential queries
+        existing_pay_ids = {
+            t["razorpay_payment_id"]
+            async for t in db.transactions.find(
+                {"razorpay_payment_id": {"$type": "string", "$gt": ""}},
+                {"_id": 0, "razorpay_payment_id": 1},
+            )
+        }
+        cancelled_pay_ids = set()
+        cancelled_gw_oids = set()
+        orders_by_gw = {}
+        orders_by_id = {}
+        async for o in db.driver_payment_orders.find({"gateway": "razorpay"}, P):
+            if o.get("status") == "cancelled" or o.get("deleted_at"):
+                if o.get("razorpay_payment_id"):
+                    cancelled_pay_ids.add(o["razorpay_payment_id"])
+                if o.get("gateway_order_id"):
+                    cancelled_gw_oids.add(o["gateway_order_id"])
+            if o.get("gateway_order_id"):
+                orders_by_gw[o["gateway_order_id"]] = o
+            if o.get("id"):
+                orders_by_id[o["id"]] = o
+
+        all_drvs = await db.drivers.find({}, P).to_list(20000)
+        drv_by_id = {d["id"]: d for d in all_drvs if d.get("id")}
+        drv_by_code = {str(d["driver_code"]).strip().upper(): d for d in all_drvs if d.get("driver_code")}
+        drv_by_mobile = {}
+        for d in all_drvs:
+            digs = re.sub(r"\D+", "", str(d.get("mobile") or ""))
+            if len(digs) >= 10:
+                drv_by_mobile[digs[-10:]] = d
+
+        target_drv = drv_by_id.get(driver_id) if driver_id else None
+        target_code = str((target_drv or {}).get("driver_code") or "").strip().upper()
+        target_mob = re.sub(r"\D+", "", str((target_drv or {}).get("mobile") or ""))[-10:]
+
+        now_mono = _time.monotonic()
+        pending_items = []
+        for p in eligible:
+            pay_id = p["id"]
+            gw_oid = p.get("order_id")
+            if pay_id in existing_pay_ids:
+                continue
+            if pay_id in cancelled_pay_ids or (gw_oid and gw_oid in cancelled_gw_oids):
+                continue
+            exp_ts = _RZP_UNMATCHED_CACHE.get(pay_id)
+            if exp_ts and exp_ts > now_mono:
+                continue
+            if driver_id:
+                p_notes = p.get("notes") if isinstance(p.get("notes"), dict) else {}
+                p_digs = re.sub(r"\D+", "", str(p.get("contact") or ""))[-10:]
+                if p_notes.get("driver_id") and p_notes["driver_id"] != driver_id:
+                    continue
+                if p_notes.get("driver_code") and target_code and str(p_notes["driver_code"]).strip().upper() != target_code:
+                    continue
+                if p_digs and target_mob and p_digs != target_mob and not p_notes.get("driver_id") and not p_notes.get("driver_code"):
+                    if not (gw_oid and gw_oid in orders_by_gw and orders_by_gw[gw_oid].get("driver_id") == driver_id):
+                        continue
+            pending_items.append(p)
+
+        if not pending_items:
+            return {"checked": len(eligible), "reconciled": 0, "results": []}
+
+        # Fetch missing order notes in parallel only for payments that aren't resolved locally yet
+        sem = asyncio.Semaphore(8)
+
+        async def _resolve_order_notes(p):
+            gw_oid = p.get("order_id")
+            notes = dict(p.get("notes") or {}) if isinstance(p.get("notes"), dict) else {}
+            order = orders_by_gw.get(gw_oid) if gw_oid else None
+            if not order and notes.get("payment_id"):
+                order = orders_by_id.get(notes["payment_id"])
+            receipt_id = None
+            has_identity = bool(
+                order
+                or notes.get("driver_id")
+                or notes.get("driver_code")
+                or (re.sub(r"\D+", "", str(p.get("contact") or ""))[-10:] in drv_by_mobile)
+            )
+            if not has_identity and gw_oid:
+                async with sem:
+                    try:
+                        rzp_ord = await _rzp_call(rzp_client.order.fetch, gw_oid, timeout=5.0)
+                        if isinstance(rzp_ord, dict):
+                            receipt_id = rzp_ord.get("receipt")
+                            ord_notes = rzp_ord.get("notes") or {}
+                            if isinstance(ord_notes, dict):
+                                notes = {**ord_notes, **notes}
+                    except Exception as ord_exc:
+                        logger.info("Gateway sweep order.fetch skipped for %s: %s", gw_oid, ord_exc)
+                    if not order and (notes.get("payment_id") or receipt_id):
+                        cand_oid = notes.get("payment_id") or receipt_id
+                        order = orders_by_id.get(cand_oid)
+            return p, order, notes, receipt_id
+
+        resolved = await asyncio.gather(*(_resolve_order_notes(p) for p in pending_items))
+
+        reconciled = 0
+        results = []
+        for p, order, notes, receipt_id in resolved:
+            pay_id = p["id"]
+            gw_oid = p.get("order_id")
+            try:
+                if order and (order.get("status") == "cancelled" or order.get("deleted_at")):
+                    continue
+
+                drv = None
+                if order and order.get("driver_id"):
+                    drv = drv_by_id.get(order["driver_id"])
+                if not drv and notes.get("driver_id"):
+                    drv = drv_by_id.get(notes["driver_id"])
+                if not drv and notes.get("driver_code"):
+                    drv = drv_by_code.get(str(notes["driver_code"]).strip().upper())
+                if not drv and p.get("contact"):
+                    digits = re.sub(r"\D+", "", str(p["contact"]))
+                    if len(digits) >= 10:
+                        drv = drv_by_mobile.get(digits[-10:])
+                if not drv:
+                    _RZP_UNMATCHED_CACHE[pay_id] = _time.monotonic() + 300.0
+                    continue
+                if driver_id and drv["id"] != driver_id:
+                    continue
+
+                pst = (p.get("status") or "").lower()
+                if pst == "authorized":
+                    cap_amt = int(p.get("amount") or 0)
+                    if cap_amt > 0:
+                        try:
+                            await _rzp_call(rzp_client.payment.capture, pay_id, cap_amt, timeout=6.0)
+                            pst = "captured"
+                        except Exception as cap_exc:
+                            if "already" in str(cap_exc).lower():
+                                pst = "captured"
+                            else:
+                                logger.warning("Gateway sweep auto-capture skipped for %s: %s", pay_id, cap_exc)
+                                continue
+                    else:
+                        continue
+
+                if not order:
+                    amt_rs = round(float(p.get("amount") or 0) / 100.0, 2)
+                    raw_dates = [x.strip() for x in str(notes.get("dates") or "").split(",") if x.strip()]
+                    valid_dates = []
+                    for ds in raw_dates:
+                        try:
+                            date.fromisoformat(ds)
+                            valid_dates.append(ds)
+                        except ValueError:
+                            pass
+                    if not valid_dates:
+                        created_ts = p.get("created_at")
+                        if isinstance(created_ts, (int, float)) and created_ts > 0:
+                            valid_dates = [datetime.fromtimestamp(created_ts, IST).date().isoformat()]
                         else:
-                            logger.warning("Razorpay auto-capture skipped for %s/%s: %s", order["id"], auth_p.get("id"), cap_exc)
-            if captured:
-                drv = await db.drivers.find_one({"id": order["driver_id"]}, P)
-                if drv:
-                    fin = await _finalize_driver_payment(
-                        order,
-                        drv,
-                        captured.get("id") or f"RZP-{gw_oid}",
-                        "Razorpay",
-                        rzp_order_id=gw_oid,
-                    )
+                            valid_dates = [today_ist().isoformat()]
+                    per_d = round(amt_rs / max(len(valid_dates), 1), 2)
+                    covers_amts = {d: per_d for d in valid_dates}
+                    rec_oid = str(notes.get("payment_id") or receipt_id or f"DPO-RZP-{pay_id[-10:].upper()}").strip()
+                    if rec_oid in orders_by_id:
+                        rec_oid = f"DPO-RZP-{pay_id[-10:].upper()}"
+                    ptype_drv = drv.get("payment_type") or "rent"
+                    order = {
+                        "id": rec_oid,
+                        "driver_id": drv["id"],
+                        "kind": "commission" if ptype_drv == "commission" else ("salary" if ptype_drv == "salary" else "daily"),
+                        "amount": amt_rs,
+                        "amount_paise": int(p.get("amount") or 0),
+                        "payment_type": ptype_drv,
+                        "covers_dates": valid_dates,
+                        "covers_amounts": covers_amts,
+                        "gateway": "razorpay",
+                        "gateway_order_id": gw_oid,
+                        "status": "pending",
+                        "recovered_from_gateway": True,
+                        "created_at": now_iso(),
+                    }
+                    await db.driver_payment_orders.insert_one(dict(order))
+                    orders_by_id[rec_oid] = order
+
+                fin = await _finalize_driver_payment(order, drv, pay_id, "Razorpay", rzp_order_id=gw_oid)
+                if fin.get("txn_ids"):
                     reconciled += 1
                     results.append({
                         "payment_id": order["id"],
@@ -5255,10 +5561,10 @@ async def _reconcile_razorpay_orders(
                         "already": fin.get("already", False),
                         "res": fin,
                     })
-        except Exception as exc:
-            logger.warning("Reconcile Razorpay order %s (%s) failed: %s", order.get("id"), gw_oid, exc)
+            except Exception as exc:
+                logger.warning("Gateway sweep failed for payment %s: %s", pay_id, exc)
 
-    return {"checked": checked, "reconciled": reconciled, "results": results}
+        return {"checked": len(eligible), "reconciled": reconciled, "results": results}
 
 
 class DriverReconcileIn(BaseModel):
@@ -5269,6 +5575,14 @@ class DriverReconcileIn(BaseModel):
 async def driver_payments_reconcile(body: Optional[DriverReconcileIn] = None, drv=Depends(current_app_driver)):
     pid = body.payment_id if body else None
     rec = await _reconcile_razorpay_orders(driver_id=drv["id"], payment_id=pid, lookback_days=14, force=True)
+    if rec["reconciled"] == 0:
+        gw_rec = await _reconcile_razorpay_gateway_payments(lookback_days=14, driver_id=drv["id"], max_pages=1)
+        if gw_rec["reconciled"]:
+            rec = {
+                "checked": rec["checked"] + gw_rec["checked"],
+                "reconciled": gw_rec["reconciled"],
+                "results": rec["results"] + gw_rec["results"],
+            }
     order = None
     if pid:
         order = await db.driver_payment_orders.find_one({"id": pid, "driver_id": drv["id"]}, P)
@@ -5320,27 +5634,36 @@ async def admin_razorpay_reconcile(
     days: int = Query(14, ge=1, le=90),
     user=Depends(require("staff", "accounts", "admin")),
 ):
-    rec = await _reconcile_razorpay_orders(
-        driver_id=driver_id.strip() or None,
+    did = driver_id.strip() or None
+    rec1 = await _reconcile_razorpay_orders(
+        driver_id=did,
         lookback_days=days,
         force=True,
         max_orders=100,
     )
+    rec2 = await _reconcile_razorpay_gateway_payments(
+        lookback_days=days,
+        driver_id=did,
+        max_pages=2 if days <= 14 else 4,
+    )
+    combined = rec1["results"] + rec2["results"]
+    total_reconciled = rec1["reconciled"] + rec2["reconciled"]
+    total_checked = max(rec1["checked"], rec2["checked"]) if combined else (rec1["checked"] + rec2["checked"])
     summary = [
         {k: v for k, v in r.items() if k != "res"}
-        for r in rec["results"]
+        for r in combined
     ]
-    if rec["reconciled"]:
+    if total_reconciled:
         await audit(
             user,
             "Razorpay payments reconciled",
             "payment",
-            driver_id.strip() or "all",
+            did or "all",
             None,
-            f"Checked {rec['checked']} order(s), synced {rec['reconciled']} payment(s)",
-            driver_id.strip() or None,
+            f"Checked {total_checked} order(s)/payment(s), synced {total_reconciled} payment(s)",
+            did,
         )
-    return {"checked": rec["checked"], "reconciled": rec["reconciled"], "results": summary}
+    return {"checked": total_checked, "reconciled": total_reconciled, "results": summary}
 
 
 @api.get("/driver/files/{fid}")
@@ -5995,9 +6318,12 @@ async def periodic_razorpay_reconcile():
     await asyncio.sleep(20)
     while True:
         try:
-            res = await _reconcile_razorpay_orders(lookback_days=14, max_orders=50)
-            if res.get("reconciled"):
-                logger.info("Periodic Razorpay reconciler synced %s payment(s)", res["reconciled"])
+            r1 = await _reconcile_razorpay_orders(lookback_days=14, max_orders=50)
+            r2 = await _reconcile_razorpay_gateway_payments(lookback_days=14, max_pages=3)
+            tot = r1.get("reconciled", 0) + r2.get("reconciled", 0)
+            if tot:
+                logger.info("Periodic Razorpay reconciler synced %s payment(s) (orders=%s, gateway=%s)",
+                            tot, r1.get("reconciled", 0), r2.get("reconciled", 0))
         except asyncio.CancelledError:
             raise
         except Exception as exc:

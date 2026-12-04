@@ -50,6 +50,9 @@ export default function DriverHome() {
     setCalKey((k) => k + 1);
   };
 
+  const handleRefreshAllRef = useRef(handleRefreshAll);
+  handleRefreshAllRef.current = handleRefreshAll;
+
   const rentMandatory = (data?.account?.rent_due || 0) > 0 && data?.account?.status !== "blocked";
 
   // Wraps setPay so that closing a popup ("X") is remembered as a dismissal of
@@ -78,12 +81,21 @@ export default function DriverHome() {
     return () => clearTimeout(t);
   }, [data?.account?.today_date, refresh]);
 
-  // Re-read the account whenever the app comes back to the foreground (covers phone sleep / background tabs)
+  // Re-read both account and calendar whenever the app comes back to the foreground (covers GPay/PhonePe UPI app switching)
   useEffect(() => {
-    const onVis = () => { if (document.visibilityState === "visible") refresh(); };
+    const onVis = () => {
+      if (document.visibilityState === "visible") handleRefreshAllRef.current();
+    };
+    const onFocus = () => {
+      if (!document.hidden) handleRefreshAllRef.current();
+    };
     document.addEventListener("visibilitychange", onVis);
-    return () => document.removeEventListener("visibilitychange", onVis);
-  }, [refresh]);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
 
   // Auto-show deposit popup if unpaid
   useEffect(() => {
