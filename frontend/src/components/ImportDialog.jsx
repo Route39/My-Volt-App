@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { api, downloadBlob, errMsg } from "@/lib/api";
+import { loadDriverCodes } from "@/lib/driverCodes";
 import { FLEET_CITIES, normalizeCity } from "@/lib/format";
 
 const todayIso = () => new Date().toISOString().slice(0, 10);
@@ -214,6 +215,7 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
         parts.push(`${summary.assignments_created} assigned`);
       }
       toast.success(parts.length ? `Import complete: ${parts.join(" · ")}` : "Import completed");
+      loadDriverCodes(true);
       onImported?.();
       if (!summary.errors?.length) {
         onOpenChange(false);

@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { api, errMsg } from "@/lib/api";
 import { useUser } from "@/context/UserContext";
+import { loadDriverCodes } from "@/lib/driverCodes";
 import { VehicleSelect, useVehicles, invalidateVehiclesCache } from "@/components/Vehicles";
 import { fmtDate, fmtDateTime, inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
 
@@ -136,6 +137,7 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
       if (driver) await api.put(`/drivers/${driver.id}`, body);
       else await api.post("/drivers", body);
       invalidateVehiclesCache();
+      loadDriverCodes(true);
       toast.success(driver ? "Driver updated" : "Driver added");
       onOpenChange(false);
       onSaved();
@@ -157,15 +159,21 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
           <div className="grid gap-3.5 sm:grid-cols-2">
             {driver ? (
               <F label="DRIVER ID">
-                <Input value={f.driver_code} onChange={set("driver_code")} className="font-mono uppercase" data-testid="driver-form-code-edit" />
+                <Input
+                  value={f.driver_code}
+                  onChange={set("driver_code")}
+                  placeholder="e.g. DR0001"
+                  className="font-mono uppercase"
+                  data-testid="driver-form-code-edit"
+                />
               </F>
             ) : (
               <F label="DRIVER ID">
                 <Input
                   value={f.driver_code}
                   onChange={set("driver_code")}
-                  placeholder="e.g. BLR-D-001 (auto if empty)"
-                  className="font-mono"
+                  placeholder="e.g. DR0001 (auto if empty)"
+                  className="font-mono uppercase"
                   data-testid="driver-form-code"
                 />
               </F>

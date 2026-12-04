@@ -20,7 +20,7 @@ load_dotenv(ROOT_DIR / '.env')
 from fastapi import FastAPI, APIRouter, Query, Header, HTTPException, UploadFile, File, Depends, Response, Form, Request
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
-from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument, UpdateOne
+from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument, UpdateOne, UpdateMany
 from pydantic import BaseModel, Field, field_validator
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
@@ -796,7 +796,7 @@ async def get_driver(did: str, user=Depends(current_user)):
     return await enrich_driver(drv)
 
 
-DRIVER_CODE_RX = re.compile(r"^[A-Z0-9]{2,12}-[A-Z0-9-]{1,20}$")
+DRIVER_CODE_RX = re.compile(r"^[A-Z0-9][A-Z0-9/_-]{1,29}$")
 STD_DRIVER_CODE_RX = re.compile(r"^[A-Z]{2,5}-D-\d{3,}$")
 
 
@@ -854,8 +854,8 @@ async def create_driver(body: DriverCreate, user=Depends(require("staff", "accou
         await check_assignable(body.current_vehicle_id, None)
     code = (body.driver_code or "").strip().upper()
     if code:
-        if not STD_DRIVER_CODE_RX.match(code):
-            raise HTTPException(400, "Driver ID must look like BLR-D-001")
+        if not DRIVER_CODE_RX.match(code):
+            raise HTTPException(400, "Driver ID must be 2–30 characters (letters, numbers, -, _, / — e.g. DR0001)")
         if await db.drivers.find_one({"driver_code": code}):
             raise HTTPException(409, f"Driver ID {code} is already used")
     else:
@@ -967,8 +967,8 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
 
     code = (new.pop("driver_code", None) or "").strip().upper()
     if code and code != old.get("driver_code"):
-        if not STD_DRIVER_CODE_RX.match(code):
-            raise HTTPException(400, "Driver ID must look like BLR-D-001")
+        if not DRIVER_CODE_RX.match(code):
+            raise HTTPException(400, "Driver ID must be 2–30 characters (letters, numbers, -, _, / — e.g. DR0001)")
         clash = await db.drivers.find_one({"driver_code": code, "id": {"$ne": did}})
         if clash:
             raise HTTPException(409, f"Driver ID {code} is already used by {clash.get('name')}")
@@ -1401,6 +1401,7 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
     veh_patch_by_id = {}
     new_drivers_by_id = {}
     drv_patch_by_id = {}
+    renamed_driver_codes = []
     unassign_driver_ids = set()
     close_assign_driver_ids = set()
     new_assignments = []
@@ -1633,6 +1634,14 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
                     if body.mode == "drivers" and not veh_doc and not drv_doc.get("current_vehicle_id"):
                         if reg_clean:
                             upd_d["vehicle_no"] = reg_clean
+                    if code_in and DRIVER_CODE_RX.match(code_in) and code_in != drv_doc.get("driver_code") and code_in not in drv_by_code:
+                        old_code = drv_doc.get("driver_code")
+                        if old_code and (drv_by_code.get(old_code) or {}).get("id") == did:
+                            drv_by_code.pop(old_code, None)
+                        upd_d["driver_code"] = code_in
+                        drv_by_code[code_in] = drv_doc
+                        if did not in new_drivers_by_id:
+                            renamed_driver_codes.append((did, code_in))
                     drv_doc.update(upd_d)
                     if did not in new_drivers_by_id:
                         drv_patch_by_id.setdefault(did, {}).update(upd_d)
@@ -1668,6 +1677,11 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
     if drv_patch_by_id:
         await db.drivers.bulk_write(
             [UpdateOne({"id": did}, {"$set": p}) for did, p in drv_patch_by_id.items()],
+            ordered=False,
+        )
+    if renamed_driver_codes:
+        await db.transactions.bulk_write(
+            [UpdateMany({"driver_id": did}, {"$set": {"driver_code": new_c}}) for did, new_c in renamed_driver_codes],
             ordered=False,
         )
     if close_assign_driver_ids:

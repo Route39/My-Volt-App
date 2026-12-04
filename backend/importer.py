@@ -266,7 +266,7 @@ HEADER_ALIASES = {
 
 REG_RX = re.compile(r"\b([A-Z]{2})[\s-]*(\d{1,2})[\s-]*([A-Z]{1,3})[\s-]*(\d{3,4})\b", re.IGNORECASE)
 MOBILE_RX = re.compile(r"(?:\+?91[\s-]*)?\b([6-9]\d{9})\b")
-DRIVER_CODE_RX = re.compile(r"\b([A-Z0-9]{2,10}-[A-Z0-9-]{2,15})\b", re.IGNORECASE)
+DRIVER_CODE_RX = re.compile(r"\b((?:[A-Z]{2,5}-D-\d{2,})|(?:[A-Z]{2,6}\d{3,})|(?:[A-Z0-9]{2,10}-[A-Z0-9-]{2,15}))\b", re.IGNORECASE)
 DATE_RX = re.compile(
     r"\b(\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4})\b",
     re.IGNORECASE,
@@ -525,7 +525,7 @@ def _row_from_mapping(
     item["handover_date"] = clean_date(raw.get("handover_date"), joining) if not _is_blank(raw.get("handover_date")) else ""
     item["rent_start_date"] = clean_date(raw.get("rent_start_date"), joining) if not _is_blank(raw.get("rent_start_date")) else ""
     code_raw = re.sub(r"\s*-\s*", "-", str(raw.get("driver_code") or "").strip().upper())
-    item["driver_code"] = code_raw if re.match(r"^[A-Z0-9]{2,12}-[A-Z0-9-]{1,20}$", code_raw) else ""
+    item["driver_code"] = code_raw if re.match(r"^[A-Z0-9][A-Z0-9/_-]{1,29}$", code_raw) else ""
     item["reg_no"] = reg_no
     item["vehicle_id"] = str(raw.get("vehicle_id") or "").strip().upper()
     item["vehicle_type"] = "" if _is_blank(raw.get("vehicle_type")) else str(raw.get("vehicle_type")).strip()
@@ -825,7 +825,7 @@ def _parse_kv_blocks(text: str, today_str: str) -> List[Dict[str, Any]]:
         item["status"] = clean_status(raw.get("status"), kind="driver" if item["name"] else "vehicle")
         item["details"] = str(raw.get("details") or "").strip()
         code_raw = str(raw.get("driver_code") or "").strip().upper()
-        item["driver_code"] = code_raw if re.match(r"^[A-Z]{3}-D-\d{3,}$", code_raw) else ""
+        item["driver_code"] = code_raw if re.match(r"^[A-Z0-9][A-Z0-9/_-]{1,29}$", code_raw) else ""
         if item["name"] or item["reg_no"]:
             out.append(item)
     return out
