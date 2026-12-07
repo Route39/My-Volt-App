@@ -21,6 +21,7 @@ from fastapi import FastAPI, APIRouter, Query, Header, HTTPException, UploadFile
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument, UpdateOne, UpdateMany
+from pymongo.errors import DuplicateKeyError
 from pydantic import BaseModel, Field, field_validator
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
@@ -69,6 +70,12 @@ INDEXES: dict[str, list[IndexModel]] = {
         IndexModel([("driver_id", ASCENDING), ("payment_date", ASCENDING)], name="driver_date"),
         IndexModel([("status", ASCENDING), ("submitted_at", DESCENDING)], name="status_submitted"),
         IndexModel([("utr", ASCENDING)], name="utr"),
+        IndexModel(
+            [("utr_key", ASCENDING)],
+            name="utr_key_unique",
+            unique=True,
+            partialFilterExpression={"utr_key": {"$type": "string", "$gt": ""}},
+        ),
         IndexModel([("payment_date", ASCENDING)], name="payment_date"),
         IndexModel([("city", ASCENDING)], name="txn_city"),
         IndexModel([("city", ASCENDING), ("payment_date", ASCENDING)], name="txn_city_date"),
@@ -101,6 +108,10 @@ INDEXES: dict[str, list[IndexModel]] = {
 
 
 async def ensure_indexes() -> None:
+    try:
+        await migrate_utr_keys()
+    except Exception as exc:
+        logger.error("migrate_utr_keys failed: %s", exc)
     for collection, models in INDEXES.items():
         for model in models:
             try:
@@ -1935,6 +1946,115 @@ def _utr_key(u: Optional[str]) -> str:
     return re.sub(r"[^A-Z0-9]", "", (u or "").strip().upper())
 
 
+def _active_utr_key(u: Optional[str]) -> Optional[str]:
+    k = _utr_key(u)
+    return k if len(k) >= 6 else None
+
+
+def _utr_regex(k: str) -> dict:
+    return {"$regex": r"^\s*" + r"[\s\-]*".join(re.escape(ch) for ch in k) + r"\s*$", "$options": "i"}
+
+
+async def _promote_sole_duplicate_utr(utr: Optional[str]) -> None:
+    """When one side of a historical duplicate pair is rejected/deleted, restore utr_key on the sole survivor."""
+    k = _active_utr_key(utr)
+    if not k:
+        return
+    docs = await db.transactions.find(
+        {"status": {"$ne": "rejected"}, "$or": [{"utr_key": k}, {"utr": _utr_regex(k)}]},
+        {"_id": 0, "id": 1, "utr_key": 1, "duplicate_utr_flag": 1, "duplicate_of_txn_id": 1},
+    ).to_list(5)
+    if len(docs) == 1:
+        doc = docs[0]
+        if doc.get("utr_key") != k or doc.get("duplicate_utr_flag") or doc.get("duplicate_of_txn_id"):
+            try:
+                await db.transactions.update_one(
+                    {"id": doc["id"]},
+                    {"$set": {"utr_key": k}, "$unset": {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
+                )
+            except DuplicateKeyError:
+                pass
+
+
+async def migrate_utr_keys() -> None:
+    """Backfill normalized utr_key on active transactions and flag any pre-existing historical duplicates safely."""
+    await db.transactions.update_many(
+        {
+            "status": "rejected",
+            "$or": [
+                {"utr_key": {"$exists": True}},
+                {"duplicate_utr_flag": {"$exists": True}},
+                {"duplicate_of_txn_id": {"$exists": True}},
+            ],
+        },
+        {"$unset": {"utr_key": "", "duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
+    )
+    docs = await db.transactions.find(
+        {"status": {"$ne": "rejected"}},
+        {"_id": 0, "id": 1, "utr": 1, "utr_key": 1, "status": 1, "source": 1, "file_id": 1,
+         "submitted_at": 1, "duplicate_utr_flag": 1, "duplicate_of_txn_id": 1},
+    ).to_list(500000)
+
+    by_k: dict[str, list[dict]] = {}
+    clear_ops = []
+    set_ops = []
+    for t in docs:
+        k = _active_utr_key(t.get("utr"))
+        if not k:
+            if "utr_key" in t or t.get("duplicate_utr_flag") or t.get("duplicate_of_txn_id"):
+                clear_ops.append(
+                    UpdateOne(
+                        {"id": t["id"]},
+                        {"$unset": {"utr_key": "", "duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
+                    )
+                )
+            continue
+        by_k.setdefault(k, []).append(t)
+
+    for k, grp in by_k.items():
+        if len(grp) == 1:
+            t = grp[0]
+            if t.get("utr_key") != k or t.get("duplicate_utr_flag") or t.get("duplicate_of_txn_id"):
+                set_ops.append(
+                    UpdateOne(
+                        {"id": t["id"]},
+                        {"$set": {"utr_key": k}, "$unset": {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
+                    )
+                )
+            continue
+        grp.sort(key=lambda x: (
+            0 if x.get("status") == "approved" else 1,
+            0 if x.get("source") == "driver_app" else 1,
+            0 if x.get("file_id") else 1,
+            x.get("submitted_at") or "",
+            x.get("id") or "",
+        ))
+        canon = grp[0]
+        for dup in grp[1:]:
+            if "utr_key" in dup or not dup.get("duplicate_utr_flag") or dup.get("duplicate_of_txn_id") != canon["id"]:
+                clear_ops.append(
+                    UpdateOne(
+                        {"id": dup["id"]},
+                        {
+                            "$unset": {"utr_key": ""},
+                            "$set": {"duplicate_utr_flag": True, "duplicate_of_txn_id": canon["id"]},
+                        },
+                    )
+                )
+        if canon.get("utr_key") != k or canon.get("duplicate_utr_flag") or canon.get("duplicate_of_txn_id"):
+            set_ops.append(
+                UpdateOne(
+                    {"id": canon["id"]},
+                    {"$set": {"utr_key": k}, "$unset": {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
+                )
+            )
+
+    if clear_ops:
+        await db.transactions.bulk_write(clear_ops, ordered=True)
+    if set_ops:
+        await db.transactions.bulk_write(set_ops, ordered=True)
+
+
 async def find_duplicate_utr(utr: str, exclude_id: Optional[str] = None):
     k = _utr_key(utr)
     if not k:
@@ -1942,11 +2062,14 @@ async def find_duplicate_utr(utr: str, exclude_id: Optional[str] = None):
     q: dict[str, Any] = {"status": {"$ne": "rejected"}}
     if exclude_id:
         q["id"] = {"$ne": exclude_id}
+    if len(k) >= 6:
+        by_key = await db.transactions.find_one({**q, "utr_key": k}, P)
+        if by_key:
+            return by_key
     exact = await db.transactions.find_one({**q, "utr": utr.strip().upper()}, P)
     if exact:
         return exact
-    rx = {"$regex": r"^\s*" + r"[\s\-]*".join(re.escape(ch) for ch in k) + r"\s*$", "$options": "i"}
-    return await db.transactions.find_one({**q, "utr": rx}, P)
+    return await db.transactions.find_one({**q, "utr": _utr_regex(k)}, P)
 
 
 def _dup_utr_msg(utr: str, dup: dict) -> str:
@@ -2452,6 +2575,11 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
                 errors.append(f"Row {r['row_num']}: Vehicle {r['vehicle_id']} not found")
                 continue
             utr_store = r["utr"]
+            if utr_store and _active_utr_key(utr_store):
+                dup = await find_duplicate_utr(utr_store)
+                if dup:
+                    errors.append(f"Row {r['row_num']} ({ds} · {r['driver_code']}): {_dup_utr_msg(utr_store, dup)}")
+                    continue
             txn_count += 1
             ts_now = now_iso()
             txn = {
@@ -2465,6 +2593,7 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
                 "payment_date": ds,
                 "amount": float(r["amount"]),
                 "utr": utr_store,
+                **({"utr_key": _active_utr_key(utr_store)} if _active_utr_key(utr_store) else {}),
                 "method": r["method"],
                 "file_id": None,
                 "remarks": r["remarks"] or ("EV Issue · Replacement vehicle given" if act == "ev_issue_replacement" else ("Historical entry (Oct/Nov)" if is_legacy else "Bulk Excel upload")),
@@ -2486,7 +2615,12 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
                 await db.drivers.update_one({"id": drv["id"]}, {"$unset": {f"day_statuses.{ds}": ""}, "$pull": {"rent_free_dates": ds}})
             while await db.transactions.find_one({"id": txn["id"]}):
                 txn["id"] = f"TXN-{uuid.uuid4().hex[:6].upper()}"
-            await db.transactions.insert_one(txn)
+            try:
+                await db.transactions.insert_one(txn)
+            except DuplicateKeyError:
+                dup = await find_duplicate_utr(utr_store)
+                errors.append(f"Row {r['row_num']} ({ds} · {r['driver_code']}): {_dup_utr_msg(utr_store, dup) if dup else f'Duplicate UTR {utr_store}'}")
+                continue
             await audit(
                 user,
                 "Transaction submitted (Excel)",
@@ -2770,6 +2904,10 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
         raise HTTPException(409, "A rejected payment exists for this date. Use 'Correct & Resubmit' instead.")
     if is_legacy:
         utr = (body.utr or "").strip().upper()
+        if _active_utr_key(utr):
+            dup = await find_duplicate_utr(utr)
+            if dup:
+                raise HTTPException(409, _dup_utr_msg(utr, dup))
         if body.file_id and not await db.files.find_one({"id": body.file_id, "is_deleted": False}):
             raise HTTPException(400, "Screenshot not found, please upload again")
     else:
@@ -2792,13 +2930,16 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
             due = round(body.earnings * (0.5 if ptype == "commission" else 1.0), 2)
     count = await db.transactions.count_documents({})
     ts_now = now_iso()
+    uk = _active_utr_key(utr)
     txn = {
         "id": f"TXN-{100001 + count + uuid.uuid4().int % 1000}", "driver_id": drv["id"], "driver_name": drv["name"],
         "driver_code": drv.get("driver_code"),
         "vehicle_id": veh["vehicle_id"] if veh else None,
         "vehicle_no": veh["reg_no"] if veh else (drv.get("vehicle_no") or ""),
         "city": drv["city"], "payment_date": body.payment_date,
-        "amount": body.amount, "utr": utr, "method": body.method, "file_id": body.file_id,
+        "amount": body.amount, "utr": utr,
+        **({"utr_key": uk} if uk else {}),
+        "method": body.method, "file_id": body.file_id,
         "remarks": body.remarks.strip() or ("Historical entry (Oct/Nov)" if is_legacy else ""),
         "is_split": body.is_split, "status": "pending",
         "payment_type": ptype, "earnings": body.earnings if (ptype != "rent" and body.earnings) else None, "due_amount": due,
@@ -2811,7 +2952,11 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
     }
     while await db.transactions.find_one({"id": txn["id"]}):
         txn["id"] = f"TXN-{uuid.uuid4().hex[:6].upper()}"
-    await db.transactions.insert_one(txn)
+    try:
+        await db.transactions.insert_one(txn)
+    except DuplicateKeyError:
+        dup = await find_duplicate_utr(utr)
+        raise HTTPException(409, _dup_utr_msg(utr, dup) if dup else f"Duplicate UTR {utr} — already used in another payment")
     if due is not None:
         await db.drivers.update_one({"id": drv["id"]}, {"$set": {f"day_expected.{body.payment_date}": due}})
     await audit(user, "Transaction submitted", "transaction", txn["id"], None,
@@ -2912,7 +3057,18 @@ async def approve_txn(tid: str, user=Depends(require("accounts", "admin"))):
     if dup:
         raise HTTPException(409, _dup_utr_msg(t["utr"], dup))
     upd = {"status": "approved", "verified_by": user["id"], "verified_by_name": user["name"], "verified_at": now_iso()}
-    if not await db.transactions.find_one_and_update({"id": tid, "status": "pending"}, {"$set": upd}):
+    uk = _active_utr_key(t.get("utr"))
+    if uk:
+        upd["utr_key"] = uk
+    try:
+        done = await db.transactions.find_one_and_update(
+            {"id": tid, "status": "pending"},
+            {"$set": upd, "$unset": {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
+        )
+    except DuplicateKeyError:
+        dup2 = await find_duplicate_utr(t["utr"], exclude_id=tid)
+        raise HTTPException(409, _dup_utr_msg(t["utr"], dup2) if dup2 else f"Duplicate UTR {t['utr']}")
+    if not done:
         raise HTTPException(409, "This payment was already processed by someone else")
     await audit(user, "Transaction approved", "transaction", tid, "pending", "approved", t["driver_id"])
     return await get_txn(tid, user)
@@ -2928,10 +3084,18 @@ async def reject_txn(tid: str, body: RejectIn, user=Depends(require("accounts", 
     reason = body.remarks.strip()
     upd = {"status": "rejected", "verified_by": user["id"], "verified_by_name": user["name"],
            "verified_at": now_iso(), "rejection_reason": reason}
-    done = await db.transactions.find_one_and_update({"id": tid, "status": "pending"}, {"$set": upd, "$push": {"rejection_history": {
-        "reason": reason, "by": user["name"], "at": upd["verified_at"], "amount": t["amount"], "utr": t["utr"]}}})
+    done = await db.transactions.find_one_and_update(
+        {"id": tid, "status": "pending"},
+        {
+            "$set": upd,
+            "$unset": {"utr_key": "", "duplicate_utr_flag": "", "duplicate_of_txn_id": ""},
+            "$push": {"rejection_history": {
+                "reason": reason, "by": user["name"], "at": upd["verified_at"], "amount": t["amount"], "utr": t["utr"]}},
+        },
+    )
     if not done:
         raise HTTPException(409, "This payment was already processed by someone else")
+    await _promote_sole_duplicate_utr(t.get("utr"))
     if t.get("payment_type") in ("commission", "salary"):
         still = await db.transactions.find_one({"driver_id": t["driver_id"], "payment_date": t["payment_date"], "id": {"$ne": tid},
                                                 "status": {"$ne": "rejected"}, "payment_type": {"$in": ["commission", "salary"]}})
@@ -3033,12 +3197,26 @@ async def resubmit_txn(tid: str, body: TxnEdit, user=Depends(require("staff", "a
         raise HTTPException(400, "Only rejected payments can be corrected and resubmitted")
     if user["role"] == "staff" and t["submitted_by"] != user["id"]:
         raise HTTPException(403, "Only the staff member who entered this payment can resubmit it")
+    old_utr = t.get("utr")
     changes = await apply_edit(t, body, user, "")
     changes.update({"status": "pending", "verified_by": None, "verified_by_name": None, "verified_at": None,
                     "version": t.get("version", 1) + 1, "resubmitted_at": now_iso(), "last_modified_by": user["id"]})
     if "amount" in changes:
         changes["amount_modified_by"] = user["id"]
-    await db.transactions.update_one({"id": tid}, {"$set": changes})
+    new_utr_val = changes.get("utr", old_utr)
+    uk = _active_utr_key(new_utr_val)
+    unset_map = {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}
+    if uk:
+        changes["utr_key"] = uk
+    else:
+        unset_map["utr_key"] = ""
+    try:
+        await db.transactions.update_one({"id": tid}, {"$set": changes, "$unset": unset_map})
+    except DuplicateKeyError:
+        dup = await find_duplicate_utr(new_utr_val or "", exclude_id=tid)
+        raise HTTPException(409, _dup_utr_msg(new_utr_val or "", dup) if dup else f"Duplicate UTR {new_utr_val}")
+    if "utr" in changes:
+        await _promote_sole_duplicate_utr(old_utr)
     await audit(user, "Transaction resubmitted", "transaction", tid, "rejected", "pending", t["driver_id"])
     return await get_txn(tid, user)
 
@@ -3046,14 +3224,28 @@ async def resubmit_txn(tid: str, body: TxnEdit, user=Depends(require("staff", "a
 @api.put("/transactions/{tid}/edit")
 async def edit_txn(tid: str, body: TxnEdit, user=Depends(require("staff", "accounts", "admin"))):
     t = await get_txn_or_404(tid)
+    old_utr = t.get("utr")
     changes = await apply_edit(t, body, user, " (edit)")
     if not changes:
         return await get_txn(tid, user)
     fields = list(changes.keys())
     changes.update({"version": t.get("version", 1) + 1, "edited_by": user["id"],
                     "edited_by_name": user["name"], "edited_at": now_iso()})
-    await db.transactions.update_one({"id": tid}, {"$set": changes, "$push": {"corrections": {
-        "reason": body.reason.strip() or f"Edited by {user['role']}", "by": user["name"], "at": now_iso(), "fields": fields}}})
+    new_utr_val = changes.get("utr", old_utr)
+    uk = _active_utr_key(new_utr_val) if t.get("status") != "rejected" else None
+    unset_map = {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}
+    if uk:
+        changes["utr_key"] = uk
+    else:
+        unset_map["utr_key"] = ""
+    try:
+        await db.transactions.update_one({"id": tid}, {"$set": changes, "$unset": unset_map, "$push": {"corrections": {
+            "reason": body.reason.strip() or f"Edited by {user['role']}", "by": user["name"], "at": now_iso(), "fields": fields}}})
+    except DuplicateKeyError:
+        dup = await find_duplicate_utr(new_utr_val or "", exclude_id=tid)
+        raise HTTPException(409, _dup_utr_msg(new_utr_val or "", dup) if dup else f"Duplicate UTR {new_utr_val}")
+    if "utr" in changes:
+        await _promote_sole_duplicate_utr(old_utr)
     await audit(user, "Transaction edited", "transaction", tid, ", ".join(fields), t["status"], t["driver_id"])
     return await get_txn(tid, user)
 
@@ -3064,6 +3256,7 @@ async def delete_txn(tid: str, user=Depends(require("staff", "accounts", "admin"
     amt = t.get("amount", 0)
     driver_id = t.get("driver_id")
     await db.transactions.delete_one({"id": tid})
+    await _promote_sole_duplicate_utr(t.get("utr"))
     await db.notifications.delete_many({"txn_id": tid})
     if t.get("app_payment_id"):
         await db.driver_payment_orders.update_one(
@@ -3087,15 +3280,21 @@ async def update_txn_utr(tid: str, body: UtrUpdateIn, user=Depends(require("staf
             raise HTTPException(409, _dup_utr_msg(new_utr, dup))
         old_utr = t.get("utr")
         reason_str = (body.reason or "").strip() or "UTR updated by Accounts"
+        uk = _active_utr_key(new_utr) if t.get("status") != "rejected" else None
         update_fields = {
             "utr": new_utr,
+            **({"utr_key": uk} if uk else {}),
             "utr_updated_by": user["id"],
             "utr_updated_by_name": user["name"],
             "utr_updated_at": now_iso(),
             "utr_only_update": True,
         }
+        unset_fields = {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}
+        if not uk:
+            unset_fields["utr_key"] = ""
         update_op = {
             "$set": update_fields,
+            "$unset": unset_fields,
             "$push": {
                 "corrections": {
                     "reason": reason_str,
@@ -3107,9 +3306,14 @@ async def update_txn_utr(tid: str, body: UtrUpdateIn, user=Depends(require("staf
             }
         }
         if t.get("last_modified_by") == user["id"] and not any("prev_amount" in c for c in (t.get("corrections") or [])):
-            update_op["$unset"] = {"last_modified_by": ""}
+            update_op["$unset"]["last_modified_by"] = ""
 
-        await db.transactions.update_one({"id": tid}, update_op)
+        try:
+            await db.transactions.update_one({"id": tid}, update_op)
+        except DuplicateKeyError:
+            dup2 = await find_duplicate_utr(new_utr, exclude_id=tid)
+            raise HTTPException(409, _dup_utr_msg(new_utr, dup2) if dup2 else f"Duplicate UTR {new_utr}")
+        await _promote_sole_duplicate_utr(old_utr)
         await audit(user, "UTR updated", "transaction", tid, old_utr, new_utr, t["driver_id"])
     return await get_txn(tid, user)
 
@@ -3121,6 +3325,7 @@ async def correct_txn(tid: str, body: TxnEdit, user=Depends(require("accounts", 
         raise HTTPException(400, "A correction reason is required (min 5 characters)")
     if t["status"] == "rejected":
         raise HTTPException(400, "Use resubmit for rejected payments")
+    old_utr = t.get("utr")
     changes = await apply_edit(t, body, user, " (admin correction)")
     if not changes:
         raise HTTPException(400, "No changes to correct")
@@ -3129,12 +3334,66 @@ async def correct_txn(tid: str, body: TxnEdit, user=Depends(require("accounts", 
                     "version": t.get("version", 1) + 1, "last_modified_by": user["id"]})
     if "amount" in changes:
         changes["amount_modified_by"] = user["id"]
-    await db.transactions.update_one({"id": tid}, {"$set": changes, "$push": {"corrections": {
-        "reason": body.reason.strip(), "by": user["name"], "at": now_iso(), "prev_status": prev_status,
-        "prev_amount": t["amount"], "prev_utr": t["utr"]}}})
+    new_utr_val = changes.get("utr", old_utr)
+    uk = _active_utr_key(new_utr_val)
+    unset_map = {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}
+    if uk:
+        changes["utr_key"] = uk
+    else:
+        unset_map["utr_key"] = ""
+    try:
+        await db.transactions.update_one({"id": tid}, {"$set": changes, "$unset": unset_map, "$push": {"corrections": {
+            "reason": body.reason.strip(), "by": user["name"], "at": now_iso(), "prev_status": prev_status,
+            "prev_amount": t["amount"], "prev_utr": t["utr"]}}})
+    except DuplicateKeyError:
+        dup = await find_duplicate_utr(new_utr_val or "", exclude_id=tid)
+        raise HTTPException(409, _dup_utr_msg(new_utr_val or "", dup) if dup else f"Duplicate UTR {new_utr_val}")
+    if "utr" in changes:
+        await _promote_sole_duplicate_utr(old_utr)
     await audit(user, "Correction authorised", "transaction", tid, prev_status,
                 f"pending re-verification · reason: {body.reason.strip()}", t["driver_id"])
     return await get_txn(tid, user)
+
+
+@api.get("/admin/transactions/duplicates")
+async def list_duplicate_utrs(user=Depends(require("accounts", "admin"))):
+    txns = await db.transactions.find(
+        {"status": {"$ne": "rejected"}, "utr": {"$type": "string", "$gt": ""}},
+        P,
+    ).sort("submitted_at", 1).to_list(200000)
+    by_k: dict[str, list[dict]] = {}
+    for t in txns:
+        k = _active_utr_key(t.get("utr"))
+        if k:
+            by_k.setdefault(k, []).append(t)
+    groups = [
+        {
+            "utr_key": k,
+            "utr": grp[0].get("utr"),
+            "count": len(grp),
+            "txns": [
+                {
+                    "id": x["id"],
+                    "driver_id": x.get("driver_id"),
+                    "driver_code": x.get("driver_code"),
+                    "driver_name": x.get("driver_name"),
+                    "payment_date": x.get("payment_date"),
+                    "amount": x.get("amount"),
+                    "method": x.get("method"),
+                    "status": x.get("status"),
+                    "source": x.get("source"),
+                    "submitted_by_name": x.get("submitted_by_name"),
+                    "submitted_at": x.get("submitted_at"),
+                    "duplicate_utr_flag": bool(x.get("duplicate_utr_flag")),
+                }
+                for x in grp
+            ],
+        }
+        for k, grp in by_k.items()
+        if len(grp) > 1
+    ]
+    groups.sort(key=lambda g: g["count"], reverse=True)
+    return {"count": len(groups), "groups": groups}
 
 
 @api.get("/accounts/summary")
@@ -4426,8 +4685,13 @@ async def driver_submit_reject_proof(
         try:
             scan_res = await asyncio.wait_for(asyncio.to_thread(_scan_payment_screenshot_sync, raw, ext), timeout=15)
             cand = (scan_res or {}).get("utr") or ""
-            if len(_utr_key(cand)) >= 6 and not await find_duplicate_utr(cand):
+            if len(_utr_key(cand)) >= 6:
+                dup_ocr = await find_duplicate_utr(cand)
+                if dup_ocr:
+                    raise HTTPException(409, _dup_utr_msg(cand.strip().upper(), dup_ocr))
                 extracted_utr = cand.strip().upper()
+        except HTTPException:
+            raise
         except Exception:
             extracted_utr = ""
         clean_utr = extracted_utr or f"PROOF-{uuid.uuid4().hex[:8].upper()}"
@@ -4441,6 +4705,7 @@ async def driver_submit_reject_proof(
     note = (remarks or "").strip()
     full_remarks = f"Resubmitted payment screenshot for rejected {rejected_txn['id']}" + (f" · {note}" if note else "")
 
+    uk_proof = _active_utr_key(clean_utr)
     txn = {
         "id": txn_id,
         "driver_id": drv["id"],
@@ -4452,6 +4717,7 @@ async def driver_submit_reject_proof(
         "payment_date": pd_str,
         "amount": final_amount,
         "utr": clean_utr,
+        **({"utr_key": uk_proof} if uk_proof else {}),
         "method": "Payment Proof Screenshot",
         "file_id": fid,
         "remarks": full_remarks,
@@ -4473,7 +4739,11 @@ async def driver_submit_reject_proof(
         "corrections": [],
         "version": 1,
     }
-    await db.transactions.insert_one(txn)
+    try:
+        await db.transactions.insert_one(txn)
+    except DuplicateKeyError:
+        dup_r = await find_duplicate_utr(clean_utr)
+        raise HTTPException(409, _dup_utr_msg(clean_utr, dup_r) if dup_r else f"Duplicate UTR {clean_utr} already exists")
     await audit(
         DRIVER_APP_USER,
         "Rejected payment proof submitted",
@@ -4786,6 +5056,112 @@ def _generate_razorpay_receipt_png(
     return buf.getvalue()
 
 
+async def _generate_and_store_rzp_receipt(
+    drv: dict,
+    veh: Optional[dict],
+    pay_date: str,
+    amt: float,
+    utr_val: str,
+    gateway_txn_id: str,
+    rzp_order_id: Optional[str],
+    paid_at: str,
+    rzp_sub_method: Optional[str],
+    rzp_vpa: Optional[str],
+    order_ptype: str,
+) -> Optional[str]:
+    try:
+        png_bytes = await asyncio.to_thread(
+            _generate_razorpay_receipt_png,
+            drv, veh, pay_date, amt, utr_val, gateway_txn_id,
+            rzp_order_id, paid_at, rzp_sub_method, rzp_vpa,
+            order_ptype, drv.get("commission_pct"),
+        )
+        storage_path = f"{APP_NAME}/screenshots/razorpay/{drv['id']}/{uuid.uuid4()}.png"
+        put_res = await asyncio.to_thread(storage.put_object, storage_path, png_bytes, "image/png")
+        fid = str(uuid.uuid4())
+        await db.files.insert_one({
+            "id": fid,
+            "storage_path": put_res["path"],
+            "content_type": "image/png",
+            "original_filename": f"razorpay_{pay_date}_{utr_val}.png",
+            "size": len(png_bytes),
+            "uploaded_by": RAZORPAY_VERIFIER["id"],
+            "owner_driver_id": drv["id"],
+            "sha256": hashlib.sha256(png_bytes).hexdigest(),
+            "is_deleted": False,
+            "created_at": paid_at,
+        })
+        return fid
+    except Exception as exc:
+        logger.error("Failed to generate Razorpay receipt image for %s: %s", drv.get("id"), exc)
+        return None
+
+
+async def _resolve_razorpay_duplicate_utr(
+    dup: dict,
+    drv: dict,
+    pay_date: str,
+    amt: float,
+    utr_val: str,
+    exact_utr: str,
+    gateway_txn_id: str,
+    rzp_order_id: Optional[str],
+    paid_at: str,
+    rzp_sub_method: Optional[str],
+    rzp_vpa: Optional[str],
+    order_ptype: str,
+    veh: Optional[dict],
+    order_id: str,
+    platform_screenshots: dict,
+) -> tuple[str, str, Optional[str], float]:
+    """Prevent duplicate transaction creation when a Razorpay UTR already exists in DB."""
+    if dup.get("driver_id") == drv["id"]:
+        link_fid = dup.get("file_id")
+        if not link_fid:
+            link_fid = await _generate_and_store_rzp_receipt(
+                drv, veh, dup.get("payment_date") or pay_date, float(dup.get("amount") or amt),
+                utr_val, gateway_txn_id, rzp_order_id, paid_at, rzp_sub_method, rzp_vpa, order_ptype,
+            )
+        patch = {}
+        if link_fid and not dup.get("file_id"):
+            patch["file_id"] = link_fid
+        if gateway_txn_id and not dup.get("razorpay_payment_id"):
+            patch["razorpay_payment_id"] = gateway_txn_id
+        if rzp_order_id and not dup.get("razorpay_order_id"):
+            patch["razorpay_order_id"] = rzp_order_id
+        if exact_utr and not dup.get("razorpay_utr"):
+            patch["razorpay_utr"] = exact_utr
+        if order_id and not dup.get("app_payment_id"):
+            patch["app_payment_id"] = order_id
+        if platform_screenshots:
+            merged_shots = {**(dup.get("platform_screenshots") or {}), **platform_screenshots}
+            if merged_shots != (dup.get("platform_screenshots") or {}):
+                patch["platform_screenshots"] = merged_shots
+        if patch:
+            await db.transactions.update_one({"id": dup["id"]}, {"$set": patch})
+        await audit(
+            DRIVER_APP_USER,
+            "Razorpay payment matched existing UTR (duplicate prevented)",
+            "transaction",
+            dup["id"],
+            None,
+            f"UTR {utr_val} already recorded in {dup['id']} on {dup.get('payment_date')} · linked receipt {link_fid or 'existing'}",
+            drv["id"],
+        )
+        return ("linked", dup["id"], link_fid, float(dup.get("amount") or amt))
+
+    await audit(
+        DRIVER_APP_USER,
+        "Razorpay payment blocked: duplicate UTR",
+        "transaction",
+        dup["id"],
+        None,
+        f"Blocked duplicate UTR {utr_val} ({gateway_txn_id}) for {drv.get('driver_code')} — already used by {dup.get('driver_name')} ({dup.get('driver_code')})",
+        drv["id"],
+    )
+    return ("blocked", dup["id"], None, 0.0)
+
+
 async def _finalize_driver_payment(
     order: dict,
     drv: dict,
@@ -4892,18 +5268,16 @@ async def _finalize_driver_payment(
         total = 0.0
         created_ids = []
         first_fid = None
+        duplicate_blocked_of = None
         for idx, d in enumerate(dates):
             amt = float(covers_amounts.get(d)) if (len(dates) > 1 and covers_amounts.get(d) is not None) else (per_day_amt if len(dates) > 1 else order_amount)
             amt = round(amt, 2)
 
             # Idempotency guard: avoid creating duplicate transaction rows on retries/concurrent webhook
-            existing_txn = await db.transactions.find_one(
-                {"$or": [
-                    {"app_payment_id": order["id"], "payment_date": d},
-                    *([{"razorpay_payment_id": gateway_txn_id, "payment_date": d}] if gateway_txn_id else []),
-                ]},
-                P,
-            )
+            existing_or = [{"app_payment_id": order["id"], "payment_date": d}]
+            if gateway_txn_id:
+                existing_or.append({"razorpay_payment_id": gateway_txn_id, "status": {"$ne": "rejected"}})
+            existing_txn = await db.transactions.find_one({"$or": existing_or}, P)
             if existing_txn:
                 created_ids.append(existing_txn["id"])
                 if first_fid is None and existing_txn.get("file_id"):
@@ -4914,47 +5288,34 @@ async def _finalize_driver_payment(
             prior = await db.transactions.find_one({"driver_id": drv["id"], "payment_date": d, "status": {"$ne": "rejected"}})
             utr_val = exact_utr if len(dates) == 1 else f"{exact_utr}-{idx + 1}"
 
-            # Auto-generate official Razorpay Payment Receipt Screenshot PNG and store in files
-            fid = None
-            try:
-                png_bytes = await asyncio.to_thread(
-                    _generate_razorpay_receipt_png,
-                    drv,
-                    veh,
-                    d,
-                    amt,
-                    utr_val,
-                    gateway_txn_id,
-                    rzp_order_id,
-                    paid_at,
-                    rzp_sub_method,
-                    rzp_vpa,
-                    order_ptype,
-                    drv.get("commission_pct"),
+            # Strict UTR uniqueness guard before insert (catches manual Staff/Excel entry with same UTR)
+            dup = await find_duplicate_utr(utr_val)
+            if dup:
+                outcome, ref_id, link_fid, link_amt = await _resolve_razorpay_duplicate_utr(
+                    dup, drv, d, amt, utr_val, exact_utr, gateway_txn_id, rzp_order_id,
+                    paid_at, rzp_sub_method, rzp_vpa, order_ptype, veh, order["id"], platform_screenshots,
                 )
-                storage_path = f"{APP_NAME}/screenshots/razorpay/{drv['id']}/{uuid.uuid4()}.png"
-                put_res = await asyncio.to_thread(storage.put_object, storage_path, png_bytes, "image/png")
-                fid = str(uuid.uuid4())
-                await db.files.insert_one({
-                    "id": fid,
-                    "storage_path": put_res["path"],
-                    "content_type": "image/png",
-                    "original_filename": f"razorpay_{d}_{utr_val}.png",
-                    "size": len(png_bytes),
-                    "uploaded_by": RAZORPAY_VERIFIER["id"],
-                    "owner_driver_id": drv["id"],
-                    "sha256": hashlib.sha256(png_bytes).hexdigest(),
-                    "is_deleted": False,
-                    "created_at": paid_at,
-                })
-                if first_fid is None:
-                    first_fid = fid
-            except Exception as exc:
-                logger.error("Failed to generate Razorpay receipt image for %s: %s", order["id"], exc)
+                if outcome == "linked":
+                    created_ids.append(ref_id)
+                    if first_fid is None and link_fid:
+                        first_fid = link_fid
+                    total += link_amt
+                else:
+                    duplicate_blocked_of = duplicate_blocked_of or ref_id
+                continue
+
+            # Auto-generate official Razorpay Payment Receipt Screenshot PNG and store in files
+            fid = await _generate_and_store_rzp_receipt(
+                drv, veh, d, amt, utr_val, gateway_txn_id, rzp_order_id,
+                paid_at, rzp_sub_method, rzp_vpa, order_ptype,
+            )
+            if first_fid is None and fid:
+                first_fid = fid
 
             txn_id = f"TXN-APP-{uuid.uuid4().hex[:6].upper()}"
             while await db.transactions.find_one({"id": txn_id}):
                 txn_id = f"TXN-APP-{uuid.uuid4().hex[:6].upper()}"
+            uk = _active_utr_key(utr_val)
             txn = {
                 "id": txn_id,
                 "driver_id": drv["id"],
@@ -4966,6 +5327,7 @@ async def _finalize_driver_payment(
                 "payment_date": d,
                 "amount": amt,
                 "utr": utr_val,
+                **({"utr_key": uk} if uk else {}),
                 "method": method_label,
                 "file_id": fid,
                 "remarks": f"Online payment via {method_label}" + (f" ({rzp_sub_method.upper()})" if rzp_sub_method else "") + (f" · Order {rzp_order_id}" if rzp_order_id else ""),
@@ -4992,7 +5354,25 @@ async def _finalize_driver_payment(
                 "corrections": [],
                 "version": 1,
             }
-            await db.transactions.insert_one(txn)
+            try:
+                await db.transactions.insert_one(txn)
+            except DuplicateKeyError:
+                dup_race = await find_duplicate_utr(utr_val)
+                if dup_race:
+                    outcome, ref_id, link_fid, link_amt = await _resolve_razorpay_duplicate_utr(
+                        dup_race, drv, d, amt, utr_val, exact_utr, gateway_txn_id, rzp_order_id,
+                        paid_at, rzp_sub_method, rzp_vpa, order_ptype, veh, order["id"], platform_screenshots,
+                    )
+                    if outcome == "linked":
+                        created_ids.append(ref_id)
+                        if first_fid is None and link_fid:
+                            first_fid = link_fid
+                        total += link_amt
+                    else:
+                        duplicate_blocked_of = duplicate_blocked_of or ref_id
+                else:
+                    duplicate_blocked_of = duplicate_blocked_of or utr_val
+                continue
             created_ids.append(txn_id)
             await audit(
                 DRIVER_APP_USER,
@@ -5032,6 +5412,33 @@ async def _finalize_driver_payment(
                     for au in admin_users
                 ])
             total += amt
+
+        if not created_ids and duplicate_blocked_of:
+            await db.driver_payment_orders.update_one(
+                {"id": order["id"]},
+                {"$set": {
+                    "status": "duplicate_blocked",
+                    "duplicate_of_txn_id": duplicate_blocked_of,
+                    "utr": exact_utr,
+                }, "$unset": {"processing_at": ""}},
+            )
+            return {
+                "already": True,
+                "duplicate_blocked": True,
+                "duplicate_of_txn_id": duplicate_blocked_of,
+                "transaction_id": exact_utr,
+                "utr": exact_utr,
+                "razorpay_payment_id": gateway_txn_id,
+                "file_id": None,
+                "receipt_url": None,
+                "platform_screenshots": {},
+                "platform_screenshot_urls": {},
+                "paid_at": paid_at,
+                "amount": round(order_amount, 2),
+                "method": method_label,
+                "txn_ids": [],
+                "payment_date": dates[0] if dates else None,
+            }
 
         await db.driver_payment_orders.update_one(
             {"id": order["id"]},
@@ -5174,6 +5581,12 @@ async def driver_payments_verify(body: DriverVerifyIn, drv=Depends(current_app_d
             raise HTTPException(403, "Invalid confirmation token")
         txn_ref = "SBX-" + secrets.token_hex(6).upper()
         res = await _finalize_driver_payment(order, drv, txn_ref, "Razorpay")
+
+    if res.get("duplicate_blocked"):
+        raise HTTPException(
+            409,
+            f"Duplicate UTR {res.get('utr') or ''} — already recorded in another payment",
+        )
 
     return {
         "ok": True,
@@ -5404,7 +5817,7 @@ async def _reconcile_razorpay_gateway_payments(
         orders_by_gw = {}
         orders_by_id = {}
         async for o in db.driver_payment_orders.find({"gateway": "razorpay"}, P):
-            if o.get("status") == "cancelled" or o.get("deleted_at"):
+            if o.get("status") in ("cancelled", "duplicate_blocked") or o.get("deleted_at"):
                 if o.get("razorpay_payment_id"):
                     cancelled_pay_ids.add(o["razorpay_payment_id"])
                 if o.get("gateway_order_id"):
@@ -5494,7 +5907,7 @@ async def _reconcile_razorpay_gateway_payments(
             pay_id = p["id"]
             gw_oid = p.get("order_id")
             try:
-                if order and (order.get("status") == "cancelled" or order.get("deleted_at")):
+                if order and (order.get("status") in ("cancelled", "duplicate_blocked") or order.get("deleted_at")):
                     continue
 
                 drv = None

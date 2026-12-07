@@ -51,7 +51,21 @@ const COLS = {
   )],
   city: ["City", (t) => t.city],
   amount: ["Amount", (t) => <span className="font-semibold">{inr(t.amount)}</span>],
-  utr: ["UTR", (t) => <span className="font-mono text-xs">{t.utr || "—"}</span>],
+  utr: ["UTR", (t) => (
+    <div>
+      <span className="font-mono text-xs">{t.utr || "—"}</span>
+      {t.duplicate_utr_flag && (
+        <div>
+          <span
+            data-testid={`txn-dup-badge-${t.id}`}
+            className="mt-0.5 inline-block rounded border border-rose-300 bg-rose-50 px-1 py-0 text-[9.5px] font-bold uppercase text-rose-700"
+          >
+            DUPLICATE UTR
+          </span>
+        </div>
+      )}
+    </div>
+  )],
   method: ["Method", (t) => t.method],
   thumb: ["Screenshot", (t) => (!t.file_id && t.method === "Razorpay"
     ? <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700"><ShieldCheck className="h-3 w-3" />Razorpay</span>
