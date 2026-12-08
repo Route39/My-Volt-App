@@ -3773,11 +3773,14 @@ def day_row(drv, txns, d: date, settings: Optional[dict] = None):
     expected = round(max(float(drv.get("daily_rent") or 0.0) - adj, 0.0), 2) if (eligible and ptype == "rent") else 0.0
     act = [t for t in txns if t["status"] != "rejected"]
     verified = sum(float(t["amount"]) for t in act if t["status"] == "approved")
+    waived_full = eligible and ptype == "rent" and expected <= 0 and not act and not txns
+    if waived_full:
+        eligible = False
     if not is_active or relieved:
         st = "inactive"
     elif not started:
         st = "not_started"
-    elif free:
+    elif free or waived_full:
         ds_info = (drv.get("day_statuses") or {}).get(ds)
         st = ds_info["type"] if (ds_info and ds_info.get("no_ride")) else ("joining" if (joining_is_free_day(drv) and drv.get("joining_date") == ds) else "rent_free")
     elif any(t["status"] == "pending" for t in act):
@@ -3867,10 +3870,23 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
     if staff_id and staff_id != "all":
         kpi_rows = [r for r in kpi_rows if r["staff_id"] == staff_id]
 
-    active_rows = [r for r in kpi_rows if r["driver_status"] == "Active"]
+    active_rows = [r for r in kpi_rows if r["status"] != "inactive"]
     el = [r for r in kpi_rows if r["eligible"]]
     rental_el = [r for r in el if r["payment_type"] == "rent"]
     cnt = lambda s: sum(1 for r in kpi_rows if r["status"] == s)
+    paid_cnt = cnt("verified")
+    partial_cnt = cnt("partial")
+    unpaid_cnt = cnt("unpaid")
+    pending_cnt = cnt("pending")
+    rejected_cnt = cnt("rejected")
+    inactive_cnt = cnt("inactive")
+    not_started_cnt = cnt("not_started")
+    rent_free_cnt = cnt("rent_free") + cnt("joining")
+    issues_total = cnt("week_off") + cnt("ev_issue") + cnt("other_issue")
+    non_billable_active = not_started_cnt + rent_free_cnt + issues_total
+    el_n = len(el)
+    act_n = len(active_rows)
+    pct_of = lambda num, den: round((num / den) * 100.0, 1) if den > 0 else 0.0
     exp = round(sum(r["expected"] for r in rental_el), 2)
     rental_ver_applied = round(sum(min(r["verified"], r["expected"]) for r in rental_el), 2)
     rental_ver_raw = round(sum(r["verified"] for r in rental_el), 2)
@@ -3884,19 +3900,39 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
     kpis = {
         "total_drivers": len(kpi_rows),
         "all_total_drivers": len(all_rows),
-        "active_drivers": len(active_rows),
-        "all_active_drivers": sum(1 for r in all_rows if r["driver_status"] == "Active"),
-        "eligible": len(el),
+        "active_drivers": act_n,
+        "all_active_drivers": sum(1 for r in all_rows if r["status"] != "inactive"),
+        "inactive_drivers": inactive_cnt,
+        "not_started": not_started_cnt,
+        "rent_free": rent_free_cnt,
+        "non_billable_active": non_billable_active,
+        "eligible": el_n,
         "rental_eligible": len(rental_el),
-        "paid": cnt("verified"),
-        "partial": cnt("partial"),
-        "unpaid": cnt("unpaid"),
-        "pending": cnt("pending"),
-        "rejected": cnt("rejected"),
+        "paid": paid_cnt,
+        "partial": partial_cnt,
+        "unpaid": unpaid_cnt,
+        "pending": pending_cnt,
+        "rejected": rejected_cnt,
         "week_off": cnt("week_off"),
         "ev_issue": cnt("ev_issue"),
         "other_issue": cnt("other_issue"),
-        "issues_total": cnt("week_off") + cnt("ev_issue") + cnt("other_issue"),
+        "issues_total": issues_total,
+        "progress": {
+            "billable_total": el_n,
+            "active_total": act_n,
+            "paid_pct": pct_of(paid_cnt, el_n),
+            "partial_pct": pct_of(partial_cnt, el_n),
+            "pending_pct": pct_of(pending_cnt, el_n),
+            "unpaid_pct": pct_of(unpaid_cnt, el_n),
+            "rejected_pct": pct_of(rejected_cnt, el_n),
+            "submitted_pct": pct_of(paid_cnt + partial_cnt + pending_cnt, el_n),
+            "active_paid_pct": pct_of(paid_cnt, act_n),
+            "active_partial_pct": pct_of(partial_cnt, act_n),
+            "active_pending_pct": pct_of(pending_cnt, act_n),
+            "active_unpaid_pct": pct_of(unpaid_cnt, act_n),
+            "active_rejected_pct": pct_of(rejected_cnt, act_n),
+            "active_non_billable_pct": pct_of(non_billable_active, act_n),
+        },
         "expected": exp,
         "verified": rental_ver_applied,
         "verified_all": ver_all,
@@ -3921,6 +3957,12 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
     if status and status != "all":
         if status == "issues":
             rows = [r for r in rows if r["status"] in ("week_off", "ev_issue", "other_issue")]
+        elif status == "rent_free":
+            rows = [r for r in rows if r["status"] in ("rent_free", "joining")]
+        elif status == "non_billable":
+            rows = [r for r in rows if r["status"] in ("not_started", "rent_free", "joining", "week_off", "ev_issue", "other_issue")]
+        elif status == "active_all":
+            rows = [r for r in rows if r["status"] != "inactive"]
         elif status == "pending_all":
             rows = [r for r in rows if r["status"] in pend_statuses]
         else:
@@ -3933,7 +3975,7 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
             "unpaid": "Not paid", "verified": "Verified", "pending": "Pending Verification",
             "partial": "Pending / Partial", "rejected": "Rejected", "week_off": "Week Off",
             "ev_issue": "EV Issue", "other_issue": "Other Issue", "rent_free": "Rent free",
-            "not_started": "Not started", "inactive": "Inactive",
+            "joining": "Joining Day (Free)", "not_started": "Not started", "inactive": "Inactive",
         }
         return await xlsx_response(
             "all_drivers",

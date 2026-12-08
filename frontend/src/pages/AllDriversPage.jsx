@@ -9,17 +9,19 @@ import { PageHeader, StatCard, Progress, DateStepper, SortTh, Pager, SkeletonRow
 import { StatusPill } from "@/components/StatusPill";
 import { MonthlySheetDialog } from "@/components/MonthlySheetDialog";
 import { api, downloadBlob, errMsg } from "@/lib/api";
-import { inr, todayIso, FLEET_CITIES } from "@/lib/format";
+import { inr, normalizeCity, todayIso, FLEET_CITIES } from "@/lib/format";
 import { getCachedFilterState, hasCachedFilterState, fetchFilterState, saveFilterState, flushFilterState, clearFilterState } from "@/lib/filterStorage";
 
 const STATUSES = [
   ["all", "All statuses"],
+  ["active_all", "Active drivers"],
   ["pending_all", "All Pending / Not paid"],
   ["verified", "Verified (Paid)"],
   ["pending", "Pending Verification"],
   ["unpaid", "Not paid"],
   ["rejected", "Rejected"],
   ["partial", "Partial"],
+  ["non_billable", "Off / Free / Not started"],
   ["issues", "Week Off / Issues"],
   ["week_off", "Week Off"],
   ["ev_issue", "EV Issue"],
@@ -31,22 +33,57 @@ const STATUSES = [
 
 const Kpis = ({ k, day, status, paymentType, onToggleStatus }) => {
   const isCollectionPlan = paymentType === "salary" || paymentType === "commission";
+  const p = k.progress || {};
   const pct = k.collection_pct ?? (k.expected ? (k.verified / k.expected) * 100 : 0);
   const toggle = (target) => onToggleStatus(status === target ? "all" : target);
+  const activeCount = k.active_drivers ?? k.eligible ?? 0;
+  const activeIsSelected = (k.inactive_drivers || 0) > 0 ? status === "active_all" : status === "all";
   return (
     <div className="grid grid-cols-1 gap-3 w375:grid-cols-2 md:grid-cols-4 w1600:grid-cols-8" data-testid="board-kpis">
       <StatCard
         label="Active drivers"
-        value={k.active_drivers ?? k.eligible}
-        hint={`${k.eligible} billable · ${k.total_drivers ?? k.active_drivers} total`}
+        value={activeCount}
+        hint={`${k.eligible} billable${k.non_billable_active ? ` · ${k.non_billable_active} off/free` : ""} · ${k.total_drivers ?? activeCount} total`}
         testId="kpi-eligible"
-        active={status === "all"}
-        onClick={() => onToggleStatus("all")}
+        active={activeIsSelected}
+        onClick={() => ((k.inactive_drivers || 0) > 0 ? toggle("active_all") : onToggleStatus("all"))}
       />
-      <StatCard label="Paid" value={k.paid} tone="st-verified" hint={k.partial ? `+${k.partial} partial` : "Verified"} testId="kpi-paid" active={status === "verified"} onClick={() => toggle("verified")} />
-      <StatCard label="Not paid" value={k.unpaid} tone="st-unpaid" hint={day === todayIso() ? "Not entered today" : "Not entered"} testId="kpi-unpaid" active={status === "unpaid"} onClick={() => toggle("unpaid")} />
-      <StatCard label="Pending" value={k.pending} tone="st-pending" hint="Awaiting Accounts" testId="kpi-pending" active={status === "pending"} onClick={() => toggle("pending")} />
-      <StatCard label="Rejected" value={k.rejected} tone="st-rejected" hint={k.issues_total ? `${k.issues_total} leave/issues` : "Needs retry"} testId="kpi-rejected" active={status === "rejected"} onClick={() => toggle("rejected")} />
+      <StatCard
+        label="Paid"
+        value={k.paid}
+        tone="st-verified"
+        hint={`${(p.paid_pct ?? 0).toFixed(1)}%${k.partial ? ` · +${k.partial} partial` : " of billable"}`}
+        testId="kpi-paid"
+        active={status === "verified"}
+        onClick={() => toggle("verified")}
+      />
+      <StatCard
+        label="Not paid"
+        value={k.unpaid}
+        tone="st-unpaid"
+        hint={`${(p.unpaid_pct ?? 0).toFixed(1)}% · ${day === todayIso() ? "Not entered today" : "Not entered"}`}
+        testId="kpi-unpaid"
+        active={status === "unpaid"}
+        onClick={() => toggle("unpaid")}
+      />
+      <StatCard
+        label="Pending"
+        value={k.pending}
+        tone="st-pending"
+        hint={`${(p.pending_pct ?? 0).toFixed(1)}% · Awaiting Accounts`}
+        testId="kpi-pending"
+        active={status === "pending"}
+        onClick={() => toggle("pending")}
+      />
+      <StatCard
+        label="Rejected"
+        value={k.rejected}
+        tone="st-rejected"
+        hint={`${(p.rejected_pct ?? 0).toFixed(1)}%${k.issues_total ? ` · ${k.issues_total} leave/issues` : " · Needs retry"}`}
+        testId="kpi-rejected"
+        active={status === "rejected"}
+        onClick={() => toggle("rejected")}
+      />
       <StatCard
         label="Expected rent"
         value={inr(k.expected)}
@@ -82,6 +119,100 @@ const Kpis = ({ k, day, status, paymentType, onToggleStatus }) => {
         onClick={() => toggle("pending_all")}
       />
     </div>
+  );
+};
+
+const DailyProgressReport = ({ k, day, status, onToggleStatus }) => {
+  if (!k) return null;
+  const p = k.progress || {};
+  const activeTotal = k.active_drivers ?? 0;
+  const billableTotal = k.eligible ?? 0;
+  const nonBillable = k.non_billable_active ?? 0;
+  const inactiveTotal = k.inactive_drivers ?? 0;
+  const accounted = (k.paid || 0) + (k.partial || 0) + (k.pending || 0) + (k.unpaid || 0) + (k.rejected || 0) + nonBillable;
+  const toggle = (target) => onToggleStatus(status === target ? "all" : target);
+  const segWidth = (n) => (activeTotal > 0 && n > 0 ? `${((n / activeTotal) * 100).toFixed(3)}%` : "0%");
+
+  const segments = [
+    ["verified", "Paid", k.paid || 0, p.paid_pct ?? 0, "bg-emerald-500", "border-emerald-200 bg-emerald-50 text-emerald-800"],
+    ["partial", "Partial", k.partial || 0, p.partial_pct ?? 0, "bg-teal-400", "border-teal-200 bg-teal-50 text-teal-800"],
+    ["pending", "Pending", k.pending || 0, p.pending_pct ?? 0, "bg-amber-400", "border-amber-200 bg-amber-50 text-amber-800"],
+    ["unpaid", "Not paid", k.unpaid || 0, p.unpaid_pct ?? 0, "bg-rose-400", "border-rose-200 bg-rose-50 text-rose-800"],
+    ["rejected", "Rejected", k.rejected || 0, p.rejected_pct ?? 0, "bg-red-600", "border-red-300 bg-red-50 text-red-800"],
+    ["non_billable", "Off / Free / Not started", nonBillable, p.active_non_billable_pct ?? 0, "bg-slate-400", "border-slate-200 bg-slate-100 text-slate-700"],
+  ];
+
+  return (
+    <section className="r-card space-y-2.5 p-3.5" data-testid="board-progress-report">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-bold uppercase tracking-wide text-[#101820]">100% Exact Driver Progress</span>
+          <span className="font-mono text-[11px] text-[#64748B]">{day}</span>
+          <span className="text-[#475569]">
+            <b>{billableTotal}</b> billable · <b className="text-emerald-700">{(p.paid_pct ?? 0).toFixed(1)}% Paid</b> · <b>{(p.submitted_pct ?? 0).toFixed(1)}% Submitted</b>
+          </span>
+        </div>
+        <span
+          data-testid="board-progress-reconcile"
+          className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800"
+        >
+          {accounted} / {activeTotal} Active (100%)
+        </span>
+      </div>
+
+      <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-100" data-testid="board-progress-bar">
+        {segments.map(([key, label, count, , barCls]) =>
+          count > 0 ? (
+            <button
+              key={key}
+              type="button"
+              onClick={() => toggle(key)}
+              title={`${label}: ${count} driver${count === 1 ? "" : "s"}`}
+              style={{ width: segWidth(count) }}
+              className={`${barCls} h-full transition-opacity hover:opacity-85`}
+            />
+          ) : null
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        {segments
+          .filter(([key, , count]) => count > 0 || (key !== "partial" && key !== "non_billable"))
+          .map(([key, label, count, segPct, dotCls, pillCls]) => {
+            const isActive = status === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => toggle(key)}
+                data-testid={`progress-chip-${key}`}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-all ${
+                  isActive ? "ring-2 ring-[#B91C1C] ring-offset-1 " + pillCls : pillCls + " opacity-95 hover:opacity-100"
+                }`}
+              >
+                <span className={`h-2 w-2 rounded-full ${dotCls}`} />
+                <span>{label}</span>
+                <span className="font-mono font-bold">{count}</span>
+                <span className="text-[10px] opacity-80">({Number(segPct).toFixed(1)}%)</span>
+              </button>
+            );
+          })}
+        {inactiveTotal > 0 && (
+          <button
+            type="button"
+            onClick={() => toggle("inactive")}
+            data-testid="progress-chip-inactive"
+            className={`inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-600 transition-all hover:bg-slate-100 ${
+              status === "inactive" ? "ring-2 ring-[#B91C1C] ring-offset-1" : ""
+            }`}
+          >
+            <span className="h-2 w-2 rounded-full bg-slate-500" />
+            <span>Inactive</span>
+            <span className="font-mono font-bold">{inactiveTotal}</span>
+          </button>
+        )}
+      </div>
+    </section>
   );
 };
 
@@ -232,7 +363,7 @@ export default function AllDriversPage() {
   useEffect(() => {
     api.get("/users/staff").then((r) => setStaff(r.data)).catch(() => {});
     api.get("/drivers").then((r) => {
-      const merged = [...new Set([...FLEET_CITIES, ...r.data.map((d) => d.city).filter(Boolean)])].sort();
+      const merged = [...new Set([...FLEET_CITIES, ...r.data.map((d) => normalizeCity(d.city)).filter(Boolean)])].sort();
       setCities(merged);
     }).catch(() => {});
   }, []);
@@ -285,10 +416,13 @@ export default function AllDriversPage() {
 
   useEffect(() => {
     const onFocus = () => { if (!document.hidden) setRefreshKey((k) => k + 1); };
+    const onPayment = () => setRefreshKey((k) => k + 1);
     window.addEventListener("focus", onFocus);
+    window.addEventListener("myvolt:driver-payment", onPayment);
     document.addEventListener("visibilitychange", onFocus);
     return () => {
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("myvolt:driver-payment", onPayment);
       document.removeEventListener("visibilitychange", onFocus);
     };
   }, []);
@@ -336,6 +470,7 @@ export default function AllDriversPage() {
     <div className="space-y-4 fade-up">
       <PageHeader title="ALL DRIVERS" subtitle="Daily fleet rent, commission & salary collection overview." actions={<DateStepper value={day} onChange={(d) => { setDay(d); setParams((prev) => { const n = new URLSearchParams(prev); n.set("date", d); return n; }, { replace: true }); }} />} />
       {data ? <Kpis k={data.kpis} day={day} status={f.status} paymentType={f.payment_type} onToggleStatus={(s) => setF((prev) => ({ ...prev, status: s }))} /> : <div className="h-[92px]" />}
+      {data && <DailyProgressReport k={data.kpis} day={day} status={f.status} onToggleStatus={(s) => setF((prev) => ({ ...prev, status: s }))} />}
       <section className="r-card overflow-hidden">
         <PlanTabs k={data?.kpis} paymentType={f.payment_type} onChange={(pt) => setF((prev) => ({ ...prev, payment_type: pt }))} />
         <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
