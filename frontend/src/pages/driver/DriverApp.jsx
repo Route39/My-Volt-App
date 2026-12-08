@@ -9,6 +9,7 @@ import DriverPayments from "./DriverPayments";
 import DriverProfile from "./DriverProfile";
 import DriverWeekOff from "./DriverWeekOff";
 import PackageCollectionPopup from "./PackageCollectionPopup";
+import DriverChat from "./DriverChat";
 //import dapi from "../../lib/driverApi";
 
 const NAV = [
@@ -110,6 +111,7 @@ function DriverShell() {
             </NavLink>
           ))}
         </nav>
+        {!appLocked && <DriverChat lift={loc.pathname === "/driver"} />}
       </div>
       {/* Approved week-off day: popup over the (blurred, untouchable) app; no close button, goes away after midnight */}
       {adminBlocked

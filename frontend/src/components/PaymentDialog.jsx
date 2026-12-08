@@ -12,6 +12,7 @@ import { VehicleSelect, useVehicles } from "@/components/Vehicles";
 import { UtrStatusLine, useUtrCheck } from "@/components/UtrCheck";
 import { api, errMsg } from "@/lib/api";
 import { fmtDate, inr } from "@/lib/format";
+import CombinedRentForm from "@/components/CombinedRentForm";
 
 const TITLES = { new: "ADD RENT PAYMENT", split: "ADD SPLIT PAYMENT", edit: "EDIT RENT PAYMENT", resubmit: "CORRECT & RESUBMIT", correct: "ADMIN CORRECTION" };
 const METHODS = ["UPI", "Bank Transfer", "Cash", "Razorpay"];
@@ -69,6 +70,7 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
   const [action, setAction] = useState("payment");
   const [evReplacement, setEvReplacement] = useState(null);
   const [issueReason, setIssueReason] = useState("");
+  const [otherChoice, setOtherChoice] = useState(null);
   const editing = mode === "edit" || mode === "resubmit" || mode === "correct";
   const targetDate = form.payment_date || date || "";
   const isLegacyMonth = Boolean(targetDate && targetDate >= "2026-10-01" && targetDate < "2026-12-01");
@@ -272,7 +274,7 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
                 key={k}
                 type="button"
                 data-testid={`day-action-${k}`}
-                onClick={() => { setAction(k); setError(""); if (k !== "ev_issue") setEvReplacement(null); }}
+                onClick={() => { setAction(k); setError(""); if (k !== "ev_issue") setEvReplacement(null); setOtherChoice(null); }}
                 className={`rounded-md border px-2 py-2 text-xs font-medium transition-colors ${
                   action === k ? "border-[var(--r39-green)] bg-[var(--r39-green-bg)] text-[var(--r39-green-text)]" : "hover:bg-muted"
                 }`}
@@ -375,6 +377,44 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
           </form>
         )}
         {showActionTabs && action === "other_issue" && (
+          <div className="space-y-3 rounded-md border p-3">
+            <Label className="block text-sm font-semibold">How do you want to handle this date?</Label>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                data-testid="other-issue-combine"
+                onClick={() => { setOtherChoice("combine"); setError(""); }}
+                className={`rounded-md border p-2.5 text-left text-xs font-medium transition-colors ${
+                  otherChoice === "combine" ? "border-[var(--r39-green)] bg-[var(--r39-green-bg)] text-[var(--r39-green-text)]" : "hover:bg-muted"
+                }`}
+              >
+                <div className="font-semibold">Combine days rent</div>
+                <div className="mt-0.5 text-[11px] opacity-80">Pick unpaid dates &amp; record one payment</div>
+              </button>
+              <button
+                type="button"
+                data-testid="other-issue-close"
+                onClick={() => { setOtherChoice("close"); setError(""); }}
+                className={`rounded-md border p-2.5 text-left text-xs font-medium transition-colors ${
+                  otherChoice === "close" ? "border-[#3B82F6] bg-[#EFF6FF] text-[#1D4ED8]" : "hover:bg-muted"
+                }`}
+              >
+                <div className="font-semibold">Close as Other Issue</div>
+                <div className="mt-0.5 text-[11px] opacity-80">₹0 rent · reason required</div>
+              </button>
+            </div>
+            {otherChoice === null && (
+              <div className="flex justify-end pt-1">
+                <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>CANCEL</Button>
+              </div>
+            )}
+          </div>
+        )}
+        {showActionTabs && action === "other_issue" && otherChoice === "combine" && (
+          <CombinedRentForm driver={driver} date={date} vehicles={vehicles}
+            onCancel={() => onOpenChange(false)} onDone={(d) => { onOpenChange(false); onDone?.(d); }} />
+        )}
+        {showActionTabs && action === "other_issue" && otherChoice === "close" && (
           <form onSubmit={submitDayStatus} className="space-y-4">
             <div className="st-other_issue st-pill rounded-md p-3 text-xs">
               This date will be closed as <b>Other Issue</b> with <b>₹0 rent</b>.

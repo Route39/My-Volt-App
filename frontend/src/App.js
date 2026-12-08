@@ -18,6 +18,7 @@ import ReportsPage from "@/pages/ReportsPage";
 import DriversPage from "@/pages/DriversPage";
 import StaffPage from "@/pages/StaffPage";
 import VehiclesPage from "@/pages/VehiclesPage";
+import TicketsPage from "@/pages/TicketsPage";
 import PrivacyPolicy from "@/pages/PrivacyPolicy";
 import DriverApp from "@/pages/driver/DriverApp";
 import { Capacitor } from "@capacitor/core";
@@ -72,6 +73,7 @@ const AdminShell = () => {
         <Route path="/reports" element={<Guard roles={["accounts", "admin"]}><ReportsPage /></Guard>} />
         <Route path="/drivers" element={<Guard roles={ALL}><DriversPage /></Guard>} />
         <Route path="/vehicles" element={<Guard roles={ALL}><VehiclesPage /></Guard>} />
+        <Route path="/tickets" element={<Guard roles={ALL}><TicketsPage /></Guard>} />
         <Route path="/staff" element={<Guard roles={["admin"]}><StaffPage /></Guard>} />
         {/* Legacy route redirects */}
         <Route path="/dashboard" element={<Navigate to="/overview" replace />} />
