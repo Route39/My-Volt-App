@@ -3547,6 +3547,18 @@ async def read_all(user=Depends(current_user)):
     return {"ok": True}
 
 
+@api.delete("/notifications/{nid}")
+async def delete_notification(nid: str, user=Depends(current_user)):
+    await db.notifications.delete_one({"id": nid, "user_id": user["id"]})
+    return {"ok": True}
+
+
+@api.delete("/notifications")
+async def clear_notifications(user=Depends(current_user)):
+    await db.notifications.delete_many({"user_id": user["id"]})
+    return {"ok": True}
+
+
 # ---------- audit ----------
 @api.get("/audit-logs")
 async def audit_logs(q: str = "", action: str = "", user=Depends(require("admin"))):
