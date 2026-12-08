@@ -680,7 +680,7 @@ def expected_between(drv, start: date, end: date, settings: Optional[dict] = Non
         return 0.0
     rs_dt = date.fromisoformat(rent_start(drv))
     if joining_is_free_day(drv):
-        join_dt = date.fromisoformat(drv["joining_date"])
+        join_dt = date.fromisoformat(drv.get("joining_date"))
         base_start = max(rs_dt, join_dt + timedelta(days=1))
     else:
         base_start = rs_dt
@@ -793,9 +793,9 @@ async def list_drivers(q: str = "", city: str = "", status: str = "", sort: str 
 
 
 async def enrich_driver(drv):
-    drv["current_vehicle"] = (await db.vehicles.find_one({"vehicle_id": drv["current_vehicle_id"]}, P)
+    drv["current_vehicle"] = (await db.vehicles.find_one({"vehicle_id": drv.get("current_vehicle_id")}, P)
                               if drv.get("current_vehicle_id") else None)
-    drv["assignments"] = await db.vehicle_assignments.find({"driver_id": drv["id"]}, P).sort("start_at", -1).to_list(200)
+    drv["assignments"] = await db.vehicle_assignments.find({"driver_id": drv.get("id")}, P).sort("start_at", -1).to_list(200)
     return drv
 
 
@@ -813,7 +813,7 @@ STD_DRIVER_CODE_RX = re.compile(r"^[A-Z]{2,5}-D-\d{3,}$")
 
 async def next_driver_id():
     last = await db.drivers.find({}, {"_id": 0, "id": 1}).to_list(20000)
-    nums = [int(d["id"].split("-")[-1]) for d in last if d["id"].split("-")[-1].isdigit()]
+    nums = [int((d.get("id") or "").split("-")[-1]) for d in last if (d.get("id") or "").split("-")[-1].isdigit()]
     max_num = max(nums) if nums else 1000
     while True:
         c = await db.counters.find_one_and_update(
@@ -1136,19 +1136,19 @@ async def assign_vehicle(drv, vehicle_id, user, reason):
     prev = drv.get("current_vehicle_id")
     if vehicle_id == prev:
         raise HTTPException(400, "This vehicle is already assigned to the driver")
-    veh = await check_assignable(vehicle_id, drv["id"]) if vehicle_id else None
+    veh = await check_assignable(vehicle_id, drv.get("id")) if vehicle_id else None
     ts = now_iso()
-    await db.vehicle_assignments.update_many({"driver_id": drv["id"], "end_at": None},
+    await db.vehicle_assignments.update_many({"driver_id": drv.get("id"), "end_at": None},
                                              {"$set": {"end_at": ts, "ended_by_name": user["name"]}})
     if veh:
         await db.vehicle_assignments.insert_one({
-            "id": str(uuid.uuid4()), "driver_id": drv["id"], "vehicle_id": veh["vehicle_id"], "reg_no": veh["reg_no"],
+            "id": str(uuid.uuid4()), "driver_id": drv.get("id"), "vehicle_id": veh["vehicle_id"], "reg_no": veh["reg_no"],
             "prev_vehicle_id": prev, "start_at": ts, "end_at": None, "changed_by": user["id"],
             "changed_by_name": user["name"], "reason": reason.strip()})
-    await db.drivers.update_one({"id": drv["id"]}, {"$set": {"current_vehicle_id": vehicle_id,
+    await db.drivers.update_one({"id": drv.get("id")}, {"$set": {"current_vehicle_id": vehicle_id,
                                                          "vehicle_no": veh["reg_no"] if veh else ""}})
-    await audit(user, "Vehicle assignment changed", "driver", drv["id"], prev or "none",
-                f"{vehicle_id or 'none'}{' · ' + reason.strip() if reason.strip() else ''}", drv["id"])
+    await audit(user, "Vehicle assignment changed", "driver", drv.get("id"), prev or "none",
+                f"{vehicle_id or 'none'}{' · ' + reason.strip() if reason.strip() else ''}", drv.get("id"))
 
 
 @api.post("/drivers/{did}/assign-vehicle")
@@ -1192,7 +1192,7 @@ async def list_vehicles(q: str = "", city: str = "", status: str = "", assignmen
     ).to_list(20000)
     by_vid = {d["current_vehicle_id"]: d for d in drivers}
     for v in vehicles:
-        v["current_driver"] = by_vid.get(v["vehicle_id"])
+        v["current_driver"] = by_vid.get(v.get("vehicle_id"))
         v["daily_rent"] = (v["current_driver"] or {}).get("daily_rent") or v.get("daily_rent") or 0
         v["rental_status"] = "rented" if v.get("current_driver") else (v.get("rental_status") or "available")
     if status == "available":
@@ -1361,11 +1361,11 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
 
     all_vehicles = await db.vehicles.find({}, P).to_list(50000)
     veh_by_rk = {v["reg_key"]: v for v in all_vehicles if v.get("reg_key")}
-    veh_by_id = {v["vehicle_id"]: v for v in all_vehicles if v.get("vehicle_id")}
+    veh_by_id = {v.get("vehicle_id"): v for v in all_vehicles if v.get("vehicle_id")}
     veh_by_vin = {v["vin"].strip().upper(): v for v in all_vehicles if v.get("vin") and v.get("vin").strip().upper() not in ("", "—", "(BLANK)", "(blank)")}
 
     all_drivers = await db.drivers.find({}, P).to_list(50000)
-    drv_by_id = {d["id"]: d for d in all_drivers if d.get("id")}
+    drv_by_id = {d.get("id"): d for d in all_drivers if d.get("id")}
     drv_by_code = {d["driver_code"]: d for d in all_drivers if d.get("driver_code")}
     drv_by_mob = {d["mobile"]: d for d in all_drivers if d.get("mobile") and len(d.get("mobile", "")) == 10}
     drv_by_name_mob = {}
@@ -1375,8 +1375,8 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
     for d in all_drivers:
         if not d.get("id"):
             continue
-        if d["id"].split("-")[-1].isdigit():
-            nums.append(int(d["id"].split("-")[-1]))
+        if d.get("id").split("-")[-1].isdigit():
+            nums.append(int(d.get("id").split("-")[-1]))
         nm = (d.get("name") or "").strip().lower()
         mob = d.get("mobile") or ""
         if nm:
@@ -1726,7 +1726,7 @@ async def migrate_ids():
     for d in drivers:
         if not d.get("driver_code"):
             d["driver_code"] = await next_code("driver", city_prefix(d["city"]))
-            await db.drivers.update_one({"id": d["id"]}, {"$set": {"driver_code": d["driver_code"]}})
+            await db.drivers.update_one({"id": d.get("id")}, {"$set": {"driver_code": d["driver_code"]}})
         if "current_vehicle_id" not in d:
             vid = None
             if d.get("vehicle_no"):
@@ -1735,11 +1735,11 @@ async def migrate_ids():
                 vid = veh["vehicle_id"]
                 start = d.get("handover_date") or d["joining_date"]
                 await db.vehicle_assignments.insert_one({
-                    "id": str(uuid.uuid4()), "driver_id": d["id"], "vehicle_id": vid, "reg_no": veh["reg_no"],
+                    "id": str(uuid.uuid4()), "driver_id": d.get("id"), "vehicle_id": vid, "reg_no": veh["reg_no"],
                     "prev_vehicle_id": None, "start_at": f"{start}T00:00:00+05:30", "end_at": None, "changed_by": None,
                     "changed_by_name": "System migration", "reason": "Migrated from existing driver record"})
-            await db.drivers.update_one({"id": d["id"]}, {"$set": {"current_vehicle_id": vid}})
-        await db.transactions.update_many({"driver_id": d["id"], "driver_code": {"$exists": False}},
+            await db.drivers.update_one({"id": d.get("id")}, {"$set": {"current_vehicle_id": vid}})
+        await db.transactions.update_many({"driver_id": d.get("id"), "driver_code": {"$exists": False}},
                                           {"$set": {"driver_code": d["driver_code"]}})
     await db.transactions.update_many({"vehicle_id": {"$exists": False}}, {"$set": {"vehicle_id": None}})
 
@@ -1856,7 +1856,7 @@ async def mark_driver_day_status(did: str, body: DayStatusIn, user=Depends(requi
     settings = await get_settings()
     is_legacy = is_legacy_month_date(body.date, settings)
     if not is_legacy:
-        if joining_is_free_day(drv) and body.date <= drv["joining_date"]:
+        if joining_is_free_day(drv) and body.date <= drv.get("joining_date"):
             raise HTTPException(400, "Joining date and earlier dates are rent-free")
         if body.date < rent_start(drv):
             raise HTTPException(400, "Date is before driver's rent start date")
@@ -2096,7 +2096,7 @@ async def _validate_calendar_sheet_rows(raw_rows: list[dict], default_driver_id:
     settings = await get_settings()
     today = today_ist()
     all_drivers = await db.drivers.find({}, P).to_list(20000)
-    drv_by_id = {d["id"]: d for d in all_drivers}
+    drv_by_id = {d.get("id"): d for d in all_drivers}
     drv_by_code = {(d.get("driver_code") or "").strip().upper(): d for d in all_drivers if d.get("driver_code")}
     name_counts: dict[str, int] = {}
     for d in all_drivers:
@@ -2158,7 +2158,7 @@ async def _validate_calendar_sheet_rows(raw_rows: list[dict], default_driver_id:
         base = {
             "row_num": row_num,
             "date": ds or ds_raw,
-            "driver_id": drv["id"] if drv else d_id_in,
+            "driver_id": drv.get("id") if drv else d_id_in,
             "driver_code": (drv.get("driver_code") if drv else d_code) or "",
             "driver_name": (drv.get("name") if drv else d_name_in) or "",
             "joining_date": (drv.get("joining_date") or "") if drv else str(r.get("joining_date") or ""),
@@ -2176,7 +2176,7 @@ async def _validate_calendar_sheet_rows(raw_rows: list[dict], default_driver_id:
         }
 
         if not action or action == "not_paid":
-            if not action and drv and ds and utr and not active_by_drv_date.get((drv["id"], ds)):
+            if not action and drv and ds and utr and not active_by_drv_date.get((drv.get("id"), ds)):
                 action = "paid"
                 base["action"] = "paid"
                 base["action_label"] = monthly_sheet.ACTION_LABELS["paid"]
@@ -2202,7 +2202,7 @@ async def _validate_calendar_sheet_rows(raw_rows: list[dict], default_driver_id:
         d_obj = date.fromisoformat(ds)
         is_legacy = is_legacy_month_date(ds, settings)
         if not is_legacy:
-            if joining_is_free_day(drv) and ds == drv["joining_date"]:
+            if joining_is_free_day(drv) and ds == drv.get("joining_date"):
                 base["state"] = "skipped"
                 base["message"] = "Joining date is already rent-free"
                 validated.append(base)
@@ -2216,7 +2216,7 @@ async def _validate_calendar_sheet_rows(raw_rows: list[dict], default_driver_id:
                 validated.append(base)
                 continue
 
-        existing_txns = active_by_drv_date.get((drv["id"], ds), [])
+        existing_txns = active_by_drv_date.get((drv.get("id"), ds), [])
         existing_ds = (drv.get("day_statuses") or {}).get(ds)
 
         if action in ("paid", "ev_issue_replacement"):
@@ -2232,13 +2232,13 @@ async def _validate_calendar_sheet_rows(raw_rows: list[dict], default_driver_id:
                     base["message"] = "A payment already exists for this date"
                     validated.append(base)
                     continue
-            if (drv["id"], ds) in batch_pay_dates and not settings["allow_multiple_per_date"]:
+            if (drv.get("id"), ds) in batch_pay_dates and not settings["allow_multiple_per_date"]:
                 base["message"] = "Duplicate date for same driver in this upload"
                 validated.append(base)
                 continue
 
             try:
-                amt = float(drv["daily_rent"]) if (amt_raw is None or str(amt_raw).strip() == "") else float(amt_raw)
+                amt = float(drv.get("daily_rent")) if (amt_raw is None or str(amt_raw).strip() == "") else float(amt_raw)
             except (TypeError, ValueError):
                 base["message"] = f"Invalid amount '{amt_raw}'"
                 validated.append(base)
@@ -2271,7 +2271,7 @@ async def _validate_calendar_sheet_rows(raw_rows: list[dict], default_driver_id:
                     base["message"] = f"Duplicate UTR {utr} — already entered in row {prev_r} ({prev_drv} · {prev_city})"
                     validated.append(base)
                     continue
-                seen_utrs[utr_k] = (row_num, drv.get("driver_code") or drv["name"], drv.get("city") or "")
+                seen_utrs[utr_k] = (row_num, drv.get("driver_code") or drv.get("name"), drv.get("city") or "")
 
             veh_obj = veh_by_id.get(veh_in) or veh_by_rk.get(reg_key(veh_in)) if veh_in else veh_by_id.get((drv.get("current_vehicle_id") or "").upper())
             if not veh_obj and not is_legacy:
@@ -2282,7 +2282,7 @@ async def _validate_calendar_sheet_rows(raw_rows: list[dict], default_driver_id:
             if action == "ev_issue_replacement" and not remarks:
                 base["remarks"] = "EV Issue · Replacement vehicle given"
 
-            batch_pay_dates.add((drv["id"], ds))
+            batch_pay_dates.add((drv.get("id"), ds))
             base["state"] = "ready"
             base["message"] = f"Ready · ₹{int(round(amt)) if amt.is_integer() else amt} ({use_method})"
             validated.append(base)
@@ -2295,7 +2295,7 @@ async def _validate_calendar_sheet_rows(raw_rows: list[dict], default_driver_id:
             base["message"] = f"Already marked as {monthly_sheet.ACTION_LABELS[action]}"
             validated.append(base)
             continue
-        if not is_legacy and (existing_txns or (drv["id"], ds) in batch_pay_dates):
+        if not is_legacy and (existing_txns or (drv.get("id"), ds) in batch_pay_dates):
             base["message"] = "A payment already exists for this date"
             validated.append(base)
             continue
@@ -2305,12 +2305,12 @@ async def _validate_calendar_sheet_rows(raw_rows: list[dict], default_driver_id:
                 1 for k, v in (drv.get("day_statuses") or {}).items()
                 if k.startswith(ym) and v.get("type") == "week_off" and k != ds
             )
-            cur_wo = db_wo + batch_wo_counts.get((drv["id"], ym), 0)
+            cur_wo = db_wo + batch_wo_counts.get((drv.get("id"), ym), 0)
             if not is_legacy and cur_wo >= 3:
                 base["message"] = f"Week off limit reached (max 3/month for {drv.get('driver_code') or drv['name']})"
                 validated.append(base)
                 continue
-            batch_wo_counts[(drv["id"], ym)] = batch_wo_counts.get((drv["id"], ym), 0) + 1
+            batch_wo_counts[(drv.get("id"), ym)] = batch_wo_counts.get((drv.get("id"), ym), 0) + 1
             base["remarks"] = remarks or "Week Off"
         elif action == "ev_issue_no_ride":
             base["remarks"] = remarks or "EV issue — no replacement vehicle given (did not ride)"
@@ -2364,7 +2364,7 @@ async def _load_calendar_sheet_context(scope: str, driver_id: Optional[str], cit
         label = f"{city} Fleet" if city and city.lower() != "all" else "All Cities Fleet"
         fname_part = re.sub(r"[^A-Za-z0-9_-]+", "_", city if city and city.lower() != "all" else "all_cities")
 
-    d_ids = [d["id"] for d in drivers]
+    d_ids = [d.get("id") for d in drivers]
     ym_prefix = f"{year:04d}-{month:02d}"
     txns = await db.transactions.find(
         {"driver_id": {"$in": d_ids}, "payment_date": {"$regex": f"^{ym_prefix}"}},
@@ -2467,7 +2467,7 @@ async def preview_calendar_sheet_rows(
     r_num = 1
     for d_obj, drv in pairs:
         ds = d_obj.isoformat()
-        day_txns = by_dd.get((drv["id"], ds), [])
+        day_txns = by_dd.get((drv.get("id"), ds), [])
         st_label, act_v, amt_v, utr_v, meth_v, veh_v, rem_v = monthly_sheet._day_status_snapshot(
             drv, ds, d_obj, day_txns, today_dt, allow_future, rent_start, is_relieved_fn=_is_driver_relieved_on
         )
@@ -2478,8 +2478,8 @@ async def preview_calendar_sheet_rows(
         out_rows.append({
             "row_num": r_num,
             "date": ds,
-            "driver_id": drv["id"],
-            "driver_code": drv.get("driver_code") or drv["id"],
+            "driver_id": drv.get("id"),
+            "driver_code": drv.get("driver_code") or drv.get("id"),
             "driver_name": drv.get("name") or "",
             "joining_date": drv.get("joining_date") or "",
             "city": drv.get("city") or "",
@@ -2544,8 +2544,8 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
     err_count = checked["summary"]["errors"]
     if err_count > 0:
         raise HTTPException(400, f"Fix or remove {err_count} error row(s) before applying (e.g. duplicate or missing UTR).")
-    drivers_map = {d["id"]: d for d in await db.drivers.find({}, P).to_list(20000)}
-    vehicles_map = {v["vehicle_id"]: v for v in await db.vehicles.find({}, P).to_list(20000)}
+    drivers_map = {d.get("id"): d for d in await db.drivers.find({}, P).to_list(20000)}
+    vehicles_map = {v.get("vehicle_id"): v for v in await db.vehicles.find({}, P).to_list(20000)}
 
     payments_created = 0
     week_offs_marked = 0
@@ -2584,12 +2584,12 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
             ts_now = now_iso()
             txn = {
                 "id": f"TXN-{100001 + txn_count + uuid.uuid4().int % 1000}",
-                "driver_id": drv["id"],
-                "driver_name": drv["name"],
+                "driver_id": drv.get("id"),
+                "driver_name": drv.get("name"),
                 "driver_code": drv.get("driver_code"),
                 "vehicle_id": veh["vehicle_id"] if veh else None,
                 "vehicle_no": veh["reg_no"] if veh else (drv.get("vehicle_no") or ""),
-                "city": drv["city"],
+                "city": drv.get("city"),
                 "payment_date": ds,
                 "amount": float(r["amount"]),
                 "utr": utr_store,
@@ -2612,7 +2612,7 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
                 "version": 1,
             }
             if is_legacy:
-                await db.drivers.update_one({"id": drv["id"]}, {"$unset": {f"day_statuses.{ds}": ""}, "$pull": {"rent_free_dates": ds}})
+                await db.drivers.update_one({"id": drv.get("id")}, {"$unset": {f"day_statuses.{ds}": ""}, "$pull": {"rent_free_dates": ds}})
             while await db.transactions.find_one({"id": txn["id"]}):
                 txn["id"] = f"TXN-{uuid.uuid4().hex[:6].upper()}"
             try:
@@ -2628,7 +2628,7 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
                 txn["id"],
                 None,
                 f"{inr(txn['amount'])} · UTR {utr_store or '—'} · {r['method']} · {veh['vehicle_id'] if veh else 'No vehicle'}",
-                drv["id"],
+                drv.get("id"),
             )
             payments_created += 1
             if act == "ev_issue_replacement":
@@ -2642,11 +2642,11 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
                     "marked_by_name": user["name"],
                     "marked_at": ts_now,
                 }
-                await db.drivers.update_one({"id": drv["id"]}, {"$set": {f"day_statuses.{ds}": entry}, "$pull": {"rent_free_dates": ds}})
+                await db.drivers.update_one({"id": drv.get("id")}, {"$set": {f"day_statuses.{ds}": entry}, "$pull": {"rent_free_dates": ds}})
                 ev_issues_marked += 1
         else:
             if is_legacy:
-                await db.transactions.delete_many({"driver_id": drv["id"], "payment_date": ds})
+                await db.transactions.delete_many({"driver_id": drv.get("id"), "payment_date": ds})
             st_type = "ev_issue" if act == "ev_issue_no_ride" else act
             entry = {
                 "type": st_type,
@@ -2659,10 +2659,10 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
                 "marked_at": now_iso(),
             }
             await db.drivers.update_one(
-                {"id": drv["id"]},
+                {"id": drv.get("id")},
                 {"$set": {f"day_statuses.{ds}": entry}, "$addToSet": {"rent_free_dates": ds}},
             )
-            await audit(user, f"Calendar day marked ({st_type}, Excel)", "driver", drv["id"], None, f"{ds} · {r['remarks']}", drv["id"])
+            await audit(user, f"Calendar day marked ({st_type}, Excel)", "driver", drv.get("id"), None, f"{ds} · {r['remarks']}", drv.get("id"))
             if st_type == "week_off":
                 week_offs_marked += 1
             elif st_type == "ev_issue":
@@ -2884,7 +2884,7 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
         raise HTTPException(400, "Invalid payment date")
     is_legacy = is_legacy_month_date(body.payment_date, settings)
     if not is_legacy:
-        if joining_is_free_day(drv) and body.payment_date <= drv["joining_date"]:
+        if joining_is_free_day(drv) and body.payment_date <= drv.get("joining_date"):
             raise HTTPException(400, "Joining date is rent-free — rent starts on the rent start date")
         if body.payment_date < rent_start(drv):
             raise HTTPException(400, "Payment date is before the driver's rent start date")
@@ -2893,10 +2893,10 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
     ds_info = (drv.get("day_statuses") or {}).get(body.payment_date)
     if ds_info and ds_info.get("no_ride"):
         if is_legacy:
-            await db.drivers.update_one({"id": drv["id"]}, {"$unset": {f"day_statuses.{body.payment_date}": ""}, "$pull": {"rent_free_dates": body.payment_date}})
+            await db.drivers.update_one({"id": drv.get("id")}, {"$unset": {f"day_statuses.{body.payment_date}": ""}, "$pull": {"rent_free_dates": body.payment_date}})
         else:
             raise HTTPException(400, f"This date is marked as {ds_info.get('type')} (No Ride). Remove that day status first before recording a payment.")
-    existing = await db.transactions.find({"driver_id": drv["id"], "payment_date": body.payment_date}, P).to_list(50)
+    existing = await db.transactions.find({"driver_id": drv.get("id"), "payment_date": body.payment_date}, P).to_list(50)
     active = [t for t in existing if t["status"] != "rejected"]
     if active and not body.is_split and not settings["allow_multiple_per_date"]:
         raise HTTPException(409, "A payment already exists for this driver and date. Mark it as a split payment to add another.")
@@ -2932,7 +2932,7 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
     ts_now = now_iso()
     uk = _active_utr_key(utr)
     txn = {
-        "id": f"TXN-{100001 + count + uuid.uuid4().int % 1000}", "driver_id": drv["id"], "driver_name": drv["name"],
+        "id": f"TXN-{100001 + count + uuid.uuid4().int % 1000}", "driver_id": drv.get("id"), "driver_name": drv.get("name"),
         "driver_code": drv.get("driver_code"),
         "vehicle_id": veh["vehicle_id"] if veh else None,
         "vehicle_no": veh["reg_no"] if veh else (drv.get("vehicle_no") or ""),
@@ -2958,9 +2958,9 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
         dup = await find_duplicate_utr(utr)
         raise HTTPException(409, _dup_utr_msg(utr, dup) if dup else f"Duplicate UTR {utr} — already used in another payment")
     if due is not None:
-        await db.drivers.update_one({"id": drv["id"]}, {"$set": {f"day_expected.{body.payment_date}": due}})
+        await db.drivers.update_one({"id": drv.get("id")}, {"$set": {f"day_expected.{body.payment_date}": due}})
     await audit(user, "Transaction submitted", "transaction", txn["id"], None,
-                f"{inr(body.amount)} · UTR {utr or '—'} · {body.method} · {veh['vehicle_id'] if veh else 'No vehicle'}{' · split' if body.is_split else ''}", drv["id"])
+                f"{inr(body.amount)} · UTR {utr or '—'} · {body.method} · {veh['vehicle_id'] if veh else 'No vehicle'}{' · split' if body.is_split else ''}", drv.get("id"))
     txn.pop("_id", None)
     return txn
 
@@ -3054,7 +3054,7 @@ async def approve_txn(tid: str, user=Depends(require("accounts", "admin"))):
     if len(_utr_key(t.get("utr"))) < 6:
         raise HTTPException(400, "Cannot approve: valid UTR / transaction reference (min 6 alphanumeric characters) is required")
     dup = await find_duplicate_utr(t["utr"], exclude_id=tid)
-    if dup:
+    if dup and not (t.get("group_id") and isinstance(dup, dict) and dup.get("group_id") == t["group_id"]):
         raise HTTPException(409, _dup_utr_msg(t["utr"], dup))
     upd = {"status": "approved", "verified_by": user["id"], "verified_by_name": user["name"], "verified_at": now_iso()}
     uk = _active_utr_key(t.get("utr"))
@@ -3071,6 +3071,8 @@ async def approve_txn(tid: str, user=Depends(require("accounts", "admin"))):
     if not done:
         raise HTTPException(409, "This payment was already processed by someone else")
     await audit(user, "Transaction approved", "transaction", tid, "pending", "approved", t["driver_id"])
+    if t.get("group_id"):
+        await db.transactions.update_many({"group_id": t["group_id"], "status": "pending", "id": {"$ne": tid}}, {"$set": upd})
     return await get_txn(tid, user)
 
 
@@ -3102,6 +3104,9 @@ async def reject_txn(tid: str, body: RejectIn, user=Depends(require("accounts", 
         if not still:
             await db.drivers.update_one({"id": t["driver_id"]}, {"$unset": {f"day_expected.{t['payment_date']}": ""}})
     await audit(user, "Transaction rejected", "transaction", tid, "pending", f"rejected: {reason}", t["driver_id"])
+    if t.get("group_id"):
+        await db.transactions.update_many({"group_id": t["group_id"], "status": "pending", "id": {"$ne": tid}},
+            {"$set": upd, "$push": {"rejection_history": {"reason": reason, "by": user["name"], "at": upd["verified_at"], "amount": t["amount"], "utr": t["utr"]}}})
     pd = date.fromisoformat(t["payment_date"]).strftime("%d %b %Y")
     await db.notifications.insert_one({
         "id": str(uuid.uuid4()), "user_id": t["submitted_by"], "txn_id": tid, "driver_id": t["driver_id"],
@@ -3149,7 +3154,7 @@ async def apply_edit(t, body: TxnEdit, user, label):
             raise HTTPException(400, "Invalid payment date")
         drv = await get_driver_or_404(t["driver_id"])
         if not is_legacy:
-            if joining_is_free_day(drv) and body.payment_date <= drv["joining_date"]:
+            if joining_is_free_day(drv) and body.payment_date <= drv.get("joining_date"):
                 raise HTTPException(400, "Joining date is rent-free — rent starts on the rent start date")
             if body.payment_date < rent_start(drv):
                 raise HTTPException(400, "Payment date is before the driver's rent start date")
@@ -3158,7 +3163,7 @@ async def apply_edit(t, body: TxnEdit, user, label):
         ds_info = (drv.get("day_statuses") or {}).get(body.payment_date)
         if ds_info and ds_info.get("no_ride"):
             if is_legacy:
-                await db.drivers.update_one({"id": drv["id"]}, {"$unset": {f"day_statuses.{body.payment_date}": ""}, "$pull": {"rent_free_dates": body.payment_date}})
+                await db.drivers.update_one({"id": drv.get("id")}, {"$unset": {f"day_statuses.{body.payment_date}": ""}, "$pull": {"rent_free_dates": body.payment_date}})
             else:
                 raise HTTPException(400, f"Target date is marked as {ds_info.get('type')} (No Ride). Remove that day status first.")
         if not t.get("is_split") and not settings["allow_multiple_per_date"]:
@@ -3687,11 +3692,11 @@ def day_row(drv, txns, d: date, settings: Optional[dict] = None):
         st = "rejected" if txns else "unpaid"
     latest_act = act[-1] if act else (txns[-1] if txns else {})
     return {
-        "id": drv["id"],
-        "name": drv["name"],
+        "id": drv.get("id"),
+        "name": drv.get("name"),
         "driver_code": drv.get("driver_code"),
-        "mobile": drv["mobile"],
-        "city": drv["city"],
+        "mobile": drv.get("mobile"),
+        "city": drv.get("city"),
         "current_vehicle_id": drv.get("current_vehicle_id"),
         "vehicle_no": drv.get("vehicle_no"),
         "payment_type": ptype,
@@ -3928,6 +3933,7 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
 
     all_vehicles = await db.vehicles.find({}, {"_id": 0, "vehicle_id": 1, "city": 1, "status": 1, "rental_status": 1}).to_list(20000)
     assigned_vids = {d["current_vehicle_id"] for d in drivers if d.get("current_vehicle_id")}
+    drv_city_by_id = {d.get("id"): d.get("city") for d in drivers if d.get("city")}
     city_map = {}
 
     def _c(c):
@@ -3966,7 +3972,7 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
         entry = _c(v.get("city"))
         entry["vehicles_total"] += 1
         if v.get("status") == "Active":
-            if v["vehicle_id"] in assigned_vids or v.get("rental_status") == "rented":
+            if v.get("vehicle_id") in assigned_vids or v.get("rental_status") == "rented":
                 entry["vehicles_rented"] += 1
             else:
                 entry["vehicles_available"] += 1
@@ -4016,7 +4022,7 @@ async def _driver_lockout(key):
 
 
 def _driver_token(drv):
-    return jwt.encode({"sub": drv["id"], "mobile": drv.get("mobile", ""), "role": "driver", "type": "driver_access",
+    return jwt.encode({"sub": drv.get("id"), "mobile": drv.get("mobile", ""), "role": "driver", "type": "driver_access",
                        "exp": datetime.now(timezone.utc) + timedelta(days=DRIVER_TOKEN_DAYS)}, JWT_SECRET, algorithm=JWT_ALG)
 
 
@@ -4151,8 +4157,8 @@ async def driver_login(body: DriverOTPLogin, response: Response):
     token = _driver_token(drv)
     response.set_cookie("driver_access_token", token, httponly=True, secure=True, samesite="none",
                         max_age=DRIVER_TOKEN_DAYS * 86400, path="/")
-    await db.drivers.update_one({"id": drv["id"]}, {"$set": {"last_app_login": now_iso()}})
-    return {"token": token, "driver": {"id": drv["id"], "name": drv.get("name"), "phone": drv.get("mobile"),
+    await db.drivers.update_one({"id": drv.get("id")}, {"$set": {"last_app_login": now_iso()}})
+    return {"token": token, "driver": {"id": drv.get("id"), "name": drv.get("name"), "phone": drv.get("mobile"),
                                        "driver_code": drv.get("driver_code"), "city": drv.get("city")}}
 
 
@@ -4258,7 +4264,7 @@ async def _driver_account(drv):
 
     ptype = drv.get("payment_type") or "rent"
 
-    txns = await db.transactions.find({"driver_id": drv["id"], "status": {"$ne": "rejected"}},
+    txns = await db.transactions.find({"driver_id": drv.get("id"), "status": {"$ne": "rejected"}},
                                       {"_id": 0, "payment_date": 1, "amount": 1, "status": 1}).to_list(20000)
     paid = {}
     today_pending_verification = False
@@ -4425,14 +4431,14 @@ async def driver_me(drv=Depends(current_app_driver_allow_inactive)):
     }
 
     # Find unresolved rejected payments (where accounts team rejected payment and no subsequent pending/approved payment exists)
-    rejected_txns = await db.transactions.find({"driver_id": drv["id"], "status": "rejected"}, P).sort("verified_at", -1).to_list(20)
+    rejected_txns = await db.transactions.find({"driver_id": drv.get("id"), "status": "rejected"}, P).sort("verified_at", -1).to_list(20)
     unresolved_rejected = []
     seen_rejected_dates = set()
     for rt in rejected_txns:
         rdate = rt.get("payment_date")
         if rdate and rdate not in seen_rejected_dates:
             has_active = await db.transactions.find_one({
-                "driver_id": drv["id"],
+                "driver_id": drv.get("id"),
                 "payment_date": rdate,
                 "status": {"$in": ["approved", "pending"]},
             })
@@ -4451,7 +4457,7 @@ async def driver_me(drv=Depends(current_app_driver_allow_inactive)):
 
     return {
         "driver": {
-            "id": drv["id"], "driver_code": drv.get("driver_code"), "name": drv.get("name"),
+            "id": drv.get("id"), "driver_code": drv.get("driver_code"), "name": drv.get("name"),
             "phone": drv.get("mobile"), "city": drv.get("city"), "status": drv.get("status"),
             "payment_type": drv.get("payment_type") or "rent",
             "daily_rent": float(drv.get("daily_rent") or 0),
@@ -4592,7 +4598,7 @@ async def driver_upload_platform_screenshot(
         "original_filename": file.filename or f"{plat}.{ext}",
         "size": len(data),
         "uploaded_by": DRIVER_APP_USER["id"],
-        "owner_driver_id": drv["id"],
+        "owner_driver_id": drv.get("id"),
         "platform": plat,
         "sha256": hashlib.sha256(data).hexdigest(),
         "is_deleted": False,
@@ -4618,17 +4624,17 @@ async def driver_submit_reject_proof(
         raise HTTPException(400, "Invalid payment date (expected YYYY-MM-DD)")
 
     # STRICT GUARD: Screenshot upload is ONLY allowed for dates with an active rejected transaction
-    rej_q = {"driver_id": drv["id"], "payment_date": pd_str, "status": "rejected"}
+    rej_q = {"driver_id": drv.get("id"), "payment_date": pd_str, "status": "rejected"}
     if rejected_txn_id and rejected_txn_id.strip():
         rej_q["id"] = rejected_txn_id.strip()
     rejected_txn = await db.transactions.find_one(rej_q, P, sort=[("verified_at", -1)])
     if not rejected_txn and rejected_txn_id:
-        rejected_txn = await db.transactions.find_one({"driver_id": drv["id"], "payment_date": pd_str, "status": "rejected"}, P, sort=[("verified_at", -1)])
+        rejected_txn = await db.transactions.find_one({"driver_id": drv.get("id"), "payment_date": pd_str, "status": "rejected"}, P, sort=[("verified_at", -1)])
     if not rejected_txn:
         raise HTTPException(403, "Payment proof screenshot upload is only allowed for dates rejected by the Accounts team")
 
     already_active = await db.transactions.find_one({
-        "driver_id": drv["id"],
+        "driver_id": drv.get("id"),
         "payment_date": pd_str,
         "status": {"$in": ["approved", "pending"]},
     }, P)
@@ -4665,7 +4671,7 @@ async def driver_submit_reject_proof(
         "original_filename": screenshot.filename or f"reject_proof_{pd_str}.{ext}",
         "size": len(raw),
         "uploaded_by": DRIVER_APP_USER["id"],
-        "owner_driver_id": drv["id"],
+        "owner_driver_id": drv.get("id"),
         "sha256": hashlib.sha256(raw).hexdigest(),
         "is_deleted": False,
         "created_at": now,
@@ -4708,12 +4714,12 @@ async def driver_submit_reject_proof(
     uk_proof = _active_utr_key(clean_utr)
     txn = {
         "id": txn_id,
-        "driver_id": drv["id"],
-        "driver_name": drv["name"],
+        "driver_id": drv.get("id"),
+        "driver_name": drv.get("name"),
         "driver_code": drv.get("driver_code"),
         "vehicle_id": veh["vehicle_id"] if veh else None,
         "vehicle_no": veh["reg_no"] if veh else drv.get("vehicle_no"),
-        "city": drv["city"],
+        "city": drv.get("city"),
         "payment_date": pd_str,
         "amount": final_amount,
         "utr": clean_utr,
@@ -4751,7 +4757,7 @@ async def driver_submit_reject_proof(
         txn_id,
         rejected_txn["id"],
         f"{inr(final_amount)} · UTR {clean_utr} · screenshot proof for {pd_str} (Pending Accounts)",
-        drv["id"],
+        drv.get("id"),
     )
 
     try:
@@ -4766,7 +4772,7 @@ async def driver_submit_reject_proof(
                 "user_id": au["id"],
                 "type": "driver_payment_received",
                 "txn_id": txn_id,
-                "driver_id": drv["id"],
+                "driver_id": drv.get("id"),
                 "driver_name": drv.get("name"),
                 "driver_code": drv.get("driver_code"),
                 "amount": final_amount,
@@ -4822,7 +4828,7 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
         plat = str(p_k or "").strip().lower()
         fid_str = str(p_fid or "").strip()
         if plat in COMMISSION_PLATFORMS and fid_str:
-            frec = await db.files.find_one({"id": fid_str, "owner_driver_id": drv["id"], "is_deleted": False}, {"_id": 0, "id": 1})
+            frec = await db.files.find_one({"id": fid_str, "owner_driver_id": drv.get("id"), "is_deleted": False}, {"_id": 0, "id": 1})
             if not frec:
                 raise HTTPException(400, f"Uploaded {plat.title()} screenshot not found, please upload again")
             clean_platform_shots[plat] = fid_str
@@ -4891,7 +4897,7 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
     amount_paise = int(round(order_amount * 100))
     gateway = "razorpay" if rzp_client else "sandbox"
     order_doc = {
-        "id": oid_, "driver_id": drv["id"], "kind": body.kind, "amount": order_amount,
+        "id": oid_, "driver_id": drv.get("id"), "kind": body.kind, "amount": order_amount,
         "amount_paise": amount_paise, "payment_type": ptype, "earnings": body.earnings,
         "platform_screenshots": clean_platform_shots,
         "covers_dates": dates, "covers_amounts": covers_amounts,
@@ -4913,7 +4919,7 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
                     "payment_capture": 1,
                     "receipt": oid_[:40],
                     "notes": {
-                        "driver_id": drv["id"],
+                        "driver_id": drv.get("id"),
                         "driver_code": drv.get("driver_code") or "",
                         "driver_name": drv.get("name") or "",
                         "city": drv.get("city") or "",
@@ -5478,7 +5484,7 @@ async def _finalize_driver_payment(
 
 @api.post("/driver/payments/verify")
 async def driver_payments_verify(body: DriverVerifyIn, drv=Depends(current_app_driver)):
-    order = await db.driver_payment_orders.find_one({"id": body.payment_id, "driver_id": drv["id"]}, P)
+    order = await db.driver_payment_orders.find_one({"id": body.payment_id, "driver_id": drv.get("id")}, P)
     if not order:
         raise HTTPException(404, "Payment order not found")
     if order.get("status") == "paid" and order.get("txn_ids"):
@@ -6104,7 +6110,7 @@ async def admin_razorpay_reconcile(
 
 @api.get("/driver/files/{fid}")
 async def driver_file(fid: str, drv=Depends(current_app_driver)):
-    rec = await db.files.find_one({"id": fid, "owner_driver_id": drv["id"], "is_deleted": False}, P)
+    rec = await db.files.find_one({"id": fid, "owner_driver_id": drv.get("id"), "is_deleted": False}, P)
     if not rec:
         ids = [x for x in (drv.get("id"), drv.get("driver_code")) if x]
         if await db.transactions.find_one({"file_id": fid, "driver_id": {"$in": ids}}, {"_id": 1}):
@@ -6115,14 +6121,14 @@ async def driver_file(fid: str, drv=Depends(current_app_driver)):
     return Response(content=data, media_type=rec["content_type"])
 @api.post("/driver/kyc/ack-approved")
 async def driver_kyc_ack_approved(drv=Depends(current_app_driver)):
-    await db.drivers.update_one({"id": drv["id"]}, {"$set": {"kyc_approved_seen": True}})
+    await db.drivers.update_one({"id": drv.get("id")}, {"$set": {"kyc_approved_seen": True}})
     return {"ok": True}
 
 
 @api.post("/driver/kyc/snooze")
 async def driver_kyc_snooze(drv=Depends(current_app_driver)):
     snooze_time = (datetime.now(timezone.utc) + timedelta(hours=6)).isoformat()
-    await db.drivers.update_one({"id": drv["id"]}, {"$set": {"kyc_snoozed_until": snooze_time}})
+    await db.drivers.update_one({"id": drv.get("id")}, {"$set": {"kyc_snoozed_until": snooze_time}})
     return {"ok": True}
 
 
@@ -6133,14 +6139,14 @@ async def driver_apply_leave(drv=Depends(current_app_driver)):
 
 @api.post("/driver/account-deletion-request")
 async def driver_deletion_request(drv=Depends(current_app_driver)):
-    await db.drivers.update_one({"id": drv["id"]}, {"$set": {"account_deletion_requested": True, "deletion_requested_at": now_iso()}})
+    await db.drivers.update_one({"id": drv.get("id")}, {"$set": {"account_deletion_requested": True, "deletion_requested_at": now_iso()}})
     return {"ok": True}
 
 
 @api.get("/driver/attendance/today")
 async def driver_att_today(drv=Depends(current_app_driver)):
     today = today_ist().isoformat()
-    rec = await db.driver_attendance.find_one({"driver_id": drv["id"], "date": today}, P)
+    rec = await db.driver_attendance.find_one({"driver_id": drv.get("id"), "date": today}, P)
     return {"geofence_enabled": False, "record": rec}
 
 
@@ -6153,7 +6159,7 @@ async def driver_att_checkin(
     drv=Depends(current_app_driver),
 ):
     today = today_ist().isoformat()
-    existing = await db.driver_attendance.find_one({"driver_id": drv["id"], "date": today})
+    existing = await db.driver_attendance.find_one({"driver_id": drv.get("id"), "date": today})
     if existing:
         raise HTTPException(status_code=400, detail="Already checked in today")
     fid = None
@@ -6166,12 +6172,12 @@ async def driver_att_checkin(
             fid = f"selfie_{uuid.uuid4().hex[:12]}"
             await db.files.insert_one({
                 "id": fid, "storage_path": res["path"], "content_type": selfie.content_type or "image/jpeg",
-                "original_filename": selfie.filename, "size": len(data), "owner_driver_id": drv["id"],
+                "original_filename": selfie.filename, "size": len(data), "owner_driver_id": drv.get("id"),
                 "created_at": now_iso(), "is_deleted": False,
             })
     rec = {
         "id": f"att_{uuid.uuid4().hex[:12]}",
-        "driver_id": drv["id"],
+        "driver_id": drv.get("id"),
         "date": today,
         "check_in": now_iso(),
         "lat": lat, "lng": lng,
@@ -6179,7 +6185,7 @@ async def driver_att_checkin(
         "created_at": now_iso(),
     }
     await db.driver_attendance.insert_one(rec)
-    await db.drivers.update_one({"id": drv["id"]}, {"$set": {f"app_checkins.{today}.check_in": rec["check_in"]}})
+    await db.drivers.update_one({"id": drv.get("id")}, {"$set": {f"app_checkins.{today}.check_in": rec["check_in"]}})
     rec.pop("_id", None)
     return {"ok": True, "record": rec}
 
@@ -6191,20 +6197,20 @@ async def driver_att_checkout(
     drv=Depends(current_app_driver),
 ):
     today = today_ist().isoformat()
-    att = await db.driver_attendance.find_one({"driver_id": drv["id"], "date": today})
+    att = await db.driver_attendance.find_one({"driver_id": drv.get("id"), "date": today})
     if not att:
         raise HTTPException(status_code=400, detail="No check-in found for today")
     if att.get("check_out"):
         raise HTTPException(status_code=400, detail="Already checked out today")
     co = now_iso()
     await db.driver_attendance.update_one({"_id": att["_id"]}, {"$set": {"check_out": co, "check_out_lat": lat, "check_out_lng": lng}})
-    await db.drivers.update_one({"id": drv["id"]}, {"$set": {f"app_checkins.{today}.check_out": co}})
+    await db.drivers.update_one({"id": drv.get("id")}, {"$set": {f"app_checkins.{today}.check_out": co}})
     return {"ok": True}
 
 
 @api.get("/driver/odometer-images")
 async def driver_odometer_images(drv=Depends(current_app_driver)):
-    imgs = await db.driver_odometer_images.find({"driver_id": drv["id"], "is_deleted": {"$ne": True}}, P).sort("created_at", -1).to_list(100)
+    imgs = await db.driver_odometer_images.find({"driver_id": drv.get("id"), "is_deleted": {"$ne": True}}, P).sort("created_at", -1).to_list(100)
     return imgs
 
 
@@ -6219,11 +6225,11 @@ async def driver_odometer_image_upload(photo: UploadFile = File(...), reading: O
     fid = f"file_{uuid.uuid4().hex[:12]}"
     await db.files.insert_one({
         "id": fid, "storage_path": res["path"], "content_type": photo.content_type or "image/jpeg",
-        "original_filename": photo.filename, "size": len(data), "owner_driver_id": drv["id"],
+        "original_filename": photo.filename, "size": len(data), "owner_driver_id": drv.get("id"),
         "created_at": now_iso(), "is_deleted": False,
     })
     doc = {
-        "id": f"odo_{uuid.uuid4().hex[:12]}", "driver_id": drv["id"], "file_id": fid,
+        "id": f"odo_{uuid.uuid4().hex[:12]}", "driver_id": drv.get("id"), "file_id": fid,
         "url": f"/api/driver/files/{fid}", "reading": reading, "created_at": now_iso(),
     }
     await db.driver_odometer_images.insert_one(doc)
@@ -6233,7 +6239,7 @@ async def driver_odometer_image_upload(photo: UploadFile = File(...), reading: O
 
 @api.delete("/driver/odometer-images/{image_id}")
 async def driver_odometer_image_delete(image_id: str, drv=Depends(current_app_driver)):
-    await db.driver_odometer_images.update_one({"id": image_id, "driver_id": drv["id"]}, {"$set": {"is_deleted": True}})
+    await db.driver_odometer_images.update_one({"id": image_id, "driver_id": drv.get("id")}, {"$set": {"is_deleted": True}})
     return {"ok": True}
 
 
@@ -6253,10 +6259,10 @@ async def driver_odometer_submit(photo: UploadFile = File(None), reading: Option
             fid = f"file_{uuid.uuid4().hex[:12]}"
             await db.files.insert_one({
                 "id": fid, "storage_path": res["path"], "content_type": photo.content_type or "image/jpeg",
-                "original_filename": photo.filename, "size": len(data), "owner_driver_id": drv["id"],
+                "original_filename": photo.filename, "size": len(data), "owner_driver_id": drv.get("id"),
                 "created_at": now_iso(), "is_deleted": False,
             })
-    await db.drivers.update_one({"id": drv["id"]}, {"$set": {
+    await db.drivers.update_one({"id": drv.get("id")}, {"$set": {
         "last_odometer_reading": reading,
         "last_odometer_date": today,
         "last_odometer_photo_id": fid,
@@ -6427,11 +6433,11 @@ async def driver_submit_kyc(
         fid = f"kyc_{uuid.uuid4().hex[:12]}"
         await db.files.insert_one({
             "id": fid, "storage_path": res["path"], "content_type": file.content_type or "image/jpeg",
-            "original_filename": file.filename, "size": len(data), "owner_driver_id": drv["id"],
+            "original_filename": file.filename, "size": len(data), "owner_driver_id": drv.get("id"),
             "created_at": now_iso(), "is_deleted": False,
         })
         docs[name] = f"/api/driver/files/{fid}"
-    await db.drivers.update_one({"id": drv["id"]}, {"$set": {
+    await db.drivers.update_one({"id": drv.get("id")}, {"$set": {
         "kyc_status": "submitted", "kyc_submitted_at": now_iso(), "kyc_documents": docs, "address": address or drv.get("address"),
     }})
     return {"ok": True, "kyc_status": "submitted"}
@@ -6447,7 +6453,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
     settings = await get_settings()
     first = date(y, m, 1)
     last = (date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1))
-    txns = await db.transactions.find({"driver_id": drv["id"]}, P).sort("submitted_at", 1).to_list(5000)
+    txns = await db.transactions.find({"driver_id": drv.get("id")}, P).sort("submitted_at", 1).to_list(5000)
     by_date = {}
     for t in txns:
         by_date.setdefault(t["payment_date"], []).append(t)
@@ -6677,6 +6683,456 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
 
 
 # ================== END DRIVER APP ==================
+
+
+# ===================== Driver Chat (driver <-> support) =====================
+import uuid as _cu
+from datetime import datetime as _cdt, timezone as _ctz
+from pathlib import Path as _CPath
+from fastapi.responses import FileResponse as _CFileResponse
+
+CHAT_DIR = _CPath(__file__).parent / "uploads" / "driver_chat"
+CHAT_DIR.mkdir(parents=True, exist_ok=True)
+CHAT_MAX = 25 * 1024 * 1024
+CHAT_TYPES = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp", "gif": "image/gif",
+              "heic": "image/heic", "pdf": "application/pdf", "mp4": "video/mp4", "mov": "video/quicktime",
+              "3gp": "video/3gpp", "webm": "video/webm", "m4a": "audio/mp4", "mp3": "audio/mpeg", "aac": "audio/aac",
+              "ogg": "audio/ogg", "oga": "audio/ogg", "wav": "audio/wav", "weba": "audio/webm"}
+
+
+def _chat_now():
+    return _cdt.now(_ctz.utc).isoformat()
+
+
+async def _chat_save(f, voice: bool):
+    fname = f.filename or "file"
+    ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
+    if ext not in CHAT_TYPES:
+        raise HTTPException(400, f"File type .{ext} is not allowed")
+    data = await f.read()
+    if not data:
+        raise HTTPException(400, "Empty file")
+    if len(data) > CHAT_MAX:
+        raise HTTPException(413, "File too large (max 25 MB)")
+    mid, mime = str(_cu.uuid4()), CHAT_TYPES[ext]
+    if voice and mime.startswith("video/"):
+        mime = "audio/" + mime.split("/")[1]
+    (CHAT_DIR / f"{mid}.{ext}").write_bytes(data)
+    top = mime.split("/")[0]
+    kind = "voice" if voice else (top if top in ("image", "video", "audio") else "file")
+    return {"id": mid, "name": fname[:120], "ext": ext, "mime": mime, "size": len(data), "kind": kind}
+
+
+def _chat_out(m):
+    md = m.get("media")
+    return {"id": m["id"], "sender": m["sender"], "sender_name": m.get("sender_name"), "body": m.get("body", ""),
+            "created_at": m["created_at"],
+            "read": m.get("read_by_staff") if m["sender"] == "driver" else m.get("read_by_driver"),
+            "media": {k: md[k] for k in ("id", "name", "mime", "size", "kind")} if md else None}
+
+
+def _chat_file(md):
+    p = CHAT_DIR / f"{md['id']}.{md['ext']}"
+    if not p.exists():
+        raise HTTPException(404, "File missing")
+    return _CFileResponse(p, media_type=md["mime"], filename=md["name"])
+
+
+# ---------- Driver app ----------
+@api.get("/driver/chat")
+async def driver_chat_list(drv=Depends(current_app_driver)):
+    msgs = await db.driver_chat.find({"driver_id": drv["id"]}, {"_id": 0}).sort("created_at", 1).to_list(2000)
+    await db.driver_chat.update_many({"driver_id": drv["id"], "sender": "staff", "read_by_driver": False},
+                                     {"$set": {"read_by_driver": True}})
+    return [_chat_out(m) for m in msgs]
+
+
+@api.get("/driver/chat-unread")
+async def driver_chat_unread(drv=Depends(current_app_driver)):
+    n = await db.driver_chat.count_documents({"driver_id": drv["id"], "sender": "staff", "read_by_driver": False})
+    return {"unread": n}
+
+
+@api.post("/driver/chat", status_code=201)
+async def driver_chat_send(message: str = Form(""), is_voice: bool = Form(False),
+                           file: Optional[UploadFile] = File(None), drv=Depends(current_app_driver)):
+    text = (message or "").strip()[:5000]
+    media = await _chat_save(file, is_voice) if file is not None and file.filename else None
+    if not text and not media:
+        raise HTTPException(400, "Empty message")
+    m = {"id": str(_cu.uuid4()), "driver_id": drv["id"],
+         "driver_code": drv.get("driver_code") or drv.get("code"), "driver_name": drv.get("name"),
+         "city": drv.get("city"), "sender": "driver", "sender_name": drv.get("name") or "Driver",
+         "body": text, "media": media, "created_at": _chat_now(), "read_by_driver": True, "read_by_staff": False}
+    await db.driver_chat.insert_one(dict(m))
+    return _chat_out(m)
+
+
+@api.get("/driver/chat/media/{mid}")
+async def driver_chat_media(mid: str, drv=Depends(current_app_driver)):
+    m = await db.driver_chat.find_one({"media.id": mid, "driver_id": drv["id"]}, {"_id": 0, "media": 1})
+    if not m:
+        raise HTTPException(404, "Not found")
+    return _chat_file(m["media"])
+
+
+# ---------- Admin / staff ----------
+@api.get("/chats")
+async def staff_chat_threads(user=Depends(current_user)):
+    pipe = [{"$sort": {"created_at": 1}},
+            {"$group": {"_id": "$driver_id", "driver_code": {"$last": "$driver_code"},
+                        "driver_name": {"$last": "$driver_name"}, "city": {"$last": "$city"},
+                        "last_body": {"$last": "$body"}, "last_kind": {"$last": "$media.kind"},
+                        "last_sender": {"$last": "$sender"}, "last_at": {"$last": "$created_at"},
+                        "unread": {"$sum": {"$cond": [{"$and": [{"$eq": ["$sender", "driver"]},
+                                                                 {"$eq": ["$read_by_staff", False]}]}, 1, 0]}}}},
+            {"$sort": {"last_at": -1}}, {"$limit": 500}]
+    out = []
+    async for r in db.driver_chat.aggregate(pipe):
+        r["driver_id"] = r.pop("_id")
+        out.append(r)
+    return out
+
+
+@api.get("/chats-unread")
+async def staff_chat_unread(user=Depends(current_user)):
+    return {"unread": await db.driver_chat.count_documents({"sender": "driver", "read_by_staff": False})}
+
+
+@api.get("/chats/media/{mid}")
+async def staff_chat_media(mid: str, user=Depends(current_user)):
+    m = await db.driver_chat.find_one({"media.id": mid}, {"_id": 0, "media": 1})
+    if not m:
+        raise HTTPException(404, "Not found")
+    return _chat_file(m["media"])
+
+
+@api.get("/chats/{driver_id}")
+async def staff_chat_thread(driver_id: str, user=Depends(current_user)):
+    drv = await db.drivers.find_one({"id": driver_id}, {"_id": 0, "id": 1, "name": 1, "driver_code": 1, "phone": 1, "city": 1})
+    if not drv:
+        raise HTTPException(404, "Driver not found")
+    msgs = await db.driver_chat.find({"driver_id": driver_id}, {"_id": 0}).sort("created_at", 1).to_list(2000)
+    await db.driver_chat.update_many({"driver_id": driver_id, "sender": "driver", "read_by_staff": False},
+                                     {"$set": {"read_by_staff": True}})
+    return {"driver": drv, "messages": [_chat_out(m) for m in msgs]}
+
+
+@api.post("/chats/{driver_id}", status_code=201)
+async def staff_chat_reply(driver_id: str, message: str = Form(""), is_voice: bool = Form(False),
+                           file: Optional[UploadFile] = File(None), user=Depends(require("staff", "accounts", "admin"))):
+    drv = await db.drivers.find_one({"id": driver_id}, {"_id": 0, "id": 1, "name": 1, "driver_code": 1, "city": 1})
+    if not drv:
+        raise HTTPException(404, "Driver not found")
+    text = (message or "").strip()[:5000]
+    media = await _chat_save(file, is_voice) if file is not None and file.filename else None
+    if not text and not media:
+        raise HTTPException(400, "Empty message")
+    m = {"id": str(_cu.uuid4()), "driver_id": driver_id, "driver_code": drv.get("driver_code"),
+         "driver_name": drv.get("name"), "city": drv.get("city"), "sender": "staff",
+         "sender_name": (user or {}).get("name") or "Route39 Support", "body": text, "media": media,
+         "created_at": _chat_now(), "read_by_driver": False, "read_by_staff": True,
+         "staff_id": (user or {}).get("id")}
+    await db.driver_chat.insert_one(dict(m))
+    return _chat_out(m)
+# =================== end Driver Chat ===================
+
+
+# ===================== Driver Tickets =====================
+import re as _tre
+from pymongo import ReturnDocument as _TRD
+
+TICKET_STATUSES = ["open", "seen", "in_progress", "pending", "resolved", "not_solved"]
+TICKET_CLOSED = {"resolved", "not_solved"}
+TICKET_CATEGORIES = ["Rent / Payment", "Vehicle", "Charging", "App issue", "Other"]
+
+
+async def _tkt_next():
+    r = await db.counters.find_one_and_update({"id": "driver_ticket_seq"}, {"$inc": {"tkt_seq": 1}},
+                                              upsert=True, return_document=_TRD.AFTER)
+    return r["tkt_seq"]
+
+
+def _tkt_hist(status, by, by_name, note=""):
+    return {"status": status, "by": by, "by_name": by_name, "note": note, "at": _chat_now()}
+
+
+def _tkt_out(t, extra=None):
+    keys = ("id", "number", "driver_id", "driver_code", "driver_name", "phone", "city", "category", "subject",
+            "description", "status", "history", "created_at", "updated_at")
+    o = {k: t.get(k) for k in keys}
+    o["has_update"] = not t.get("driver_seen_update", True)
+    if extra:
+        o.update(extra)
+    return o
+
+
+async def _tkt_msgs(tid):
+    msgs = await db.driver_chat.find({"ticket_id": tid}, {"_id": 0}).sort("created_at", 1).to_list(2000)
+    return [_chat_out(m) for m in msgs]
+
+
+async def _tkt_add_msg(t, sender, sender_name, text, media, staff_id=None):
+    m = {"id": str(_cu.uuid4()), "ticket_id": t["id"], "driver_id": t["driver_id"], "driver_code": t.get("driver_code"),
+         "driver_name": t.get("driver_name"), "city": t.get("city"), "sender": sender, "sender_name": sender_name,
+         "body": text, "media": media, "created_at": _chat_now(), "read_by_driver": sender == "driver",
+         "read_by_staff": sender == "staff", "staff_id": staff_id}
+    await db.driver_chat.insert_one(dict(m))
+    return m
+
+
+# ---------- Driver app ----------
+@api.get("/driver/tickets")
+async def driver_ticket_list(drv=Depends(current_app_driver)):
+    ts = await db.driver_tickets.find({"driver_id": drv["id"]}, {"_id": 0}).sort("updated_at", -1).to_list(500)
+    return [_tkt_out(t) for t in ts]
+
+
+@api.get("/driver/tickets-unread")
+async def driver_ticket_unread(drv=Depends(current_app_driver)):
+    return {"unread": await db.driver_tickets.count_documents({"driver_id": drv["id"], "driver_seen_update": False})}
+
+
+@api.post("/driver/tickets", status_code=201)
+async def driver_ticket_create(category: str = Form(...), subject: str = Form(...), description: str = Form(""),
+                               is_voice: bool = Form(False), file: Optional[UploadFile] = File(None),
+                               drv=Depends(current_app_driver)):
+    subject = (subject or "").strip()[:150]
+    if len(subject) < 3:
+        raise HTTPException(400, "Please enter a short subject")
+    category = category if category in TICKET_CATEGORIES else "Other"
+    media = await _chat_save(file, is_voice) if file is not None and file.filename else None
+    seq, now_ = await _tkt_next(), _chat_now()
+    name = drv.get("name") or "Driver"
+    t = {"id": str(_cu.uuid4()), "seq": seq, "number": f"TKT-{seq:05d}", "driver_id": drv["id"],
+         "driver_code": drv.get("driver_code") or drv.get("code"), "driver_name": drv.get("name"),
+         "phone": drv.get("phone") or drv.get("mobile"), "city": drv.get("city"), "category": category,
+         "subject": subject, "description": (description or "").strip()[:5000], "status": "open",
+         "history": [_tkt_hist("open", "driver", name, "Ticket raised")], "created_at": now_, "updated_at": now_,
+         "driver_seen_update": True, "staff_unread": True}
+    await db.driver_tickets.insert_one(dict(t))
+    if media:
+        await _tkt_add_msg(t, "driver", name, "", media)
+    return _tkt_out(t)
+
+
+@api.get("/driver/tickets/{tid}")
+async def driver_ticket_detail(tid: str, drv=Depends(current_app_driver)):
+    t = await db.driver_tickets.find_one({"id": tid, "driver_id": drv["id"]}, {"_id": 0})
+    if not t:
+        raise HTTPException(404, "Ticket not found")
+    msgs = await _tkt_msgs(tid)
+    await db.driver_chat.update_many({"ticket_id": tid, "sender": "staff", "read_by_driver": False}, {"$set": {"read_by_driver": True}})
+    await db.driver_tickets.update_one({"id": tid}, {"$set": {"driver_seen_update": True}})
+    return _tkt_out(t, {"messages": msgs, "has_update": False})
+
+
+@api.post("/driver/tickets/{tid}/messages", status_code=201)
+async def driver_ticket_message(tid: str, message: str = Form(""), is_voice: bool = Form(False),
+                                file: Optional[UploadFile] = File(None), drv=Depends(current_app_driver)):
+    t = await db.driver_tickets.find_one({"id": tid, "driver_id": drv["id"]}, {"_id": 0})
+    if not t:
+        raise HTTPException(404, "Ticket not found")
+    if t["status"] in TICKET_CLOSED:
+        raise HTTPException(400, "This ticket is closed. Reopen it to send a message.")
+    text = (message or "").strip()[:5000]
+    media = await _chat_save(file, is_voice) if file is not None and file.filename else None
+    if not text and not media:
+        raise HTTPException(400, "Empty message")
+    m = await _tkt_add_msg(t, "driver", drv.get("name") or "Driver", text, media)
+    await db.driver_tickets.update_one({"id": tid}, {"$set": {"updated_at": m["created_at"], "staff_unread": True}})
+    return _chat_out(m)
+
+
+@api.post("/driver/tickets/{tid}/reopen")
+async def driver_ticket_reopen(tid: str, drv=Depends(current_app_driver)):
+    t = await db.driver_tickets.find_one({"id": tid, "driver_id": drv["id"]}, {"_id": 0})
+    if not t:
+        raise HTTPException(404, "Ticket not found")
+    if t["status"] not in TICKET_CLOSED:
+        raise HTTPException(400, "Ticket is already open")
+    h = _tkt_hist("open", "driver", drv.get("name") or "Driver", "Reopened by driver")
+    await db.driver_tickets.update_one({"id": tid}, {"$set": {"status": "open", "updated_at": h["at"], "staff_unread": True},
+                                                      "$push": {"history": h}})
+    return _tkt_out(await db.driver_tickets.find_one({"id": tid}, {"_id": 0}))
+
+
+# ---------- Admin / staff ----------
+class _TktStatusIn(BaseModel):
+    status: str
+    note: str = ""
+
+
+@api.get("/driver-tickets")
+async def staff_ticket_list(status: str = "", q: str = "", user=Depends(current_user)):
+    f = {}
+    if status and status != "all":
+        f["status"] = status
+    if q.strip():
+        rx = {"$regex": _tre.escape(q.strip()), "$options": "i"}
+        f["$or"] = [{"number": rx}, {"driver_name": rx}, {"driver_code": rx}, {"phone": rx}, {"subject": rx}]
+    ts = await db.driver_tickets.find(f, {"_id": 0}).sort("updated_at", -1).to_list(500)
+    counts = {s: await db.driver_tickets.count_documents({"status": s}) for s in TICKET_STATUSES}
+    return {"tickets": [_tkt_out(t, {"staff_unread": t.get("staff_unread", False)}) for t in ts], "counts": counts}
+
+
+@api.get("/driver-tickets/{tid}")
+async def staff_ticket_detail(tid: str, user=Depends(current_user)):
+    t = await db.driver_tickets.find_one({"id": tid}, {"_id": 0})
+    if not t:
+        raise HTTPException(404, "Ticket not found")
+    upd, push = {"staff_unread": False}, None
+    if t["status"] == "open":
+        push = _tkt_hist("seen", "staff", (user or {}).get("name") or "Support", "Seen by support")
+        upd.update({"status": "seen", "updated_at": push["at"], "driver_seen_update": False})
+    await db.driver_tickets.update_one({"id": tid}, {"$set": upd, **({"$push": {"history": push}} if push else {})})
+    await db.driver_chat.update_many({"ticket_id": tid, "sender": "driver", "read_by_staff": False}, {"$set": {"read_by_staff": True}})
+    t = await db.driver_tickets.find_one({"id": tid}, {"_id": 0})
+    return _tkt_out(t, {"messages": await _tkt_msgs(tid), "staff_unread": False})
+
+
+@api.post("/driver-tickets/{tid}/status")
+async def staff_ticket_status(tid: str, body: _TktStatusIn, user=Depends(require("staff", "accounts", "admin"))):
+    if body.status not in TICKET_STATUSES:
+        raise HTTPException(400, "Invalid status")
+    t = await db.driver_tickets.find_one({"id": tid}, {"_id": 0})
+    if not t:
+        raise HTTPException(404, "Ticket not found")
+    h = _tkt_hist(body.status, "staff", (user or {}).get("name") or "Support", (body.note or "").strip()[:500])
+    await db.driver_tickets.update_one({"id": tid}, {"$set": {"status": body.status, "updated_at": h["at"], "driver_seen_update": False},
+                                                      "$push": {"history": h}})
+    return _tkt_out(await db.driver_tickets.find_one({"id": tid}, {"_id": 0}))
+
+
+@api.post("/driver-tickets/{tid}/messages", status_code=201)
+async def staff_ticket_message(tid: str, message: str = Form(""), is_voice: bool = Form(False),
+                               file: Optional[UploadFile] = File(None), user=Depends(require("staff", "accounts", "admin"))):
+    t = await db.driver_tickets.find_one({"id": tid}, {"_id": 0})
+    if not t:
+        raise HTTPException(404, "Ticket not found")
+    text = (message or "").strip()[:5000]
+    media = await _chat_save(file, is_voice) if file is not None and file.filename else None
+    if not text and not media:
+        raise HTTPException(400, "Empty message")
+    m = await _tkt_add_msg(t, "staff", (user or {}).get("name") or "Route39 Support", text, media, (user or {}).get("id"))
+    await db.driver_tickets.update_one({"id": tid}, {"$set": {"updated_at": m["created_at"], "driver_seen_update": False}})
+    return _chat_out(m)
+# =================== end Driver Tickets ===================
+
+
+# ===================== Combined days rent =====================
+from datetime import date as _cdate, timedelta as _ctd
+
+
+@api.get("/drivers/{did}/unpaid-dates")
+async def driver_unpaid_dates(did: str, month: str, user=Depends(current_user)):
+    drv = await get_driver_or_404(did)
+    try:
+        y, m = map(int, month.split("-"))
+        first = _cdate(y, m, 1)
+    except Exception:
+        raise HTTPException(400, "Invalid month (use YYYY-MM)")
+    last = (_cdate(y + 1, 1, 1) if m == 12 else _cdate(y, m + 1, 1)) - _ctd(days=1)
+    start = first
+    try:
+        start = max(start, _cdate.fromisoformat(rent_start(drv)))
+    except Exception:
+        pass
+    if joining_is_free_day(drv) and drv.get("joining_date"):
+        try:
+            start = max(start, _cdate.fromisoformat(drv["joining_date"]) + _ctd(days=1))
+        except Exception:
+            pass
+    end = min(last, today_ist())
+    ds = drv.get("day_statuses") or {}
+    txns = await db.transactions.find({"driver_id": drv["id"], "payment_date": {"$gte": first.isoformat(), "$lte": last.isoformat()},
+                                       "status": {"$ne": "rejected"}}, {"_id": 0, "payment_date": 1}).to_list(5000)
+    taken = {t["payment_date"] for t in txns}
+    out, d = [], start
+    while d <= end:
+        s = d.isoformat()
+        if s not in taken and not ds.get(s):
+            out.append(s)
+        d += _ctd(days=1)
+    rent = drv.get("daily_rent") or drv.get("rent_amount") or drv.get("rent") or 0
+    return {"month": month, "dates": out, "daily_rent": rent, "rent_start": rent_start(drv)}
+
+
+class _CombinedTxnIn(BaseModel):
+    driver_id: str
+    dates: list[str]
+    amount: float
+    utr: str = ""
+    method: str = "UPI"
+    remarks: str = ""
+    file_id: Optional[str] = None
+    vehicle_id: Optional[str] = None
+
+
+@api.post("/transactions/combined")
+async def create_combined_txn(body: _CombinedTxnIn, user=Depends(require("staff", "accounts", "admin"))):
+    dates = sorted(set(d.strip() for d in body.dates if d and d.strip()))
+    if len(dates) < 2:
+        raise HTTPException(400, "Pick at least 2 dates to combine")
+    if len(dates) > 62:
+        raise HTTPException(400, "You can combine at most 62 days")
+    if not body.amount or body.amount <= 0:
+        raise HTTPException(400, "Enter the payment amount")
+    drv = await get_driver_or_404(body.driver_id)
+    settings = await get_settings()
+    rs = rent_start(drv)
+    ds = drv.get("day_statuses") or {}
+    for d in dates:
+        try:
+            pd = _cdate.fromisoformat(d)
+        except ValueError:
+            raise HTTPException(400, f"Invalid date {d}")
+        if joining_is_free_day(drv) and d <= (drv.get("joining_date") or ""):
+            raise HTTPException(400, f"{d}: joining date is rent-free")
+        if d < rs:
+            raise HTTPException(400, f"{d} is before the driver's rent start date")
+        if pd > today_ist() and not settings["allow_future_dates"]:
+            raise HTTPException(400, f"{d}: future dates are not enabled")
+        if ds.get(d):
+            raise HTTPException(400, f"{d} is already marked as {ds[d].get('type')}")
+        if await db.transactions.find_one({"driver_id": drv["id"], "payment_date": d, "status": {"$ne": "rejected"}}, {"_id": 1}):
+            raise HTTPException(409, f"{d} already has a payment")
+    utr = await validate_payment(body.method, body.utr, body.file_id)
+    vid = body.vehicle_id or drv.get("current_vehicle_id")
+    if not vid:
+        raise HTTPException(400, "Select the Vehicle ID used for this payment")
+    veh = await db.vehicles.find_one({"vehicle_id": vid}, P)
+    if not veh:
+        raise HTTPException(400, f"Vehicle {vid} not found")
+    n = len(dates)
+    per = round(body.amount / n, 2)
+    amounts = [per] * (n - 1) + [round(body.amount - per * (n - 1), 2)]
+    gid = f"CMB-{uuid.uuid4().hex[:8].upper()}"
+    note = f"Combined payment · {n} days · total {inr(body.amount)}"
+    remarks = f"{body.remarks.strip()} · {note}" if body.remarks.strip() else note
+    ts_now = now_iso()
+    out = []
+    for d, amt in zip(dates, amounts):
+        count = await db.transactions.count_documents({})
+        txn = {
+            "id": f"TXN-{100001 + count + uuid.uuid4().int % 1000}", "driver_id": drv.get("id"), "driver_name": drv.get("name"),
+            "driver_code": drv.get("driver_code"), "vehicle_id": veh["vehicle_id"], "vehicle_no": veh.get("reg_no") or "",
+            "city": drv.get("city"), "payment_date": d, "amount": amt, "utr": utr, "method": body.method, "file_id": body.file_id,
+            "remarks": remarks, "is_split": False, "status": "pending", "payment_type": "rent", "earnings": None, "due_amount": None,
+            "submitted_by": user["id"], "submitted_by_name": user["name"], "submitted_at": ts_now,
+            "verified_by": None, "verified_by_name": None, "verified_at": None, "rejection_reason": None,
+            "rejection_history": [], "corrections": [], "version": 1,
+            "group_id": gid, "group_dates": dates, "group_total": body.amount,
+        }
+        while await db.transactions.find_one({"id": txn["id"]}):
+            txn["id"] = f"TXN-{uuid.uuid4().hex[:6].upper()}"
+        await db.transactions.insert_one(txn)
+        txn.pop("_id", None)
+        out.append(txn)
+    await audit(user, "Combined payment submitted", "transaction", out[0]["id"], None,
+                f"{inr(body.amount)} · {n} days ({dates[0]} to {dates[-1]}) · UTR {utr} · {body.method} · {gid}", drv.get("id"))
+    return {"group_id": gid, "transactions": out}
+# =================== end Combined days rent ===================
 
 
 app.include_router(api)
