@@ -21,7 +21,7 @@ const EMPTY = { vehicle_id: "", reg_no: "", vin: "", city: "Bangalore", status: 
 
 const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
   const { hasRole } = useUser();
-  const isAdmin = hasRole("admin");
+  const canDelete = hasRole("admin", "staff");
   const [f, setF] = useState(EMPTY);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -134,7 +134,7 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
             </Select>
           </div>
           <div className="flex flex-col-reverse gap-2 w425:flex-row w425:items-center w425:justify-between sm:col-span-2 pt-2">
-            {vehicle && isAdmin ? (
+            {vehicle && canDelete ? (
               <Button
                 type="button"
                 variant="ghost"
@@ -228,7 +228,7 @@ const VEHICLES_FILTER_KEY = "vehicles_state";
 export default function VehiclesPage() {
   const nav = useNavigate();
   const { hasRole } = useUser();
-  const isAdmin = hasRole("admin");
+  const canDelete = hasRole("admin", "staff");
   const [hasUrlFilters] = useState(() => {
     const u = new URLSearchParams(window.location.search);
     return Boolean(u.get("status") || u.get("city") || u.get("driver"));
@@ -522,7 +522,7 @@ export default function VehiclesPage() {
                     <Button size="icon" variant="ghost" className="h-8 w-8" title="Edit" onClick={(e) => { e.stopPropagation(); setEdit(v); }} data-testid={`vehicle-edit-${v.vehicle_id}`}>
                       <Pencil className="h-4 w-4" />
                     </Button>
-                    {isAdmin && (
+                    {canDelete && (
                       <Button size="icon" variant="ghost" className="h-8 w-8 text-[#94A3B8] hover:text-[#DC2626]" title="Delete vehicle" onClick={(e) => { e.stopPropagation(); setToDelete(v); }} data-testid={`vehicle-delete-${v.vehicle_id}`}>
                         <Trash2 className="h-4 w-4" />
                       </Button>

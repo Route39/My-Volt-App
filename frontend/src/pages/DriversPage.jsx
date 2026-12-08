@@ -21,7 +21,7 @@ const DRIVERS_FILTER_KEY = "drivers_state";
 export default function DriversPage() {
   const nav = useNavigate();
   const { hasRole } = useUser();
-  const isAdmin = hasRole("admin");
+  const canDelete = hasRole("admin", "staff");
   const [hasUrlFilters] = useState(() => {
     const u = new URLSearchParams(window.location.search);
     return Boolean(u.get("city") || u.get("vehicle"));
@@ -403,7 +403,7 @@ export default function DriversPage() {
                     <Button size="icon" variant="ghost" className="h-8 w-8" title="Edit" onClick={(e) => { e.stopPropagation(); setEdit(d); }} data-testid={`driver-edit-${d.id}`}>
                       <Pencil className="h-4 w-4" />
                     </Button>
-                    {isAdmin && (
+                    {canDelete && (
                       <Button size="icon" variant="ghost" className="h-8 w-8 text-[#94A3B8] hover:text-[#DC2626]" title="Delete driver" onClick={(e) => { e.stopPropagation(); setToDelete(d); }} data-testid={`driver-delete-${d.id}`}>
                         <Trash2 className="h-4 w-4" />
                       </Button>

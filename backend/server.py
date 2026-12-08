@@ -380,7 +380,7 @@ class TxnIn(BaseModel):
     remarks: str = ""
     is_split: bool = False
     vehicle_id: Optional[str] = None
-    payment_type: Literal["rent", "commission", "salary"] = "rent"
+    payment_type: Literal["rent", "commission", "salary", "vehicle_issue"] = "rent"
     earnings: Optional[float] = None
 
 
@@ -393,7 +393,7 @@ class TxnEdit(BaseModel):
     reason: str = ""
     vehicle_id: Optional[str] = None
     payment_date: Optional[str] = None
-    payment_type: Optional[Literal["rent", "commission", "salary"]] = None
+    payment_type: Optional[Literal["rent", "commission", "salary", "vehicle_issue"]] = None
     earnings: Optional[float] = None
 
 
@@ -673,6 +673,23 @@ def _driver_started_on(drv, ds: str) -> bool:
     return ds >= rs
 
 
+
+class _RentTxnView:
+    """Transactions view for RENT maths: hides Vehicle Issue charges (verified separately in Accounts)."""
+    _EXCL = {"payment_type": {"$ne": "vehicle_issue"}}
+
+    def _f(self, f):
+        return {"$and": [f, self._EXCL]} if f else dict(self._EXCL)
+
+    def find(self, f=None, *a, **k):
+        return db.transactions.find(self._f(f), *a, **k)
+
+    def aggregate(self, pipeline, *a, **k):
+        return db.transactions.aggregate([{"$match": self._EXCL}] + list(pipeline), *a, **k)
+
+
+rent_txns = _RentTxnView()
+
 def expected_between(drv, start: date, end: date, settings: Optional[dict] = None) -> float:
     if (drv.get("payment_type") or "rent") != "rent":
         return 0.0
@@ -802,7 +819,7 @@ async def enrich_driver(drv):
 @api.get("/drivers/{did}")
 async def get_driver(did: str, user=Depends(current_user)):
     drv = await get_driver_or_404(did)
-    txns = await db.transactions.find({"driver_id": did}, P).to_list(5000)
+    txns = await rent_txns.find({"driver_id": did}, P).to_list(5000)
     drv["summary"] = summarize(drv, txns, date.fromisoformat(rent_start(drv)), today_ist())
     return await enrich_driver(drv)
 
@@ -1005,7 +1022,7 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
 
 
 @api.delete("/drivers/{did}")
-async def delete_driver(did: str, user=Depends(require("admin"))):
+async def delete_driver(did: str, user=Depends(require("staff", "admin"))):
     drv = await get_driver_or_404(did)
     ts = now_iso()
     vid = drv.get("current_vehicle_id")
@@ -1287,7 +1304,7 @@ async def update_vehicle(vid: str, body: VehicleIn, user=Depends(require("staff"
 
 
 @api.delete("/vehicles/{vid}")
-async def delete_vehicle(vid: str, user=Depends(require("admin"))):
+async def delete_vehicle(vid: str, user=Depends(require("staff", "admin"))):
     veh = await db.vehicles.find_one({"vehicle_id": vid}, P)
     if not veh:
         raise HTTPException(404, "Vehicle not found")
@@ -1760,7 +1777,7 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
     settings = await get_settings()
     first = date(year, month, 1)
     last = (date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1))
-    txns = await db.transactions.find({"driver_id": did}, P).sort("submitted_at", 1).to_list(5000)
+    txns = await rent_txns.find({"driver_id": did}, P).sort("submitted_at", 1).to_list(5000)
     by_date = {}
     for t in txns:
         by_date.setdefault(t["payment_date"], []).append(t)
@@ -1931,9 +1948,16 @@ async def delete_driver_day_status(did: str, ds: str, user=Depends(require("staf
     if not existing:
         raise HTTPException(404, "No status marked for this date")
     upd = {"$unset": {f"day_statuses.{ds}": ""}}
+    pulls = {}
     if existing.get("no_ride"):
-        upd["$pull"] = {"rent_free_dates": ds}
-    await db.drivers.update_one({"id": did}, upd)
+        pulls["rent_free_dates"] = ds
+    if existing.get("type") == "week_off":
+        pulls["week_off_dates"] = ds
+    if pulls:
+        upd["$pull"] = pulls
+    await db.drivers.update_one({"id": drv["id"]}, upd)
+    if existing.get("type") == "week_off":
+        await db.week_off_requests.update_many({"driver_id": drv["id"], "dates": ds}, {"$pull": {"dates": ds}})
     await audit(user, "Calendar day status removed", "driver", did, f"{ds} · {existing.get('type')}", None, did)
     return {"ok": True, "date": ds}
 
@@ -2112,7 +2136,7 @@ async def _validate_calendar_sheet_rows(raw_rows: list[dict], default_driver_id:
     veh_by_id = {(v.get("vehicle_id") or "").strip().upper(): v for v in all_vehicles if v.get("vehicle_id")}
     veh_by_rk = {v["reg_key"]: v for v in all_vehicles if v.get("reg_key")}
 
-    active_txns = await db.transactions.find(
+    active_txns = await rent_txns.find(
         {"status": {"$ne": "rejected"}},
         {"_id": 0, "id": 1, "driver_id": 1, "driver_name": 1, "driver_code": 1, "city": 1,
          "payment_date": 1, "utr": 1, "method": 1, "amount": 1, "status": 1},
@@ -2366,7 +2390,7 @@ async def _load_calendar_sheet_context(scope: str, driver_id: Optional[str], cit
 
     d_ids = [d.get("id") for d in drivers]
     ym_prefix = f"{year:04d}-{month:02d}"
-    txns = await db.transactions.find(
+    txns = await rent_txns.find(
         {"driver_id": {"$in": d_ids}, "payment_date": {"$regex": f"^{ym_prefix}"}},
         P,
     ).sort("submitted_at", 1).to_list(200000)
@@ -2883,7 +2907,12 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
     except ValueError:
         raise HTTPException(400, "Invalid payment date")
     is_legacy = is_legacy_month_date(body.payment_date, settings)
-    if not is_legacy:
+    is_vi = body.payment_type == "vehicle_issue"
+    if is_vi and not (body.remarks or "").strip():
+        raise HTTPException(400, "Enter the vehicle issue reason")
+    if is_vi and not is_legacy and pd > today_ist() and not settings["allow_future_dates"]:
+        raise HTTPException(400, "Future dates are not enabled")
+    if not is_legacy and not is_vi:
         if joining_is_free_day(drv) and body.payment_date <= drv.get("joining_date"):
             raise HTTPException(400, "Joining date is rent-free — rent starts on the rent start date")
         if body.payment_date < rent_start(drv):
@@ -2891,16 +2920,16 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
         if pd > today_ist() and not settings["allow_future_dates"]:
             raise HTTPException(400, "Future dates are not enabled")
     ds_info = (drv.get("day_statuses") or {}).get(body.payment_date)
-    if ds_info and ds_info.get("no_ride"):
+    if ds_info and ds_info.get("no_ride") and not is_vi:
         if is_legacy:
             await db.drivers.update_one({"id": drv.get("id")}, {"$unset": {f"day_statuses.{body.payment_date}": ""}, "$pull": {"rent_free_dates": body.payment_date}})
         else:
             raise HTTPException(400, f"This date is marked as {ds_info.get('type')} (No Ride). Remove that day status first before recording a payment.")
-    existing = await db.transactions.find({"driver_id": drv.get("id"), "payment_date": body.payment_date}, P).to_list(50)
+    existing = await rent_txns.find({"driver_id": drv.get("id"), "payment_date": body.payment_date}, P).to_list(50)
     active = [t for t in existing if t["status"] != "rejected"]
-    if active and not body.is_split and not settings["allow_multiple_per_date"]:
+    if active and not is_vi and not body.is_split and not settings["allow_multiple_per_date"]:
         raise HTTPException(409, "A payment already exists for this driver and date. Mark it as a split payment to add another.")
-    if not active and existing and not body.is_split:
+    if not active and existing and not is_vi and not body.is_split:
         raise HTTPException(409, "A rejected payment exists for this date. Use 'Correct & Resubmit' instead.")
     if is_legacy:
         utr = (body.utr or "").strip().upper()
@@ -2923,7 +2952,7 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
         raise HTTPException(400, "Select the Vehicle ID used for this payment")
 
     ptype, due = body.payment_type, None
-    if ptype != "rent":
+    if ptype in ("commission", "salary"):
         if not is_legacy and (not body.earnings or body.earnings <= 0):
             raise HTTPException(400, "Enter today's earnings" if ptype == "commission" else "Enter today's total collection")
         if body.earnings and body.earnings > 0:
@@ -3362,7 +3391,7 @@ async def correct_txn(tid: str, body: TxnEdit, user=Depends(require("accounts", 
 
 @api.get("/admin/transactions/duplicates")
 async def list_duplicate_utrs(user=Depends(require("accounts", "admin"))):
-    txns = await db.transactions.find(
+    txns = await rent_txns.find(
         {"status": {"$ne": "rejected"}, "utr": {"$type": "string", "$gt": ""}},
         P,
     ).sort("submitted_at", 1).to_list(200000)
@@ -3422,10 +3451,10 @@ async def accounts_summary(user=Depends(current_user)):
 @api.get("/payments/recent-app")
 async def recent_app_payments(limit: int = Query(20, ge=1, le=100), user=Depends(current_user)):
     q = {"$or": [{"source": {"$in": ["driver_app", "driver_reject_proof"]}}, {"method": "Razorpay"}]}
-    items = await db.transactions.find(q, P).sort("submitted_at", DESCENDING).to_list(limit)
+    items = await rent_txns.find(q, P).sort("submitted_at", DESCENDING).to_list(limit)
     today_str = today_ist().isoformat()
     start = ist_day_start_utc(today_ist())
-    today_txns = await db.transactions.find(
+    today_txns = await rent_txns.find(
         {**q, "status": {"$in": ["approved", "pending"]}, "$or": [{"payment_date": today_str}, {"submitted_at": {"$gte": start}}]},
         {"_id": 0, "amount": 1},
     ).to_list(5000)
@@ -3509,11 +3538,11 @@ async def build_report(kind, report_date, driver_id, date_from, date_to, city=""
     sort = [("payment_date", -1), ("submitted_at", -1)]
     if kind == "daily":
         d = report_date or today_ist().isoformat()
-        txns = await db.transactions.find({**base, "payment_date": d}, P).sort("submitted_at", 1).to_list(5000)
+        txns = await rent_txns.find({**base, "payment_date": d}, P).sort("submitted_at", 1).to_list(5000)
         return f"Daily Rent Collection – {d}", *txn_rows(txns)
     if kind in ("pending", "verified", "rejected"):
         st = {"verified": "approved"}.get(kind, kind)
-        txns = await db.transactions.find({**base, "status": st}, P).sort(sort).to_list(10000)
+        txns = await rent_txns.find({**base, "status": st}, P).sort(sort).to_list(10000)
         title = {"pending": "Pending Accounts Verification", "verified": "Verified Payments", "rejected": "Rejected Payments"}[kind]
         extra = [("rejection_reason", "Rejection Reason")] if kind == "rejected" else []
         return title, *txn_rows(txns, extra)
@@ -3521,11 +3550,11 @@ async def build_report(kind, report_date, driver_id, date_from, date_to, city=""
         if not driver_id:
             raise HTTPException(400, "Select a driver")
         drv = await get_driver_or_404(driver_id)
-        txns = await db.transactions.find({**base, "driver_id": driver_id}, P).sort(sort).to_list(10000)
+        txns = await rent_txns.find({**base, "driver_id": driver_id}, P).sort(sort).to_list(10000)
         return f"Driver Payment History – {drv['name']} ({drv.get('driver_code')})", *txn_rows(txns, [("rejection_reason", "Rejection Reason")])
     if kind == "staff_performance":
         settings = await get_settings()
-        txns = await db.transactions.find(base, P).to_list(20000)
+        txns = await rent_txns.find(base, P).to_list(20000)
         staff = await db.users.find({"role": {"$in": ["staff", "admin"]}}, P).to_list(500)
         rows = []
         for s in staff:
@@ -3547,7 +3576,7 @@ async def build_report(kind, report_date, driver_id, date_from, date_to, city=""
             dq["city"] = cq
         drivers = await db.drivers.find(dq, P).sort("name", 1).to_list(20000)
         pend_by = {}
-        for t in await db.transactions.find({"status": "pending"}, {"_id": 0, "driver_id": 1, "amount": 1}).to_list(50000):
+        for t in await rent_txns.find({"status": "pending"}, {"_id": 0, "driver_id": 1, "amount": 1}).to_list(50000):
             e = pend_by.setdefault(t["driver_id"], [0, 0.0])
             e[0] += 1
             e[1] += float(t.get("amount") or 0)
@@ -3757,7 +3786,7 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
     drivers = await db.drivers.find(f, P).to_list(20000)
     settings = await get_settings()
     by = {}
-    async for t in db.transactions.find({"payment_date": d.isoformat()}, P).sort("submitted_at", 1):
+    async for t in rent_txns.find({"payment_date": d.isoformat()}, P).sort("submitted_at", 1):
         by.setdefault(t["driver_id"], []).append(t)
     all_rows = [day_row(x, by.get(x["id"], []), d, settings) for x in drivers]
 
@@ -3851,20 +3880,27 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
 
 
 @api.get("/overview/fleet")
-async def overview_fleet(date: Optional[str] = None, user=Depends(current_user)):
-    day = date or today_ist().isoformat()
+async def overview_fleet(date: Optional[str] = None, start: Optional[str] = None, end: Optional[str] = None, user=Depends(current_user)):
+    s_str = start or date or today_ist().isoformat()
+    e_str = end or start or date or today_ist().isoformat()
     try:
-        d0 = type(today_ist()).fromisoformat(day)
+        D = type(today_ist())
+        d0, d1 = D.fromisoformat(s_str), D.fromisoformat(e_str)
     except ValueError:
         raise HTTPException(400, "Invalid date format; expected YYYY-MM-DD")
+    if d1 < d0:
+        d0, d1 = d1, d0
+    if (d1 - d0).days > 92:
+        raise HTTPException(400, "Date range too long (max 93 days)")
+    day = d0.isoformat()
     drivers = await db.drivers.find({"status": "Active"}, P).to_list(20000)
     vehicles = await db.vehicles.find({}, {"_id": 0, "vehicle_id": 1, "city": 1, "rental_status": 1, "status": 1}).to_list(20000)
     settings = await get_settings()
     by_drv = {}
-    for t in await db.transactions.find({"payment_date": day}, P).sort("submitted_at", 1).to_list(100000):
+    for t in await rent_txns.find({"payment_date": {"$gte": d0.isoformat(), "$lte": d1.isoformat()}}, P).sort("submitted_at", 1).to_list(200000):
         did = t.get("driver_id")
         if did:
-            by_drv.setdefault(did, []).append(t)
+            by_drv.setdefault((did, t.get("payment_date")), []).append(t)
     assigned = {d["current_vehicle_id"] for d in drivers if d.get("current_vehicle_id")}
     cities = {}
     def C(n):
@@ -3883,22 +3919,25 @@ async def overview_fleet(date: Optional[str] = None, user=Depends(current_user))
     for d in drivers:
         c = C(d.get("city")); c["drivers"] += 1
         if not d.get("current_vehicle_id"): c["drivers_without_vehicle"] += 1
-        r = day_row(d, by_drv.get(d["id"], []), d0, settings)
-        if r["eligible"]:
-            if r["status"] == "verified":
-                c["paid"] += 1
-            elif r["status"] == "pending":
-                c["pending"] += 1
-            elif r["status"] in ("unpaid", "partial", "rejected"):
-                c["unpaid"] += 1
-            c["expected"] = round(c["expected"] + r["expected"], 2)
-            if r["payment_type"] == "rent":
-                c["verified"] = round(c["verified"] + min(r["verified"], r["expected"]), 2)
-                c["outstanding"] = round(c["outstanding"] + r["outstanding"], 2)
+        dd = d0
+        while dd <= d1:
+            r = day_row(d, by_drv.get((d["id"], dd.isoformat()), []), dd, settings)
+            if r["eligible"]:
+                if r["status"] == "verified":
+                    c["paid"] += 1
+                elif r["status"] == "pending":
+                    c["pending"] += 1
+                elif r["status"] in ("unpaid", "partial", "rejected"):
+                    c["unpaid"] += 1
+                c["expected"] = round(c["expected"] + r["expected"], 2)
+                if r["payment_type"] == "rent":
+                    c["verified"] = round(c["verified"] + min(r["verified"], r["expected"]), 2)
+                    c["outstanding"] = round(c["outstanding"] + r["outstanding"], 2)
+            dd += timedelta(days=1)
     rows = sorted(cities.values(), key=lambda x: x["city"])
     tot = {k: round(sum(r[k] for r in rows), 2) if k in ("expected", "verified", "outstanding") else sum(r[k] for r in rows)
            for k in rows[0] if k != "city"} if rows else {}
-    return {"date": day, "totals": tot, "cities": rows}
+    return {"date": day, "start": d0.isoformat(), "end": d1.isoformat(), "days": (d1 - d0).days + 1, "totals": tot, "cities": rows}
 
 
 @api.get("/overview")
@@ -3913,7 +3952,7 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
     drivers = await db.drivers.find({"status": "Active"}, DRV_PROJ).to_list(20000)
     total_drivers = await db.drivers.count_documents({})
     settings = await get_settings()
-    txns = await db.transactions.find({"payment_date": {"$gte": first, "$lte": today.isoformat()}},
+    txns = await rent_txns.find({"payment_date": {"$gte": first, "$lte": today.isoformat()}},
                                       {"_id": 0, "driver_id": 1, "city": 1, "payment_date": 1, "amount": 1, "status": 1}).to_list(200000)
     by = {}
     for t in txns:
@@ -3982,7 +4021,7 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
     m_outstanding = round(m_outstanding, 2)
     m_ver_all = round(sums(mts, "approved"), 2)
     m_pct = round((m_ver_rent_applied / m_exp) * 100.0, 1) if m_exp > 0 else 0.0
-    pending_all_docs = await db.transactions.find({"status": "pending"}, {"_id": 0, "amount": 1}).to_list(20000)
+    pending_all_docs = await rent_txns.find({"status": "pending"}, {"_id": 0, "amount": 1}).to_list(20000)
 
     by_city = sorted(city_map.values(), key=lambda x: x["city"])
     return {"series": series, "month": {"expected": m_exp, "verified": m_ver_rent_applied, "verified_all": m_ver_all,
@@ -4264,7 +4303,7 @@ async def _driver_account(drv):
 
     ptype = drv.get("payment_type") or "rent"
 
-    txns = await db.transactions.find({"driver_id": drv.get("id"), "status": {"$ne": "rejected"}},
+    txns = await rent_txns.find({"driver_id": drv.get("id"), "status": {"$ne": "rejected"}},
                                       {"_id": 0, "payment_date": 1, "amount": 1, "status": 1}).to_list(20000)
     paid = {}
     today_pending_verification = False
@@ -4431,7 +4470,7 @@ async def driver_me(drv=Depends(current_app_driver_allow_inactive)):
     }
 
     # Find unresolved rejected payments (where accounts team rejected payment and no subsequent pending/approved payment exists)
-    rejected_txns = await db.transactions.find({"driver_id": drv.get("id"), "status": "rejected"}, P).sort("verified_at", -1).to_list(20)
+    rejected_txns = await rent_txns.find({"driver_id": drv.get("id"), "status": "rejected"}, P).sort("verified_at", -1).to_list(20)
     unresolved_rejected = []
     seen_rejected_dates = set()
     for rt in rejected_txns:
@@ -4525,7 +4564,7 @@ COMMISSION_PLATFORMS = ("rapido", "ola", "uber")
 @api.get("/driver/payments")
 async def driver_payments(drv=Depends(current_app_driver)):
     await _reconcile_razorpay_orders(driver_id=drv["id"], lookback_days=14)
-    txns = await db.transactions.find({"driver_id": drv["id"]}, P).sort("submitted_at", -1).to_list(2000)
+    txns = await rent_txns.find({"driver_id": drv["id"]}, P).sort("submitted_at", -1).to_list(2000)
     groups = {}
     for t in txns:
         fid = t.get("file_id")
@@ -4845,7 +4884,7 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
                 raise HTTPException(400, "Advance payment is allowed only for tomorrow (1 day ahead).")
             if ptype == "rent" and ((drv.get("day_statuses") or {}).get(body.payment_date) or {}).get("type") == "week_off":
                 raise HTTPException(400, "You are on Week-off on this date — no need to pay.")
-            existing_date_txns = await db.transactions.find(
+            existing_date_txns = await rent_txns.find(
                 {"driver_id": drv["id"], "payment_date": body.payment_date, "status": {"$ne": "rejected"}},
                 {"_id": 0, "amount": 1},
             ).to_list(50)
@@ -4872,7 +4911,7 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
                     free_set = set(drv.get("rent_free_dates") or [])
                     if joining_is_free_day(drv) and join_str:
                         free_set.add(join_str)
-                    prior_txns = await db.transactions.find(
+                    prior_txns = await rent_txns.find(
                         {"driver_id": drv["id"], "status": {"$ne": "rejected"}},
                         {"_id": 0, "payment_date": 1},
                     ).to_list(20000)
@@ -5813,7 +5852,7 @@ async def _reconcile_razorpay_gateway_payments(
         # 3 batch DB queries instead of N+1 sequential queries
         existing_pay_ids = {
             t["razorpay_payment_id"]
-            async for t in db.transactions.find(
+            async for t in rent_txns.find(
                 {"razorpay_payment_id": {"$type": "string", "$gt": ""}},
                 {"_id": 0, "razorpay_payment_id": 1},
             )
@@ -6453,7 +6492,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
     settings = await get_settings()
     first = date(y, m, 1)
     last = (date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1))
-    txns = await db.transactions.find({"driver_id": drv.get("id")}, P).sort("submitted_at", 1).to_list(5000)
+    txns = await rent_txns.find({"driver_id": drv.get("id")}, P).sort("submitted_at", 1).to_list(5000)
     by_date = {}
     for t in txns:
         by_date.setdefault(t["payment_date"], []).append(t)
@@ -7045,7 +7084,7 @@ async def driver_unpaid_dates(did: str, month: str, user=Depends(current_user)):
             pass
     end = min(last, today_ist())
     ds = drv.get("day_statuses") or {}
-    txns = await db.transactions.find({"driver_id": drv["id"], "payment_date": {"$gte": first.isoformat(), "$lte": last.isoformat()},
+    txns = await rent_txns.find({"driver_id": drv["id"], "payment_date": {"$gte": first.isoformat(), "$lte": last.isoformat()},
                                        "status": {"$ne": "rejected"}}, {"_id": 0, "payment_date": 1}).to_list(5000)
     taken = {t["payment_date"] for t in txns}
     out, d = [], start

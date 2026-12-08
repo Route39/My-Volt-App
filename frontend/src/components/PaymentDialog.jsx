@@ -59,7 +59,7 @@ const Screenshot = ({ file, existingId, uploading, scanning, onPick, onClear }) 
 export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, txn, onDone, weekOffsUsed = 0, weekOffLimit = 3 }) => {
   const [form, setForm] = useState({ amount: "", utr: "", method: "UPI", remarks: "", reason: "", vehicle_id: null, payment_type: "rent", earnings: "", payment_date: "" });
   const payDue = (t, e) => Math.round((Number(e) || 0) * (t === "commission" ? 0.5 : 1));
-  const setType = (t) => setForm((f) => ({ ...f, payment_type: t, amount: t === "rent" ? String(driver?.daily_rent ?? f.amount) : (Number(f.earnings) > 0 ? String(payDue(t, f.earnings)) : f.amount) }));
+  const setType = (t) => t && setForm((f) => ({ ...f, payment_type: t, amount: t === "rent" ? String(driver?.daily_rent ?? f.amount) : (Number(f.earnings) > 0 ? String(payDue(t, f.earnings)) : f.amount) }));
   const setEarnings = (v) => setForm((f) => ({ ...f, earnings: v, amount: Number(v) > 0 ? String(payDue(f.payment_type, v)) : f.amount }));
   const vehicles = useVehicles(open);
   const [file, setFile] = useState(null);
@@ -156,7 +156,7 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
       remarks: form.remarks,
       file_id: file?.id || txn?.file_id || null,
       vehicle_id: form.vehicle_id,
-      payment_type: form.payment_type,
+      payment_type: action === "vehicle_issue" ? "vehicle_issue" : (form.payment_type || "rent"),
       earnings: form.payment_type === "rent" ? null : (Number(form.earnings) || null),
       ...(mode === "edit" && form.payment_date ? { payment_date: form.payment_date } : {}),
     };
@@ -231,7 +231,7 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
 
   const showActionTabs = mode === "new";
   const weekOffFull = !isLegacyMonth && weekOffsUsed >= weekOffLimit;
-  const showPaymentForm = !showActionTabs || action === "payment" || (action === "ev_issue" && evReplacement === true);
+  const showPaymentForm = !showActionTabs || action === "payment" || action === "vehicle_issue" || (action === "ev_issue" && evReplacement === true);
   const utrCheck = useUtrCheck(form.utr, { excludeId: txn?.id || null, enabled: open && showPaymentForm && !isLegacyMonth });
   const dialogTitle = !showActionTabs
     ? TITLES[mode]
@@ -241,6 +241,8 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
         ? "VEHICLE / EV ISSUE"
         : action === "other_issue"
           ? "MARK OTHER ISSUE"
+          : action === "vehicle_issue"
+            ? "VEHICLE ISSUE CHARGE"
           : TITLES[mode];
 
   return (
@@ -263,18 +265,19 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
           </div>
         )}
         {showActionTabs && (
-          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4" data-testid="day-action-tabs">
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5" data-testid="day-action-tabs">
             {[
               ["payment", "Rent Payment"],
               ["week_off", isLegacyMonth ? "Week Off" : `Week Off (${weekOffsUsed}/${weekOffLimit})`],
               ["ev_issue", "EV Issue"],
               ["other_issue", "Other Issue"],
+              ["vehicle_issue", "Vehicle Issue"],
             ].map(([k, label]) => (
               <button
                 key={k}
                 type="button"
                 data-testid={`day-action-${k}`}
-                onClick={() => { setAction(k); setError(""); if (k !== "ev_issue") setEvReplacement(null); setOtherChoice(null); }}
+                onClick={() => { setAction(k); setError(""); if (k !== "ev_issue") setEvReplacement(null); setOtherChoice(null); setForm((f) => ({ ...f, payment_type: k === "vehicle_issue" ? "vehicle_issue" : "rent", amount: k === "vehicle_issue" ? "" : String(driver?.daily_rent ?? f.amount), earnings: "" })); }}
                 className={`rounded-md border px-2 py-2 text-xs font-medium transition-colors ${
                   action === k ? "border-[var(--r39-green)] bg-[var(--r39-green-bg)] text-[var(--r39-green-text)]" : "hover:bg-muted"
                 }`}
@@ -437,6 +440,11 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
         )}
         {showPaymentForm && (
         <form onSubmit={submit} className="space-y-4">
+          {action === "vehicle_issue" && (
+            <div className="st-ev_issue st-pill rounded-md p-3 text-xs" data-testid="vehicle-issue-banner">
+              Driver pays a <b>vehicle issue charge</b>. This day&apos;s <b>rent is still due</b>. Goes to Accounts Verification as <b>Vehicle Issue</b>.
+            </div>
+          )}
           {mode === "edit" && (
             <div className="space-y-1.5">
               <Label htmlFor="edit-pay-date">Payment date</Label>
@@ -450,17 +458,18 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
             </div>
             <div className="space-y-1.5">
               <Label>Payment type</Label>
-              <Select value={form.payment_type} onValueChange={setType}>
+              <Select value={form.payment_type} onValueChange={setType} disabled={action === "vehicle_issue"}>
                 <SelectTrigger className="h-11 w-full text-base" data-testid="payment-type-select"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="rent">Rent Payment</SelectItem>
                   <SelectItem value="commission">Commission (50%)</SelectItem>
                   <SelectItem value="salary">Salary (full collection)</SelectItem>
+                  {form.payment_type === "vehicle_issue" && <SelectItem value="vehicle_issue">Vehicle Issue</SelectItem>}
                 </SelectContent>
               </Select>
             </div>
           </div>
-          {form.payment_type !== "rent" && (
+          {(form.payment_type === "commission" || form.payment_type === "salary") && (
             <div className="space-y-1.5">
               <Label htmlFor="earn">
                 {form.payment_type === "commission" ? "Today's earnings (₹)" : "Today's total collection (₹)"}
@@ -508,8 +517,8 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
             <Screenshot file={file} existingId={editing ? txn?.file_id : null} uploading={uploading} scanning={scanning} onPick={onPick} onClear={() => setFile(null)} />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="rem">Remarks <span className="text-muted-foreground">(optional)</span></Label>
-            <Textarea id="rem" rows={2} value={form.remarks} onChange={set("remarks")} data-testid="payment-remarks-input" />
+            <Label htmlFor="rem">{action === "vehicle_issue" ? "Vehicle issue reason (required)" : <>Remarks <span className="text-muted-foreground">(optional)</span></>}</Label>
+            <Textarea id="rem" rows={2} required={action === "vehicle_issue"} placeholder={action === "vehicle_issue" ? "e.g. Side mirror broken / body damage / battery misuse" : undefined} value={form.remarks} onChange={set("remarks")} data-testid="payment-remarks-input" />
           </div>
           {mode === "edit" && (
             <div className="space-y-1.5">

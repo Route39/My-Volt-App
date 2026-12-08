@@ -18,13 +18,14 @@ const Stat = ({ v, l, c, onClick }) => (
 
 export default function FleetDashboard() {
   const [date, setDate] = useState(() => todayIso());
+  const [endDate, setEndDate] = useState(() => todayIso());
   const [city, setCity] = useState("All");
   const [data, setData] = useState(null);
   const nav = useNavigate();
   const go = (path, q = "") => nav(`${path}?${city === "All" ? "" : `city=${encodeURIComponent(city)}&`}${q}`);
   useEffect(() => {
     let active = true;
-    const load = () => api.get("/overview/fleet", { params: { date } }).then((r) => { if (active) setData(r.data); }).catch(() => { if (active) setData(null); });
+    const load = () => api.get("/overview/fleet", { params: { start: date, end: endDate } }).then((r) => { if (active) setData(r.data); }).catch(() => { if (active) setData(null); });
     load();
     const onFocus = () => { if (!document.hidden) load(); };
     window.addEventListener("focus", onFocus);
@@ -34,7 +35,7 @@ export default function FleetDashboard() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [date]);
+  }, [date, endDate]);
   const rows = useMemo(() => (data?.cities || []).filter((r) => city === "All" || r.city === city), [data, city]);
   const t = useMemo(() => rows.reduce((a, r) => { Object.keys(r).forEach((k) => { if (k !== "city") a[k] = (a[k] || 0) + r[k]; }); return a; }, {}), [rows]);
   const today = todayIso();
@@ -50,9 +51,12 @@ export default function FleetDashboard() {
           <button key={c} className={chip(city === c)} onClick={() => setCity(c)}>{c === "All" ? "All Cities" : c}</button>))}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <button className={chip(date === today)} onClick={() => setDate(today)}>Today</button>
-        <button className={chip(date === yest)} onClick={() => setDate(yest)}>Yesterday</button>
-        <input id="fleet-dashboard-date" name="fleet_date" aria-label="Select date" type="date" value={date} max={today} onChange={(e) => e.target.value && setDate(e.target.value)} className="rounded-md border bg-card px-2 py-1 text-sm" />
+        <button className={chip(date === today && endDate === today)} onClick={() => { setDate(today); setEndDate(today); }}>Today</button>
+        <button className={chip(date === yest && endDate === yest)} onClick={() => { setDate(yest); setEndDate(yest); }}>Yesterday</button>
+        <button className={chip(date === today.slice(0, 8) + "01" && endDate === today && date !== today)} onClick={() => { setDate(today.slice(0, 8) + "01"); setEndDate(today); }}>This Month</button>
+        <input id="fleet-dashboard-date" name="fleet_date" aria-label="From date" type="date" value={date} max={endDate || today} onChange={(e) => e.target.value && setDate(e.target.value)} className="rounded-md border bg-card px-2 py-1 text-sm" />
+        <span className="text-sm text-muted-foreground">→</span>
+        <input id="fleet-dashboard-end-date" name="fleet_end_date" aria-label="To date" type="date" value={endDate} min={date} max={today} onChange={(e) => e.target.value && setEndDate(e.target.value)} className="rounded-md border bg-card px-2 py-1 text-sm" />
       </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
         <Card label="Total vehicles" value={t.vehicles} Icon={Car} onClick={() => go("/vehicles")} tint="bg-red-50 text-red-500" />
@@ -78,7 +82,7 @@ export default function FleetDashboard() {
           </div>
         </div>
         <div className="rounded-xl border bg-card p-5 lg:col-span-2">
-          <div className="mb-3 font-semibold">City-wise Drivers & Rent · {date}</div>
+          <div className="mb-3 font-semibold">City-wise Drivers & Rent · {date === endDate ? date : `${date} → ${endDate}`}</div>
           <div className="grid gap-3 sm:grid-cols-2">
             {rows.map((r) => (
               <div key={r.city} onClick={() => nav(`/drivers?city=${encodeURIComponent(r.city)}`)} className="cursor-pointer rounded-lg border p-4 transition hover:shadow-md">

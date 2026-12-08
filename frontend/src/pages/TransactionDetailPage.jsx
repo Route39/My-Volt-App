@@ -393,7 +393,11 @@ export default function TransactionDetailPage() {
               ) : (t.payment_type === "salary" || d?.payment_type === "salary") ? (
                 <Row label="Payment plan">Salary Basis{d?.salary ? ` (${inr(d.salary)}/mo)` : ""}</Row>
               ) : (
-                <Row label="Daily rent">{inr(d?.daily_rent)}{d && t.amount < d.daily_rent && <span className="ml-2 text-xs text-[oklch(0.44_0.1_245)]">(partial)</span>}</Row>
+                t.payment_type === "vehicle_issue" ? (
+                  <Row label="Payment type"><span className="rounded bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-700">Vehicle Issue charge</span> <span className="ml-1 text-xs text-muted-foreground">(not rent)</span></Row>
+                ) : (
+                  <Row label="Daily rent">{inr(d?.daily_rent)}{d && t.amount < d.daily_rent && <span className="ml-2 text-xs text-[oklch(0.44_0.1_245)]">(partial)</span>}</Row>
+                )
               )}
               <Row label="UTR / Payment ID" testId="txn-utr">
                 <div className="flex items-center justify-end gap-2">

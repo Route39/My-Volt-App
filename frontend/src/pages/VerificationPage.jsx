@@ -65,9 +65,9 @@ export default function VerificationPage() {
   const [rejectReason, setRejectReason] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
 
-  const base = { ...toParams(filters), ...(month && !filters.payment_date ? { month } : {}) };
+  const base = { ...toParams(filters), ...(month && !filters.payment_date && !filters.date_from && !filters.date_to ? { month } : {}) };
   const baseKey = JSON.stringify(base);
-  const period = filters.payment_date || month;
+  const period = filters.payment_date || (filters.date_from || filters.date_to ? `${filters.date_from || '…'} → ${filters.date_to || '…'}` : '') || month;
 
   // 1. Hydrate from MongoDB user_state on cold mount
   useEffect(() => {
@@ -133,8 +133,8 @@ export default function VerificationPage() {
 
   const onTab = (v) => { setTab(v); setPage(1); };
   const onSort = (v) => { setSort(v); setPage(1); };
-  const onFilters = (f) => { if (f.payment_date) setMonth(""); setFilters(f); setPage(1); };
-  const onMonth = (v) => { setMonth(v); if (v) setFilters((f) => ({ ...f, payment_date: "" })); setPage(1); };
+  const onFilters = (f) => { if (f.payment_date || f.date_from || f.date_to) setMonth(""); setFilters(f); setPage(1); };
+  const onMonth = (v) => { setMonth(v); if (v) setFilters((f) => ({ ...f, payment_date: "", date_from: "", date_to: "" })); setPage(1); };
 
   const handleQuickApprove = async () => {
     if (!approveTarget) return;
@@ -240,7 +240,7 @@ export default function VerificationPage() {
             </Button>
           </div>
         </div>
-        <TxnFilters value={filters} onChange={onFilters} />
+        <TxnFilters range value={filters} onChange={onFilters} />
       </div>
       <TransactionsTable rows={rows.items} cols={tab === "rejected" ? [...VERIFY_COLS, "reason"] : VERIFY_COLS} testId="verification-table"
         sort={sort} onSort={onSort} loading={loading}
