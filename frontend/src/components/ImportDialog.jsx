@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, FileUp, Loader2, Plus, Trash2, Upload } from "lucide-react";
+import { AlertTriangle, ArrowUpDown, CheckCircle2, Download, FileSpreadsheet, FileUp, Loader2, Plus, Trash2, Upload } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { api, downloadBlob, errMsg } from "@/lib/api";
+import { invalidateVehiclesCache } from "@/components/Vehicles";
 import { loadDriverCodes } from "@/lib/driverCodes";
 import { FLEET_CITIES, normalizeCity } from "@/lib/format";
 
@@ -34,6 +35,9 @@ const blankRow = (city = "Bangalore", rent = 850) => ({
   details: "",
   has_daily_rent: true,
   has_joining_date: true,
+  has_status: false,
+  has_rental_status: false,
+  has_rental_ends: false,
 });
 
 export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_vehicles", onImported }) => {
@@ -125,6 +129,7 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
         const next = { ...r, [key]: val };
         if (key === "daily_rent") next.has_daily_rent = true;
         if (key === "joining_date") next.has_joining_date = true;
+        if (key === "rental_ends") next.has_rental_ends = true;
         return next;
       })
     );
@@ -135,9 +140,9 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
       prev.map((r, i) => {
         if (i !== idx) return r;
         if (val === "available" || val === "rented") {
-          return { ...r, status: "Active", rental_status: val };
+          return { ...r, status: "Active", rental_status: val, has_status: true, has_rental_status: true };
         }
-        return { ...r, status: val, rental_status: "" };
+        return { ...r, status: val, rental_status: "", has_status: true, has_rental_status: false };
       })
     );
   };
@@ -152,7 +157,7 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
         const hasRent = Number(r.daily_rent) > 0;
         return {
           ...r,
-          city: r.city || defaultCity || "Bengaluru",
+          city: r.city ? normalizeCity(r.city) : (defaultCity || "Bangalore"),
           daily_rent: hasRent ? r.daily_rent : Number(defaultRent) || 850,
           has_daily_rent: hasRent ? r.has_daily_rent : true,
         };
@@ -187,11 +192,14 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
           update_existing: updateExisting,
           rows: chunk.map((r) => ({
             ...r,
-            city: (r.city || defaultCity || "Bengaluru").trim(),
+            city: normalizeCity(r.city || defaultCity || "Bangalore").trim(),
             daily_rent: Number(r.daily_rent) || Number(defaultRent) || 850,
             joining_date: r.joining_date || "",
             has_daily_rent: r.has_daily_rent,
             has_joining_date: r.has_joining_date,
+            has_status: r.has_status,
+            has_rental_status: r.has_rental_status,
+            has_rental_ends: r.has_rental_ends,
           })),
         };
         const { data } = await api.post("/import/commit", payload, { timeout: 120000 });
@@ -216,6 +224,7 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
       }
       toast.success(parts.length ? `Import complete: ${parts.join(" · ")}` : "Import completed");
       loadDriverCodes(true);
+      invalidateVehiclesCache();
       onImported?.();
       if (!summary.errors?.length) {
         onOpenChange(false);
@@ -234,13 +243,17 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
   const dupMap = useMemo(() => {
     const cleanReg = (s) => (s || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
     const cleanVin = (s) => (s || "").trim().toUpperCase();
+    const cleanVid = (s) => (s || "").trim().toUpperCase();
     const isRealVin = (s) => s && s !== "—" && s !== "(BLANK)" && s !== "NONE" && s !== "N/A";
     const cleanCode = (s) => (s || "").trim().toUpperCase();
     const cleanMob = (s) => (s || "").replace(/\D/g, "").slice(-10);
 
+    const dbVids = new Set();
     const dbRegs = new Set();
     const dbVins = new Set();
     (existingVehicles || []).forEach((v) => {
+      const vid = cleanVid(v.vehicle_id);
+      if (vid) dbVids.add(vid);
       const rk = cleanReg(v.reg_no);
       if (rk.length > 2) dbRegs.add(rk);
       const vin = cleanVin(v.vin);
@@ -256,12 +269,15 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
       if (m.length === 10) dbMobs.add(m);
     });
 
+    const fileVids = {};
     const fileRegs = {};
     const fileVins = {};
     const fileCodes = {};
     const fileMobs = {};
 
     rows.forEach((r) => {
+      const vid = cleanVid(r.vehicle_id);
+      if (vid) fileVids[vid] = (fileVids[vid] || 0) + 1;
       const rk = cleanReg(r.reg_no);
       if (rk.length > 2) fileRegs[rk] = (fileRegs[rk] || 0) + 1;
       const vin = cleanVin(r.vin);
@@ -273,10 +289,16 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
     });
 
     return rows.map((r) => {
+      const vid = cleanVid(r.vehicle_id);
       const rk = cleanReg(r.reg_no);
       const vin = cleanVin(r.vin);
       const c = cleanCode(r.driver_code);
       const m = cleanMob(r.mobile);
+
+      const dupVidInFile = !!vid && fileVids[vid] > 1;
+      const matchVidInDb = !!vid && dbVids.has(vid);
+      const isVidDup = dupVidInFile || (!updateExisting && matchVidInDb);
+      const vidReason = dupVidInFile ? "Duplicate vehicle ID in file" : matchVidInDb ? (updateExisting ? "Vehicle ID in database (will update)" : "Vehicle ID already exists in database") : null;
 
       const dupRegInFile = rk.length > 2 && fileRegs[rk] > 1;
       const matchRegInDb = rk.length > 2 && dbRegs.has(rk);
@@ -298,13 +320,15 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
       const isMobDup = dupMobInFile || (!updateExisting && matchMobInDb);
       const mobReason = dupMobInFile ? "Duplicate phone in file" : matchMobInDb ? (updateExisting ? "Phone in database (will update)" : "Phone already exists in database") : null;
 
-      const hasFileDup = dupRegInFile || dupVinInFile || dupCodeInFile || dupMobInFile;
-      const hasDbMatch = matchRegInDb || matchVinInDb || matchCodeInDb || matchMobInDb;
+      const hasFileDup = dupVidInFile || dupRegInFile || dupVinInFile || dupCodeInFile || dupMobInFile;
+      const hasDbMatch = matchVidInDb || matchRegInDb || matchVinInDb || matchCodeInDb || matchMobInDb;
       const isUpdate = hasDbMatch && updateExisting && !hasFileDup;
       const isAdd = !hasDbMatch && !hasFileDup;
       const hasConflict = hasFileDup || (hasDbMatch && !updateExisting);
 
       return {
+        isVidDup,
+        vidReason,
         isRegDup,
         regReason,
         isVinDup,
@@ -648,8 +672,8 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
                                 {FLEET_CITIES.map((c) => (
                                   <SelectItem key={c} value={c}>{c}</SelectItem>
                                 ))}
-                                {r.city && !FLEET_CITIES.includes(r.city) && r.city !== "Bengaluru" && (
-                                  <SelectItem value={r.city}>{r.city}</SelectItem>
+                                {r.city && !FLEET_CITIES.includes(normalizeCity(r.city)) && (
+                                  <SelectItem value={normalizeCity(r.city)}>{normalizeCity(r.city)}</SelectItem>
                                 )}
                               </SelectContent>
                             </Select>
@@ -735,8 +759,8 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
                                 {FLEET_CITIES.map((c) => (
                                   <SelectItem key={c} value={c}>{c}</SelectItem>
                                 ))}
-                                {r.city && !FLEET_CITIES.includes(r.city) && r.city !== "Bengaluru" && (
-                                  <SelectItem value={r.city}>{r.city}</SelectItem>
+                                {r.city && !FLEET_CITIES.includes(normalizeCity(r.city)) && (
+                                  <SelectItem value={normalizeCity(r.city)}>{normalizeCity(r.city)}</SelectItem>
                                 )}
                               </SelectContent>
                             </Select>
@@ -814,7 +838,10 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
                               value={r.vehicle_id || ""}
                               onChange={(e) => updateCell(i, "vehicle_id", e.target.value)}
                               placeholder="VEHICLE ID"
-                              className="h-8 min-w-[110px] font-mono text-xs uppercase"
+                              className={`h-8 min-w-[110px] font-mono text-xs uppercase ${
+                                dup.isVidDup ? "border-red-500 bg-red-100/70 text-red-900 ring-1 ring-red-500 font-bold" : ""
+                              }`}
+                              title={dup.vidReason || ""}
                               data-testid={`import-row-vid-${i}`}
                             />
                           </td>
@@ -854,67 +881,11 @@ export const ImportDialog = ({ open, onOpenChange, defaultMode = "drivers_and_ve
                                 {FLEET_CITIES.map((c) => (
                                   <SelectItem key={c} value={c}>{c}</SelectItem>
                                 ))}
-                                {r.city && !FLEET_CITIES.includes(r.city) && r.city !== "Bengaluru" && (
-                                  <SelectItem value={r.city}>{r.city}</SelectItem>
+                                {r.city && !FLEET_CITIES.includes(normalizeCity(r.city)) && (
+                                  <SelectItem value={normalizeCity(r.city)}>{normalizeCity(r.city)}</SelectItem>
                                 )}
                               </SelectContent>
                             </Select>
-                          </td>
-                        </>
-                      )}
-                      {showAll && (
-                        <>
-                          <td>
-                            <Input
-                              value={r.vin || ""}
-                              onChange={(e) => updateCell(i, "vin", e.target.value)}
-                              placeholder="MBX0007..."
-                              className="h-8 min-w-[145px] font-mono text-xs uppercase"
-                              data-testid={`import-row-vin-${i}`}
-                            />
-                          </td>
-                          <td>
-                            <Input
-                              value={r.rental_ends || ""}
-                              onChange={(e) => updateCell(i, "rental_ends", e.target.value)}
-                              placeholder="YYYY-MM-DD"
-                              className="h-8 w-[115px] font-mono text-xs"
-                              data-testid={`import-row-rental-ends-${i}`}
-                            />
-                          </td>
-                          <td>
-                            <Input
-                              type="number"
-                              min="1"
-                              value={r.daily_rent || ""}
-                              onChange={(e) => updateCell(i, "daily_rent", e.target.value)}
-                              className="h-8 w-[85px] text-xs"
-                              data-testid={`import-row-rent-${i}`}
-                            />
-                          </td>
-                          <td>
-                            <Select value={statusVal} onValueChange={(v) => updateStatusCell(i, v)}>
-                              <SelectTrigger className="h-8 w-[108px] text-xs">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="Active">Active</SelectItem>
-                                <SelectItem value="available">available</SelectItem>
-                                <SelectItem value="rented">rented</SelectItem>
-                                <SelectItem value="Inactive">Inactive</SelectItem>
-                                <SelectItem value="Suspended">Suspended</SelectItem>
-                                <SelectItem value="Maintenance">Maintenance</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </td>
-                          <td>
-                            <Input
-                              value={r.details || ""}
-                              onChange={(e) => updateCell(i, "details", e.target.value)}
-                              placeholder="Details"
-                              className="h-8 min-w-[115px] text-xs"
-                              data-testid={`import-row-details-${i}`}
-                            />
                           </td>
                         </>
                       )}

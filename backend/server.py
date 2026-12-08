@@ -21,7 +21,7 @@ from fastapi import FastAPI, APIRouter, Query, Header, HTTPException, UploadFile
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ASCENDING, DESCENDING, IndexModel, ReturnDocument, UpdateOne, UpdateMany
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, BulkWriteError
 from pydantic import BaseModel, Field, field_validator
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
@@ -425,6 +425,9 @@ class ImportRowIn(BaseModel):
     details: str = ""
     has_daily_rent: Optional[bool] = None
     has_joining_date: Optional[bool] = None
+    has_status: Optional[bool] = None
+    has_rental_status: Optional[bool] = None
+    has_rental_ends: Optional[bool] = None
 
 
 class ImportCommitIn(BaseModel):
@@ -1378,7 +1381,7 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
 
     all_vehicles = await db.vehicles.find({}, P).to_list(50000)
     veh_by_rk = {v["reg_key"]: v for v in all_vehicles if v.get("reg_key")}
-    veh_by_id = {v.get("vehicle_id"): v for v in all_vehicles if v.get("vehicle_id")}
+    veh_by_id = {(v.get("vehicle_id") or "").strip().upper(): v for v in all_vehicles if v.get("vehicle_id")}
     veh_by_vin = {v["vin"].strip().upper(): v for v in all_vehicles if v.get("vin") and v.get("vin").strip().upper() not in ("", "—", "(BLANK)", "(blank)")}
 
     all_drivers = await db.drivers.find({}, P).to_list(50000)
@@ -1499,24 +1502,36 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
             raw_name = re.sub(r"\s+", " ", (row.name or "").strip()).upper()
             if importer._is_unassigned_driver(raw_name):
                 raw_name = ""
-            vin_clean = "" if importer._is_blank(row.vin) else re.sub(r"\s+", "", row.vin.strip().upper())
+            vin_clean = "" if importer._is_blank(row.vin) else re.sub(r"[^A-Za-z0-9]", "", row.vin.strip().upper())
             rental_ends_clean = "" if importer._is_blank(row.rental_ends) else importer.clean_date(row.rental_ends, row.rental_ends.strip())
             raw_rental_st = (row.rental_status or "").strip().lower()
             if not raw_rental_st and (row.status or "").strip().lower() in ("available", "rented"):
                 raw_rental_st = row.status.strip().lower()
+            explicit_rental_status = (row.has_rental_status is True) or (
+                row.has_rental_status is None and raw_rental_st in ("available", "rented") and body.mode != "vehicles"
+            )
+            explicit_status = row.has_status is True
             rental_status_clean = raw_rental_st if raw_rental_st in ("available", "rented") else ("rented" if raw_name else "available")
 
             if body.mode in ("vehicles", "drivers_and_vehicles") and reg_clean:
+                vid_in = (row.vehicle_id or "").strip().upper()
                 rk = reg_key(reg_clean)
-                veh_doc = veh_by_rk.get(rk)
+                veh_doc = veh_by_id.get(vid_in) if vid_in else None
+                if body.mode == "vehicles" and vid_in and not veh_doc:
+                    if rk in veh_by_rk:
+                        errors.append(f"Row {idx + 1} ({vid_in} / {reg_clean}): Vehicle number {reg_clean} already belongs to {veh_by_rk[rk]['vehicle_id']}")
+                        continue
+                    if vin_clean and vin_clean in veh_by_vin:
+                        errors.append(f"Row {idx + 1} ({vid_in} / {reg_clean}): VIN {vin_clean} already belongs to {veh_by_vin[vin_clean]['vehicle_id']}")
+                        continue
+                if not veh_doc:
+                    veh_doc = veh_by_rk.get(rk)
                 if not veh_doc and vin_clean:
                     veh_doc = veh_by_vin.get(vin_clean)
                 veh_status = importer.clean_status(row.status, kind="vehicle")
                 veh_rent = max(float(row.daily_rent or 0), 0.0)
                 if not veh_doc:
-                    vid = (row.vehicle_id or "").strip().upper()
-                    if not vid or vid in veh_by_id:
-                        vid = alloc_code("vehicle", city_prefix(city))
+                    vid = vid_in if (vid_in and vid_in not in veh_by_id) else alloc_code("vehicle", city_prefix(city))
                     stored_reg = reg_clean.strip().upper()
                     veh_doc = {
                         "vehicle_id": vid,
@@ -1531,31 +1546,63 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
                         "details": row.details.strip(),
                         "created_at": ts,
                     }
-                    if veh_rent > 0:
+                    if veh_rent > 0 and body.mode != "vehicles":
                         veh_doc["daily_rent"] = veh_rent
                     veh_by_rk[rk] = veh_doc
-                    veh_by_id[vid] = veh_doc
+                    veh_by_id[vid.upper()] = veh_doc
                     if vin_clean:
                         veh_by_vin[vin_clean] = veh_doc
                     new_vehicles_by_id[vid] = veh_doc
                     vehicles_created += 1
                 elif body.update_existing:
                     vid = veh_doc["vehicle_id"]
-                    upd_v = {"city": city, "rental_status": rental_status_clean}
+                    stored_reg = reg_clean.strip().upper()
+                    old_rk = veh_doc.get("reg_key") or ""
+                    if rk != old_rk and rk in veh_by_rk and veh_by_rk[rk]["vehicle_id"] != vid:
+                        errors.append(f"Row {idx + 1} ({vid} / {stored_reg}): Vehicle number {stored_reg} already belongs to {veh_by_rk[rk]['vehicle_id']}")
+                        continue
+                    old_vin = (veh_doc.get("vin") or "").strip().upper()
+                    if vin_clean and vin_clean != old_vin and vin_clean in veh_by_vin and veh_by_vin[vin_clean]["vehicle_id"] != vid:
+                        errors.append(f"Row {idx + 1} ({vid} / {stored_reg}): VIN {vin_clean} already belongs to {veh_by_vin[vin_clean]['vehicle_id']}")
+                        continue
+                    upd_v = {"city": city}
+                    if rk != old_rk or stored_reg != (veh_doc.get("reg_no") or ""):
+                        if old_rk and (veh_by_rk.get(old_rk) or {}).get("vehicle_id") == vid:
+                            veh_by_rk.pop(old_rk, None)
+                        upd_v["reg_no"] = stored_reg
+                        upd_v["reg_key"] = rk
+                        veh_by_rk[rk] = veh_doc
+                        holder_reg = holder_by_vid.get(vid)
+                        if holder_reg:
+                            holder_reg["vehicle_no"] = stored_reg
+                            if holder_reg["id"] not in new_drivers_by_id:
+                                drv_patch_by_id.setdefault(holder_reg["id"], {})["vehicle_no"] = stored_reg
+                    if vin_clean and vin_clean != old_vin:
+                        if old_vin and (veh_by_vin.get(old_vin) or {}).get("vehicle_id") == vid:
+                            veh_by_vin.pop(old_vin, None)
+                        upd_v["vin"] = vin_clean
+                        veh_by_vin[vin_clean] = veh_doc
                     if row.vehicle_type.strip():
                         upd_v["vehicle_type"] = row.vehicle_type.strip()
                     if row.details.strip():
                         upd_v["details"] = row.details.strip()
-                    if vin_clean:
-                        upd_v["vin"] = vin_clean
-                    if rental_ends_clean or importer._is_blank(row.rental_ends):
+                    if rental_ends_clean or row.has_rental_ends is True:
                         upd_v["rental_ends"] = rental_ends_clean
-                    if row.has_daily_rent is not False and veh_rent > 0:
+                    if row.has_daily_rent is not False and veh_rent > 0 and body.mode != "vehicles":
                         upd_v["daily_rent"] = veh_rent
+                    if explicit_status and veh_status != veh_doc.get("status"):
+                        if veh_status == "Inactive" and holder_by_vid.get(vid):
+                            errors.append(f"Row {idx + 1} ({vid} / {stored_reg}): Assigned to {holder_by_vid[vid]['name']} — change driver's vehicle before marking inactive")
+                            continue
+                        upd_v["status"] = veh_status
+                    if explicit_rental_status and raw_rental_st in ("available", "rented"):
+                        upd_v["rental_status"] = raw_rental_st
+                    elif raw_name:
+                        upd_v["rental_status"] = "rented"
                     veh_doc.update(upd_v)
                     if vid not in new_vehicles_by_id:
                         veh_patch_by_id.setdefault(vid, {}).update(upd_v)
-                    if raw_name == "" and rental_status_clean == "available":
+                    if explicit_rental_status and raw_name == "" and raw_rental_st == "available":
                         holder = holder_by_vid.pop(vid, None)
                         if holder:
                             hid = holder["id"]
@@ -1569,7 +1616,7 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
                                 last_batch_assign_by_drv.pop(hid)["end_at"] = ts
                     vehicles_updated += 1
 
-                if body.mode == "vehicles" and not raw_name and rental_status_clean == "rented" and veh_doc and not holder_by_vid.get(veh_doc["vehicle_id"]):
+                if body.mode == "vehicles" and explicit_rental_status and not raw_name and raw_rental_st == "rented" and veh_doc and not holder_by_vid.get(veh_doc["vehicle_id"]):
                     unassigned_reg_matches = [
                         d for d in drv_by_id.values()
                         if not d.get("current_vehicle_id") and d.get("vehicle_no") and reg_key(d["vehicle_no"]) == rk
@@ -1688,12 +1735,20 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
             ordered=False,
         )
     if new_vehicles_by_id:
-        await db.vehicles.insert_many(list(new_vehicles_by_id.values()), ordered=False)
+        try:
+            await db.vehicles.insert_many(list(new_vehicles_by_id.values()), ordered=False)
+        except BulkWriteError as bwe:
+            for we in (bwe.details or {}).get("writeErrors", []):
+                errors.append(f"Vehicle insert conflict: {we.get('errmsg', 'duplicate key')}")
     if veh_patch_by_id:
-        await db.vehicles.bulk_write(
-            [UpdateOne({"vehicle_id": vid}, {"$set": p}) for vid, p in veh_patch_by_id.items()],
-            ordered=False,
-        )
+        try:
+            await db.vehicles.bulk_write(
+                [UpdateOne({"vehicle_id": vid}, {"$set": p}) for vid, p in veh_patch_by_id.items()],
+                ordered=False,
+            )
+        except BulkWriteError as bwe:
+            for we in (bwe.details or {}).get("writeErrors", []):
+                errors.append(f"Vehicle update conflict: {we.get('errmsg', 'duplicate key')}")
     unassign_existing = [did for did in unassign_driver_ids if did not in new_drivers_by_id]
     if unassign_existing:
         await db.drivers.bulk_write(

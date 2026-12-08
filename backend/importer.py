@@ -389,9 +389,13 @@ def _is_unassigned_vehicle(val: Any) -> bool:
 
 
 def clean_reg_no(val: Any) -> str:
+    if isinstance(val, float) and val.is_integer():
+        val = int(val)
     if _is_unassigned_vehicle(val):
         return ""
     s = re.sub(r"\s+", " ", str(val or "").strip())
+    if s.endswith(".0") and s[:-2].isdigit():
+        s = s[:-2]
     if "-" in s:
         parts = [p.strip() for p in s.split("-", 1)]
         left = parts[0].upper() if re.match(r"^[A-Za-z0-9 ]+$", parts[0]) else parts[0]
@@ -475,6 +479,9 @@ def _empty_row(today_str: str) -> Dict[str, Any]:
         "details": "",
         "has_daily_rent": False,
         "has_joining_date": False,
+        "has_status": False,
+        "has_rental_status": False,
+        "has_rental_ends": False,
     }
 
 
@@ -516,7 +523,7 @@ def _row_from_mapping(
     item = _empty_row(today_str)
     item["name"] = name
     item["mobile"] = mobile
-    item["city"] = clean_city(raw.get("city"), default="Bengaluru")
+    item["city"] = clean_city(raw.get("city"), default="Bangalore")
     item["has_daily_rent"] = not _is_blank(raw.get("daily_rent"))
     item["has_joining_date"] = not _is_blank(raw.get("joining_date"))
     item["daily_rent"] = clean_rent(raw.get("daily_rent"), default=850.0)
@@ -527,18 +534,32 @@ def _row_from_mapping(
     code_raw = re.sub(r"\s*-\s*", "-", str(raw.get("driver_code") or "").strip().upper())
     item["driver_code"] = code_raw if re.match(r"^[A-Z0-9][A-Z0-9/_-]{1,29}$", code_raw) else ""
     item["reg_no"] = reg_no
-    item["vehicle_id"] = str(raw.get("vehicle_id") or "").strip().upper()
+    raw_vid = raw.get("vehicle_id")
+    if isinstance(raw_vid, float) and raw_vid.is_integer():
+        raw_vid = int(raw_vid)
+    if _is_blank(raw_vid):
+        item["vehicle_id"] = ""
+    else:
+        vid_s = str(raw_vid).strip()
+        if vid_s.endswith(".0") and vid_s[:-2].isdigit():
+            vid_s = vid_s[:-2]
+        item["vehicle_id"] = vid_s.upper()
     item["vehicle_type"] = "" if _is_blank(raw.get("vehicle_type")) else str(raw.get("vehicle_type")).strip()
-    item["vin"] = "" if _is_blank(raw.get("vin")) else re.sub(r"\s+", "", str(raw.get("vin")).strip().upper())
+    item["vin"] = "" if _is_blank(raw.get("vin")) else re.sub(r"[^A-Za-z0-9]", "", str(raw.get("vin")).strip().upper())
     raw_re = raw.get("rental_ends")
+    item["has_rental_ends"] = "rental_ends" in col_map.values() and not _is_blank(raw_re)
     item["rental_ends"] = "" if _is_blank(raw_re) else clean_date(raw_re, str(raw_re).strip())
     raw_st = str(raw.get("status") or "").strip()
-    if raw_st.lower() in ("available", "rented"):
+    has_st = not _is_blank(raw_st)
+    item["has_status"] = has_st
+    if has_st and raw_st.lower() in ("available", "rented"):
         item["rental_status"] = raw_st.lower()
+        item["has_rental_status"] = True
         item["status"] = "Active"
     else:
-        item["status"] = clean_status(raw_st, kind="driver" if name else "vehicle")
-        item["rental_status"] = "rented" if (name and reg_no) else ("available" if reg_no else "")
+        item["status"] = clean_status(raw_st, kind="driver" if name else "vehicle") if has_st else "Active"
+        item["has_rental_status"] = False
+        item["rental_status"] = "rented" if (name and reg_no) else ""
     details_parts = []
     base_details = "" if _is_blank(raw.get("details")) else str(raw.get("details")).strip()
     if base_details:
@@ -710,6 +731,7 @@ def _parse_table_rows(
     today_str: str,
     fallback_map: Optional[Dict[int, str]] = None,
     row_ys: Optional[List[float]] = None,
+    merge_wrapped: bool = True,
 ):
     indexed = [
         (i, [c for c in (r or [])])
@@ -728,7 +750,7 @@ def _parse_table_rows(
         cand = _build_col_map(r)
         if len(cand) >= 2:
             header_row = [str(c or "").strip() for c in r]
-            if i > 0:
+            if i > 0 and merge_wrapped:
                 prv = cleaned[i - 1]
                 prv_non_empty = [(idx, str(c or "").strip()) for idx, c in enumerate(prv) if str(c or "").strip()]
                 if 1 <= len(prv_non_empty) <= 3 and all(
@@ -774,7 +796,7 @@ def _parse_table_rows(
         return [], fallback_map
 
     data_ys = cleaned_ys[start_idx:] if cleaned_ys else None
-    data_rows = _merge_wrapped_data_rows(cleaned[start_idx:], row_ys=data_ys)
+    data_rows = _merge_wrapped_data_rows(cleaned[start_idx:], row_ys=data_ys) if merge_wrapped else cleaned[start_idx:]
     parsed: List[Dict[str, Any]] = []
     for r in data_rows:
         # Skip repeated header rows across page breaks
@@ -918,7 +940,13 @@ def _dedupe_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     seen = set()
     out = []
     for r in rows:
-        key = (r.get("name", "").lower(), r.get("mobile", ""), r.get("reg_no", ""))
+        key = (
+            r.get("name", "").lower(),
+            r.get("mobile", ""),
+            r.get("vehicle_id", ""),
+            r.get("reg_no", ""),
+            r.get("vin", ""),
+        )
         if key in seen:
             continue
         seen.add(key)
@@ -1258,7 +1286,7 @@ def parse_xlsx(data: bytes, today_str: str) -> Dict[str, Any]:
     preview_lines: List[str] = []
     for ws in wb.worksheets:
         sheet_rows = [[c for c in r] for r in ws.iter_rows(values_only=True)]
-        parsed, _ = _parse_table_rows(sheet_rows, today_str)
+        parsed, _ = _parse_table_rows(sheet_rows, today_str, merge_wrapped=False)
         rows.extend(parsed)
         for r in sheet_rows[:12]:
             preview_lines.append(" | ".join(str(c or "") for c in r))
@@ -1279,7 +1307,7 @@ def parse_csv(data: bytes, today_str: str) -> Dict[str, Any]:
         text = data.decode("latin-1")
     reader = csv.reader(io.StringIO(text))
     all_rows = list(reader)
-    rows, _ = _parse_table_rows(all_rows, today_str)
+    rows, _ = _parse_table_rows(all_rows, today_str, merge_wrapped=False)
     if not rows:
         rows = _parse_text_lines(text, today_str)
     rows = _dedupe_rows(rows)
