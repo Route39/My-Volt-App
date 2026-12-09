@@ -346,6 +346,7 @@ class VehicleIn(BaseModel):
     rental_status: str = ""
     status: Literal["Active", "Inactive", "Maintenance"] = "Active"
     details: str = ""
+    supervisor_id: Optional[str] = None
 
     @field_validator("reg_no", "vehicle_id", mode="before")
     def _upper_reg(cls, v):
@@ -756,6 +757,7 @@ async def get_driver_or_404(did):
 
 @api.get("/drivers")
 async def list_drivers(q: str = "", city: str = "", status: str = "", sort: str = "driver_code", order: str = "asc", format: str = "json", user=Depends(current_user)):
+    await renumber_driver_codes()
     f = driver_filter(q)
     cq = city_query_filter(city)
     if cq:
@@ -900,6 +902,7 @@ async def create_driver(body: DriverCreate, user=Depends(require("staff", "accou
                 f"{code} · {doc['name']} · {inr(doc['daily_rent'])}/day{' · ID override' if body.driver_code else ''}", doc["id"])
     if body.current_vehicle_id:
         await assign_vehicle(doc, body.current_vehicle_id, user, "Initial assignment")
+    await renumber_driver_codes()
     return await get_driver(doc["id"], user)
 
 
@@ -1102,6 +1105,27 @@ async def next_code(kind, prefix):
                 return code
 
 
+async def renumber_driver_codes():
+    drivers = await db.drivers.find({}, {"_id": 0, "id": 1, "city": 1, "joining_date": 1, "created_at": 1, "driver_code": 1, "legacy_driver_code": 1}).to_list(50000)
+    groups = {}
+    for d in drivers:
+        groups.setdefault(city_prefix(d.get("city") or ""), []).append(d)
+    for prefix, lst in groups.items():
+        lst.sort(key=lambda d: (d.get("joining_date") or "9999-12-31", d.get("created_at") or "", d["id"]))
+        target = {d["id"]: f"{prefix}-D-{i:03d}" for i, d in enumerate(lst, 1)}
+        todo = [d for d in lst if d.get("driver_code") != target[d["id"]]]
+        for d in todo:
+            st = {"driver_code": f"TMP-{d['id']}"}
+            if not d.get("legacy_driver_code"):
+                st["legacy_driver_code"] = d.get("driver_code") or ""
+            await db.drivers.update_one({"id": d["id"]}, {"$set": st})
+        for d in todo:
+            code = target[d["id"]]
+            await db.drivers.update_one({"id": d["id"]}, {"$set": {"driver_code": code}})
+            await db.transactions.update_many({"driver_id": d["id"]}, {"$set": {"driver_code": code}})
+        await db.counters.update_one({"id": f"driver:{prefix}"}, {"$set": {"seq": len(lst)}}, upsert=True)
+
+
 async def insert_vehicle(reg_no, city, vehicle_type="", status="Active", details="", vin="", rental_ends="", rental_status="", vehicle_id=None):
     rk = reg_key(reg_no)
     if not rk:
@@ -1176,6 +1200,16 @@ async def assign_vehicle_route(did: str, body: AssignIn, user=Depends(require("s
     drv = await get_driver_or_404(did)
     await assign_vehicle(drv, (body.vehicle_id or "").strip().upper() or None, user, body.reason)
     return await get_driver(did, user)
+
+
+@api.get("/vehicles/next-id")
+async def vehicle_next_id(city: str = "", user=Depends(current_user)):
+    prefix = city_prefix(city or "")
+    c = await db.counters.find_one({"id": f"vehicle:{prefix}"}) or {}
+    seq = c.get("seq", 0) + 1
+    while await db.vehicles.find_one({"vehicle_id": f"{prefix}-{seq:03d}"}):
+        seq += 1
+    return {"vehicle_id": f"{prefix}-{seq:03d}"}
 
 
 @api.get("/vehicles")
@@ -1267,6 +1301,10 @@ async def create_vehicle(body: VehicleIn, user=Depends(require("staff", "account
         body.rental_status,
         body.vehicle_id,
     )
+    sup = await _supervisor_fields(body.supervisor_id)
+    if sup["supervisor_id"]:
+        await db.vehicles.update_one({"vehicle_id": doc["vehicle_id"]}, {"$set": sup})
+        doc.update(sup)
     await audit(user, "Vehicle created", "vehicle", doc["vehicle_id"], None, f"{doc['reg_no']} · {doc['city']}")
     return doc
 
@@ -1287,6 +1325,7 @@ async def update_vehicle(vid: str, body: VehicleIn, user=Depends(require("staff"
         "vin": re.sub(r"[^A-Za-z0-9]", "", (body.vin or "").strip().upper())[:17] if (body.vin or "").strip() not in ("", "—", "(BLANK)", "NONE", "N/A") else (body.vin or "").strip().upper(),
         "rental_ends": (body.rental_ends or "").strip(),
     }
+    new.update(await _supervisor_fields(body.supervisor_id))
     if new["reg_key"] != old["reg_key"] and await db.vehicles.find_one({"reg_key": new["reg_key"], "vehicle_id": {"$ne": vid}}):
         raise HTTPException(409, f"A vehicle with registration {new['reg_no']} already exists")
     if new["vin"] and new["vin"] not in ("", "—", "(BLANK)"):
@@ -1298,12 +1337,105 @@ async def update_vehicle(vid: str, body: VehicleIn, user=Depends(require("staff"
         if holder:
             raise HTTPException(409, f"{vid} is assigned to {holder['name']} ({holder.get('driver_code')}). Change that driver's vehicle before marking it inactive.")
     await db.vehicles.update_one({"vehicle_id": vid}, {"$set": new})
-    for k in ["reg_no", "city", "vehicle_type", "vin", "rental_ends", "status", "details"]:
+    for k in ["reg_no", "city", "vehicle_type", "vin", "rental_ends", "status", "details", "supervisor_name"]:
         if old.get(k) != new[k]:
             await audit(user, "Vehicle information changed", "vehicle", vid, f"{k}: {old.get(k)}", f"{k}: {new[k]}")
     if new["reg_no"] != old["reg_no"]:
         await db.drivers.update_many({"current_vehicle_id": vid}, {"$set": {"vehicle_no": new["reg_no"]}})
     return await db.vehicles.find_one({"vehicle_id": vid}, P)
+
+
+async def _supervisor_fields(sid):
+    sid = (sid or "").strip() or None
+    if not sid:
+        return {"supervisor_id": None, "supervisor_name": ""}
+    u = await db.users.find_one({"id": sid}, {"_id": 0, "id": 1, "name": 1})
+    if not u:
+        raise HTTPException(400, "Selected supervisor not found")
+    return {"supervisor_id": u["id"], "supervisor_name": u.get("name") or ""}
+
+
+@api.get("/vehicles/{vid}/details")
+async def vehicle_details(vid: str, user=Depends(current_user)):
+    veh = await db.vehicles.find_one({"vehicle_id": vid}, P)
+    if not veh:
+        raise HTTPException(404, "Vehicle not found")
+    if veh.get("supervisor_id"):
+        su = await db.users.find_one({"id": veh["supervisor_id"]}, {"_id": 0, "name": 1})
+        if su:
+            veh["supervisor_name"] = su.get("name") or veh.get("supervisor_name") or ""
+    asgs = await db.vehicle_assignments.find({"vehicle_id": vid}, P).sort("start_at", -1).to_list(1000)
+    dids = list({a["driver_id"] for a in asgs if a.get("driver_id")})
+    drivers = await db.drivers.find({"id": {"$in": dids}}, {"_id": 0, "id": 1, "name": 1, "driver_code": 1, "mobile": 1, "day_statuses": 1}).to_list(1000)
+    dmap = {d["id"]: d for d in drivers}
+    today = today_ist().isoformat()
+
+    def in_window(did, ds):
+        return any(((a.get("start_at") or "")[:10]) <= ds <= (((a.get("end_at") or "")[:10]) or today)
+                   for a in asgs if a.get("driver_id") == did)
+
+    txns = await db.transactions.find(
+        {"$or": [{"vehicle_id": vid}, {"vehicle_id": None, "driver_id": {"$in": dids}}], "status": {"$ne": "rejected"}}, P
+    ).to_list(50000)
+    txns = [t for t in txns if t.get("vehicle_id") == vid or in_window(t.get("driver_id"), t.get("payment_date") or "")]
+    starts = [(a.get("start_at") or "")[:10] for a in asgs if a.get("start_at")]
+    joining = min([x for x in [(veh.get("created_at") or "")[:10]] + starts if x] or [today])
+    rent = [t for t in txns if t.get("payment_type") != "vehicle_issue" and (t.get("payment_date") or "") >= joining]
+    vi = [t for t in txns if t.get("payment_type") == "vehicle_issue"]
+
+    history = []
+    for a in asgs:
+        d = dmap.get(a.get("driver_id"), {})
+        s, e = (a.get("start_at") or "")[:10], (a.get("end_at") or "")[:10]
+        amt = sum(float(t.get("amount") or 0) for t in rent
+                  if t.get("driver_id") == a.get("driver_id") and s <= (t.get("payment_date") or "") <= (e or today))
+        history.append({
+            "driver_id": a.get("driver_id"), "driver_name": d.get("name") or "—", "driver_code": d.get("driver_code") or "",
+            "from": s, "to": e or None, "current": not a.get("end_at"),
+            "amount": round(amt, 2), "assigned_by": a.get("changed_by_name") or "",
+        })
+
+    ev = []
+    for did in dids:
+        d = dmap.get(did, {})
+        for ds, info in (d.get("day_statuses") or {}).items():
+            if (info or {}).get("type") == "ev_issue" and in_window(did, ds):
+                ev.append({"date": ds, "driver_name": d.get("name"), "driver_code": d.get("driver_code"),
+                           "replacement_given": bool(info.get("replacement_given")),
+                           "replacement_vehicle_id": info.get("replacement_vehicle_id"),
+                           "reason": info.get("reason") or "", "marked_by": info.get("marked_by_name") or ""})
+    ev.sort(key=lambda x: x["date"], reverse=True)
+
+    vehicle_issues = sorted([{
+        "date": t.get("payment_date"), "driver_name": dmap.get(t.get("driver_id"), {}).get("name") or t.get("driver_name"),
+        "driver_code": t.get("driver_code"), "amount": float(t.get("amount") or 0), "status": t.get("status"),
+        "reason": t.get("remarks") or "",
+    } for t in vi], key=lambda x: x["date"] or "", reverse=True)
+
+    daily = sorted([{
+        "date": t.get("payment_date"),
+        "driver_name": dmap.get(t.get("driver_id"), {}).get("name") or t.get("driver_name") or "—",
+        "driver_code": dmap.get(t.get("driver_id"), {}).get("driver_code") or t.get("driver_code") or "",
+        "amount": float(t.get("amount") or 0), "status": t.get("status"), "payment_type": t.get("payment_type") or "rent",
+    } for t in rent], key=lambda x: x["date"] or "", reverse=True)
+
+    return {
+        "vehicle": veh,
+        "daily": daily,
+        "summary": {
+            "joining_date": joining,
+            "total_revenue": round(sum(float(t.get("amount") or 0) for t in rent if t.get("status") == "approved"), 2),
+            "pending_revenue": round(sum(float(t.get("amount") or 0) for t in rent if t.get("status") != "approved"), 2),
+            "paid_days": len({(t.get("driver_id"), t.get("payment_date")) for t in rent}),
+            "drivers_count": len(dids),
+            "ev_issue_days": len(ev),
+            "vehicle_issue_count": len(vi),
+            "vehicle_issue_amount": round(sum(float(t.get("amount") or 0) for t in vi), 2),
+        },
+        "drivers": history,
+        "ev_issues": ev,
+        "vehicle_issues": vehicle_issues,
+    }
 
 
 @api.delete("/vehicles/{vid}")

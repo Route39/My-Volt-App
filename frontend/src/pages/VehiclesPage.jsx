@@ -10,6 +10,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { DriverSearch } from "@/components/DriverSearch";
 import { ImportDialog } from "@/components/ImportDialog";
+import { VehicleDetailsDialog } from "@/components/VehicleDetailsDialog";
 import { invalidateVehiclesCache } from "@/components/Vehicles";
 import { api, downloadBlob, errMsg } from "@/lib/api";
 import { useUser } from "@/context/UserContext";
@@ -17,7 +18,7 @@ import { inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
 import { getCachedFilterState, hasCachedFilterState, fetchFilterState, saveFilterState, flushFilterState, clearFilterState } from "@/lib/filterStorage";
 import { PageHeader, Pager, StatCard, SortTh, usePaged } from "@/components/kit";
 
-const EMPTY = { vehicle_id: "", reg_no: "", vin: "", city: "Bangalore", status: "Active" };
+const EMPTY = { vehicle_id: "", reg_no: "", vin: "", city: "Bangalore", status: "Active", supervisor_id: "" };
 
 const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
   const { hasRole } = useUser();
@@ -25,6 +26,10 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
   const [f, setF] = useState(EMPTY);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [staff, setStaff] = useState([]);
+  useEffect(() => {
+    if (open) api.get("/users/staff").then(({ data }) => setStaff(data || [])).catch(() => setStaff([]));
+  }, [open]);
   useEffect(() => {
     if (open) {
       setConfirmDelete(false);
@@ -37,11 +42,26 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
               vin: vehicle.vin || "",
               city: vehicle.city || "Bangalore",
               status: vehicle.status || "Active",
+              supervisor_id: vehicle.supervisor_id || "",
             }
           : EMPTY
       );
     }
   }, [open, vehicle]);
+  const [autoId, setAutoId] = useState("");
+  useEffect(() => {
+    if (!open || vehicle) return;
+    let alive = true;
+    api.get("/vehicles/next-id", { params: { city: f.city } })
+      .then(({ data }) => {
+        if (!alive) return;
+        setF((prev) => (!prev.vehicle_id || prev.vehicle_id === autoId ? { ...prev, vehicle_id: data.vehicle_id } : prev));
+        setAutoId(data.vehicle_id);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, vehicle, f.city]);
   const UPPER_KEYS = ["vehicle_id", "reg_no", "vin"];
   const set = (k) => (e) => { const raw = e?.target ? e.target.value : e; setF({ ...f, [k]: UPPER_KEYS.includes(k) && typeof raw === "string" ? raw.toUpperCase() : raw }); };
   const save = async (e) => {
@@ -52,6 +72,7 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
       vin: f.vin.trim().toUpperCase(),
       city: f.city,
       status: f.status || "Active",
+      supervisor_id: f.supervisor_id || null,
     };
     if (f.vehicle_id?.trim()) {
       body.vehicle_id = f.vehicle_id.trim();
@@ -84,7 +105,7 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
           ) : (
             <div className="space-y-1">
               <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">VEHICLE ID</Label>
-              <Input value={f.vehicle_id} onChange={set("vehicle_id")} placeholder="Auto or e.g. 141, BLR-005" className="font-mono" data-testid="vehicle-form-id" />
+              <Input value={f.vehicle_id} onChange={set("vehicle_id")} placeholder="Auto-generated" className="font-mono" data-testid="vehicle-form-id" />
             </div>
           )}
           <div className="space-y-1">
@@ -122,7 +143,19 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
               </SelectContent>
             </Select>
           </div>
-          <div className="space-y-1 sm:col-span-2">
+          <div className="space-y-1">
+            <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">SUPERVISOR</Label>
+            <Select value={f.supervisor_id || "none"} onValueChange={(val) => setF((prev) => ({ ...prev, supervisor_id: val === "none" ? "" : val }))}>
+              <SelectTrigger data-testid="vehicle-form-supervisor"><SelectValue placeholder="Select supervisor" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">Not assigned</SelectItem>
+                {staff.map((u) => (
+                  <SelectItem key={u.id} value={u.id}>{u.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1">
             <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">STATUS</Label>
             <Select value={f.status || "Active"} onValueChange={set("status")}>
               <SelectTrigger data-testid="vehicle-form-status"><SelectValue /></SelectTrigger>
@@ -239,6 +272,7 @@ export default function VehiclesPage() {
   const [rows, setRows] = useState([]);
   const [edit, setEdit] = useState(undefined);
   const [assign, setAssign] = useState(null);
+  const [details, setDetails] = useState(null);
   const [toDelete, setToDelete] = useState(null);
   const [importOpen, setImportOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -469,7 +503,7 @@ export default function VehiclesPage() {
           )}
         </div>
         <div className="overflow-x-auto">
-          <table className="data-table w-full min-w-[840px] whitespace-nowrap" data-testid="vehicles-table">
+          <table className="data-table w-full min-w-[960px] whitespace-nowrap" data-testid="vehicles-table">
             <thead>
               <tr>
                 <SortTh label="VEHICLE ID" k="vehicle_id" sort={sort} onSort={setSort} />
@@ -477,6 +511,7 @@ export default function VehiclesPage() {
                 <SortTh label="VIN NUMBER" k="vin" sort={sort} onSort={setSort} />
                 <SortTh label="CITY" k="city" sort={sort} onSort={setSort} />
                 <th>ASSIGNED DRIVER</th>
+                <th>SUPERVISOR</th>
                 <th>STATUS</th>
                 <th></th>
               </tr>
@@ -487,7 +522,7 @@ export default function VehiclesPage() {
                 const isInactive = v.status === "Inactive";
                 const isRented = v.status === "Active" && !!v.current_driver;
                 return (
-                <tr key={v.vehicle_id} data-testid={`vehicle-row-${v.vehicle_id}`} onClick={() => setEdit(v)} className="cursor-pointer">
+                <tr key={v.vehicle_id} data-testid={`vehicle-row-${v.vehicle_id}`} onClick={() => setDetails(v)} className="cursor-pointer">
                   <td className="font-mono text-xs font-semibold">{v.vehicle_id}</td>
                   <td className="font-mono text-xs font-semibold text-[#17212B]">{v.reg_no}</td>
                   <td className="font-mono text-xs">{v.vin || "—"}</td>
@@ -498,6 +533,13 @@ export default function VehiclesPage() {
                         <div className="text-xs font-medium text-foreground">{v.current_driver.name}</div>
                         <div className="font-mono text-[11px] text-muted-foreground">{v.current_driver.driver_code}</div>
                       </div>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    )}
+                  </td>
+                  <td>
+                    {v.supervisor_name ? (
+                      <span className="text-xs font-medium">{v.supervisor_name}</span>
                     ) : (
                       <span className="text-xs text-muted-foreground">—</span>
                     )}
@@ -533,7 +575,7 @@ export default function VehiclesPage() {
               })}
               {!paged.slice.length && (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-muted-foreground">No vehicles found</td>
+                  <td colSpan={8} className="py-8 text-center text-muted-foreground">No vehicles found</td>
                 </tr>
               )}
             </tbody>
@@ -542,6 +584,7 @@ export default function VehiclesPage() {
         <Pager page={paged.page} pageSize={paged.size} total={paged.total} onPage={paged.setPage} testId="vehicles-pager" />
       </div>
       <VehicleDialog open={edit !== undefined} onOpenChange={(o) => !o && setEdit(undefined)} vehicle={edit} onSaved={load} />
+      <VehicleDetailsDialog open={!!details} onOpenChange={(o) => !o && setDetails(null)} vehicle={details} onEdit={(v) => { setDetails(null); setEdit(v); }} />
       <AssignDriverDialog open={!!assign} onOpenChange={(o) => !o && setAssign(null)} vehicle={assign} onSaved={load} />
       <ImportDialog open={importOpen} onOpenChange={setImportOpen} defaultMode="vehicles" onImported={load} />
       <AlertDialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
