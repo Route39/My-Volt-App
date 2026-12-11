@@ -13,7 +13,7 @@ import { TxnFilters, EMPTY_FILTERS, toParams } from "@/components/TxnFilters";
 import { PageHeader, StatCard, Pager } from "@/components/kit";
 import { useUser } from "@/context/UserContext";
 import { api, errMsg } from "@/lib/api";
-import { fmtDate, inr, MONTHS } from "@/lib/format";
+import { fmtDate, fmtGroupDates, inr, MONTHS } from "@/lib/format";
 import { getCachedFilterState, hasCachedFilterState, fetchFilterState, saveFilterState, flushFilterState } from "@/lib/filterStorage";
 
 const Stat = ({ label, value, cls, testId, onClick, active }) => (
@@ -125,7 +125,12 @@ export default function VerificationPage() {
     setLoading(true);
     const t = setTimeout(() => {
       api.get("/transactions", { params: { ...base, status: tab, page, page_size: SIZE, sort: sort.key, dir: sort.dir } })
-        .then((r) => setRows(r.data)).finally(() => setLoading(false));
+        .then((r) => {
+          setRows(r.data);
+          if (page > 1 && r.data?.total > 0 && (!r.data?.items?.length || page > Math.ceil(r.data.total / SIZE))) {
+            setPage(1);
+          }
+        }).finally(() => setLoading(false));
     }, 200);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -256,7 +261,7 @@ export default function VerificationPage() {
             <AlertDialogTitle>Approve {approveTarget ? inr(approveTarget.amount) : ""} payment?</AlertDialogTitle>
             <AlertDialogDescription>
               {approveTarget && (
-                <>Driver <b>{approveTarget.driver_name}</b> ({approveTarget.driver_code}) · Date <b>{fmtDate(approveTarget.payment_date)}</b> · UTR <span className="font-mono">{approveTarget.utr || "—"}</span>. This marks the payment as Verified across Admin &amp; Driver App calendars.</>
+                <>Driver <b>{approveTarget.driver_name}</b> ({approveTarget.driver_code}) · {approveTarget.group_dates?.length > 1 ? "Dates" : "Date"} <b>{fmtGroupDates(approveTarget.group_dates, approveTarget.payment_date)}</b> · UTR <span className="font-mono">{approveTarget.utr || "—"}</span>. This marks {approveTarget.group_dates?.length > 1 ? `all ${approveTarget.group_dates.length} days` : "the payment"} as Verified across Admin &amp; Driver App calendars.</>
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -275,7 +280,7 @@ export default function VerificationPage() {
             <DialogTitle>Reject payment · {rejectTarget ? inr(rejectTarget.amount) : ""}</DialogTitle>
             <DialogDescription>
               {rejectTarget && (
-                <>Driver <b>{rejectTarget.driver_name}</b> ({fmtDate(rejectTarget.payment_date)}). Rejection reason will be shown directly in the Driver App so they can pay the exact amount or send a completed payment screenshot.</>
+                <>Driver <b>{rejectTarget.driver_name}</b> ({fmtGroupDates(rejectTarget.group_dates, rejectTarget.payment_date)}). Rejection reason will be shown directly in the Driver App so they can pay the exact amount or send a completed payment screenshot.</>
               )}
             </DialogDescription>
           </DialogHeader>

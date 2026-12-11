@@ -18,6 +18,12 @@ export const fmtDate = (iso, withTime = false) => {
   return d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
 };
 
+export const fmtGroupDates = (dates, fallbackDate) => {
+  if (!Array.isArray(dates) || dates.length <= 1) return fmtDate(fallbackDate || dates?.[0]);
+  if (dates.length <= 3) return dates.map((d) => fmtDate(d)).join(", ");
+  return `${fmtDate(dates[0])} – ${fmtDate(dates[dates.length - 1])} (${dates.length} days)`;
+};
+
 export const fmtDateTime = (ts) =>
   ts
     ? new Date(ts).toLocaleString("en-GB", {

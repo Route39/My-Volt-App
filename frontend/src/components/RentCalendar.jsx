@@ -15,6 +15,7 @@ const LEGEND = [
   ["ev_issue", "EV Issue"],
   ["other_issue", "Other Issue"],
   ["rejected", "Rejected"],
+  ["inactive", "Inactive / Relieved"],
   ["none", "No entry"],
 ];
 
@@ -61,6 +62,8 @@ const DayCell = ({ day, onClick, selected }) => {
   const isToday = day.date === todayIso();
   const isJoining = day.is_joining;
   const isUnpaid = !isJoining && day.status === "none" && !day.rent_free && !day.adjusted && !day.disabled && day.date < todayIso();
+  const cmbTxn = (day.txns || []).find((t) => t.status !== "rejected" && t.group_id && t.group_dates?.length > 1);
+  const shownAmt = cmbTxn ? (cmbTxn.group_total || day.amount) : day.amount;
   return (
     <button
       data-testid={`calendar-day-${day.date}`}
@@ -78,9 +81,14 @@ const DayCell = ({ day, onClick, selected }) => {
         </span>
         {day.status !== "none" && <span className="st-dot h-2 w-2 rounded-full" />}
       </div>
-      {day.amount > 0 && (
+      {shownAmt > 0 && (
         <span className="mt-auto truncate text-[9px] font-semibold w425:text-[11px] sm:text-sm" data-testid={`calendar-day-amount-${day.date}`}>
-          {inr(day.amount)}
+          {inr(shownAmt)}
+        </span>
+      )}
+      {cmbTxn && (
+        <span className="truncate text-[9px] font-bold leading-tight text-indigo-700" data-testid={`calendar-day-combined-${day.date}`}>
+          Combined · {cmbTxn.group_dates.length}d
         </span>
       )}
       {isJoining && (
@@ -100,7 +108,12 @@ const DayCell = ({ day, onClick, selected }) => {
           </span>
         </div>
       )}
-      {!isJoining && day.status !== "none" && !["week_off", "ev_issue", "other_issue"].includes(day.status) && (
+      {!isJoining && day.status === "inactive" && (
+        <span className="mt-auto inline-block truncate rounded bg-slate-200 px-1 py-0.5 text-[10px] font-bold text-slate-700" data-testid={`calendar-day-inactive-${day.date}`}>
+          Inactive · ₹0
+        </span>
+      )}
+      {!isJoining && day.status !== "none" && !["week_off", "ev_issue", "other_issue", "inactive"].includes(day.status) && (
         <span className="hidden text-[10px] font-medium leading-tight sm:block">{s.label}{day.txns.length > 1 ? ` · ${day.txns.length}` : ""}</span>
       )}
       {!isJoining && day.status === "none" && day.rent_free && (

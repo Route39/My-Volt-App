@@ -16,7 +16,7 @@ import { PaymentDialog } from "@/components/PaymentDialog";
 import { UtrStatusLine, useUtrCheck } from "@/components/UtrCheck";
 import { useUser } from "@/context/UserContext";
 import { api, errMsg } from "@/lib/api";
-import { fmtDate, fmtDateTime, inr } from "@/lib/format";
+import { fmtDate, fmtDateTime, fmtGroupDates, inr } from "@/lib/format";
 
 const Row = ({ label, children, testId }) => (
   <div className="flex items-start justify-between gap-4 py-2">
@@ -96,8 +96,8 @@ const EditUtrDialog = ({ open, onOpenChange, t, onSave, busy }) => {
           <div className="grid grid-cols-2 gap-3 rounded-md bg-[var(--surface)] p-3 text-sm sm:grid-cols-4">
             <div><div className="text-[11px] text-muted-foreground">Driver</div><div className="truncate font-medium">{t.driver_name}</div></div>
             <div><div className="text-[11px] text-muted-foreground">Driver ID</div><div className="truncate font-mono text-xs font-medium">{t.driver_code}</div></div>
-            <div><div className="text-[11px] text-muted-foreground">Date</div><div className="font-medium">{fmtDate(t.payment_date)}</div></div>
-            <div><div className="text-[11px] text-muted-foreground">Amount</div><div className="font-medium">{inr(t.amount)}</div></div>
+            <div><div className="text-[11px] text-muted-foreground">{t.group_dates?.length > 1 ? "Dates" : "Date"}</div><div className="font-medium">{fmtGroupDates(t.group_dates, t.payment_date)}</div></div>
+            <div><div className="text-[11px] text-muted-foreground">Amount</div><div className="font-medium">{inr(t.group_total || t.amount)}</div></div>
             <div className="col-span-2 sm:col-span-4"><span className="text-[11px] text-muted-foreground">Vehicle </span><span className="font-mono text-xs font-medium">{t.vehicle_id || "None"}{t.vehicle_no ? ` · ${t.vehicle_no}` : ""}</span></div>
           </div>
         )}
@@ -332,6 +332,8 @@ export default function TransactionDetailPage() {
   }
   if (!t) return null;
   const d = t.driver;
+  const isCombined = Boolean(t.group_id && ((t.group_dates?.length || 0) > 1 || (t.group_txns?.length || 0) > 1));
+  const displayAmount = isCombined ? (t.group_total || t.amount) : t.amount;
   return (
     <div className="space-y-4 fade-up">
       <div className="flex flex-wrap items-center gap-2">
@@ -373,7 +375,14 @@ export default function TransactionDetailPage() {
           <section className="rounded-lg border bg-white p-3 sm:p-4">
             <div className="mb-2 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
               <h2 className="text-lg font-semibold" data-testid="txn-driver-name">{t.driver_name}</h2>
-              <span className="text-xl font-semibold tracking-tight sm:text-2xl" data-testid="txn-amount">{inr(t.amount)}</span>
+              <div className="flex items-center gap-2">
+                {isCombined && (
+                  <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700" data-testid="txn-combined-pill">
+                    Combined · {t.group_dates?.length || t.group_txns?.length} days
+                  </span>
+                )}
+                <span className="text-xl font-semibold tracking-tight sm:text-2xl" data-testid="txn-amount">{inr(displayAmount)}</span>
+              </div>
             </div>
             <div className="divide-y">
               <Row label="Driver ID" testId="txn-driver-code"><span className="font-mono">{t.driver_code}</span></Row>
@@ -387,7 +396,19 @@ export default function TransactionDetailPage() {
               {d && d.current_vehicle_id !== t.vehicle_id && <Row label="Driver's current vehicle"><span className="font-mono text-muted-foreground">{d.current_vehicle_id || "none"}</span></Row>}
               <Row label="City">{t.city}</Row>
               <Row label="Joining date">{fmtDate(d?.joining_date)}</Row>
-              <Row label="Payment date" testId="txn-payment-date">{fmtDate(t.payment_date)}</Row>
+              <Row label={isCombined ? "Payment dates" : "Payment date"} testId="txn-payment-date">{fmtGroupDates(t.group_dates, t.payment_date)}</Row>
+              {isCombined && t.group_txns?.length > 1 && (
+                <Row label="Combined breakdown" testId="txn-combined-breakdown">
+                  <div className="space-y-0.5 text-xs text-muted-foreground">
+                    <div>
+                      {t.group_txns.length <= 4
+                        ? t.group_txns.map((s) => `${fmtDate(s.payment_date)} (${inr(s.amount)})`).join(" · ")
+                        : `${t.group_txns.length} dates totalling ${inr(displayAmount)}`}
+                    </div>
+                    <div className="text-[11px] font-medium text-indigo-700">Approving or rejecting updates all {t.group_txns.length} dates together</div>
+                  </div>
+                </Row>
+              )}
               {(t.payment_type === "commission" || d?.payment_type === "commission") ? (
                 <Row label="Payment plan">Commission Basis ({d?.commission_pct || 50}% / {100 - (d?.commission_pct || 50)}%)</Row>
               ) : (t.payment_type === "salary" || d?.payment_type === "salary") ? (
@@ -396,7 +417,7 @@ export default function TransactionDetailPage() {
                 t.payment_type === "vehicle_issue" ? (
                   <Row label="Payment type"><span className="rounded bg-blue-50 px-2 py-0.5 text-xs font-semibold text-blue-700">Vehicle Issue charge</span> <span className="ml-1 text-xs text-muted-foreground">(not rent)</span></Row>
                 ) : (
-                  <Row label="Daily rent">{inr(d?.daily_rent)}{d && t.amount < d.daily_rent && <span className="ml-2 text-xs text-[oklch(0.44_0.1_245)]">(partial)</span>}</Row>
+                  <Row label="Daily rent">{inr(d?.daily_rent)}{d && !isCombined && t.amount < d.daily_rent && <span className="ml-2 text-xs text-[oklch(0.44_0.1_245)]">(partial)</span>}</Row>
                 )
               )}
               <Row label="UTR / Payment ID" testId="txn-utr">
@@ -442,7 +463,7 @@ export default function TransactionDetailPage() {
       <AlertDialog open={confirm} onOpenChange={setConfirm}>
         <AlertDialogContent data-testid="approve-confirm-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>Approve {inr(t.amount)}?</AlertDialogTitle>
+            <AlertDialogTitle>Approve {inr(displayAmount)}{isCombined ? ` (${t.group_dates?.length || t.group_txns?.length} days combined)` : ""}?</AlertDialogTitle>
             <AlertDialogDescription>Are you sure you have verified the payment screenshot and transaction reference?</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -457,7 +478,7 @@ export default function TransactionDetailPage() {
           <AlertDialogHeader>
             <AlertDialogTitle>Delete Collection Entry?</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete this collection entry of {inr(t.amount)} for driver {t.driver_name}? This action cannot be undone.
+              Are you sure you want to delete this collection entry of {inr(displayAmount)}{isCombined ? ` (${t.group_dates?.length || t.group_txns?.length} days combined)` : ""} for driver {t.driver_name}? This action cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

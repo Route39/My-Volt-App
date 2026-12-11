@@ -65,7 +65,8 @@ h1, h2, h3 { font-family: 'Manrope', 'Inter', sans-serif; }
 }
 
 /* Status palette */
-.st-none, .st-inactive, .st-not_started, .st-rent_free { --st-bg: #FFFFFF; --st-border: #E5E7EB; --st-text: #64748B; --st-accent: #CBD5E1; --st-pill: #F1F5F9; }
+.st-none, .st-not_started, .st-rent_free { --st-bg: #FFFFFF; --st-border: #E5E7EB; --st-text: #64748B; --st-accent: #CBD5E1; --st-pill: #F1F5F9; }
+.st-inactive { --st-bg: #F1F5F9; --st-border: #CBD5E1; --st-text: #475569; --st-accent: #64748B; --st-pill: #E2E8F0; }
 .st-pending { --st-bg: #FEFCE8; --st-border: #FDE047; --st-text: #A16207; --st-accent: #EAB308; --st-pill: #FEF9C3; }
 .st-verified, .st-approved { --st-bg: #ECFDF5; --st-border: #6EE7B7; --st-text: #047857; --st-accent: #10B981; --st-pill: #D1FAE5; }
 .st-rejected { --st-bg: #FFF1F2; --st-border: #FB7185; --st-text: #9F1239; --st-accent: #E11D48; --st-pill: #FFE4E6; }

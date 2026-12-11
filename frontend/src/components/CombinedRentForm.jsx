@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { VehicleSelect } from "@/components/Vehicles";
+import { UtrStatusLine, useUtrCheck } from "@/components/UtrCheck";
 import { api, errMsg } from "@/lib/api";
 import { fmtDate, inr, todayIso } from "@/lib/format";
 
@@ -54,11 +55,12 @@ export default function CombinedRentForm({ driver, date, vehicles = [], onCancel
 
   const sorted = useMemo(() => [...picked].sort(), [picked]);
   const expected = Math.round(rent * sorted.length);
+  const utrCheck = useUtrCheck(utr, { enabled: true });
   useEffect(() => { setAmount(String(expected)); }, [expected]);
 
   const today = todayIso();
   const days = cal?.days || [];
-  const isUnpaid = (d) => d.status === "none" && !d.disabled && !d.rent_free && !d.adjusted && !d.day_status && d.date <= today;
+  const isUnpaid = (d) => (d.status === "none" || d.status === "rejected") && !d.disabled && !d.rent_free && !d.adjusted && !d.day_status && d.date <= today;
   const unpaid = days.filter(isUnpaid).map((d) => d.date);
   const toggle = (ds) => setPicked((p) => (p.includes(ds) ? (single && ds === date ? p : p.filter((x) => x !== ds)) : [...p, ds]));
   const [y, m] = month.split("-").map(Number);
@@ -91,7 +93,9 @@ export default function CombinedRentForm({ driver, date, vehicles = [], onCancel
     if (sorted.length < minDays) return setError(single ? "Select at least 1 date" : "Pick at least 2 dates to combine");
     const amt = Number(amount);
     if (!(amt > 0)) return setError("Enter the payment amount");
-    if (utr.replace(/[^A-Za-z0-9]/g, "").length < 6) return setError("Enter a valid UTR (min 6 letters/digits)");
+    const utrClean = utr.replace(/[^A-Za-z0-9]/g, "");
+    if (utrClean.length < 12 || utrClean.length > 17) return setError("UTR must be 12 to 17 letters/digits (e.g. MBX0007EF2B267298)");
+    if (utrCheck.duplicate) return setError(utrCheck.message || "Duplicate UTR — enter a unique UTR");
     const common = { driver_id: driver.id, amount: amt, utr: utr.trim(), method, remarks, file_id: file?.id || null, vehicle_id: vehicleId };
     setSubmitting(true);
     try {
@@ -167,8 +171,9 @@ export default function CombinedRentForm({ driver, date, vehicles = [], onCancel
 
       <div className="space-y-1.5">
         <Label htmlFor="cmb-utr">UTR / Transaction ref.</Label>
-        <Input id="cmb-utr" required value={utr} onChange={(e) => setUtr(e.target.value.toUpperCase())} placeholder="e.g. 432198765012" className="h-11 font-mono" data-testid="combined-utr-input" />
-        <p className="text-[11px] text-muted-foreground">One UTR for all selected dates</p>
+        <Input id="cmb-utr" required value={utr} onChange={(e) => setUtr(e.target.value.toUpperCase())} placeholder="e.g. MBX0007EF2B267298 (12–17 chars)" className="h-11 font-mono" data-testid="combined-utr-input" />
+        <UtrStatusLine utr={utr} status={utrCheck} testId="combined-utr-status" />
+        <p className="text-[11px] text-muted-foreground">Same UTR will be recorded across all {sorted.length} selected date(s)</p>
       </div>
 
       <div className="space-y-1.5">

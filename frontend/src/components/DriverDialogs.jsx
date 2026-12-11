@@ -60,7 +60,11 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
   const UPPER_KEYS = ["name", "driver_code", "vehicle_no"];
   const set = (k) => (e) => setF((prev) => {
     const raw = e?.target ? e.target.value : e;
-    return { ...prev, [k]: UPPER_KEYS.includes(k) && typeof raw === "string" ? raw.toUpperCase() : raw };
+    const val = UPPER_KEYS.includes(k) && typeof raw === "string" ? raw.toUpperCase() : raw;
+    if (k === "status" && val === "Inactive" && !prev.relieving_date) {
+      return { ...prev, status: val, relieving_date: todayIso() };
+    }
+    return { ...prev, [k]: val };
   });
   const onSchemeChange = (val) => {
     setF((prev) => ({

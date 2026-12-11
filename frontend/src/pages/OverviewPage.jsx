@@ -7,7 +7,7 @@ import { TrendChart } from "@/components/TrendChart";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useUser } from "@/context/UserContext";
 import { api } from "@/lib/api";
-import { inr, MONTHS, fmtDate, fmtDateTime } from "@/lib/format";
+import { inr, MONTHS, fmtDate, fmtGroupDates, fmtDateTime } from "@/lib/format";
 import FleetDashboard from "@/components/FleetDashboard";
 
 const Quick = ({ to, icon: Icon, label, hint, testId }) => (
@@ -124,7 +124,7 @@ const RecentAppPayments = () => {
                     <div className="font-mono text-[11px] text-muted-foreground">{t.driver_code}</div>
                   </td>
                   <td className="font-mono text-xs">{t.vehicle_no || "—"}</td>
-                  <td>{fmtDate(t.payment_date)}</td>
+                  <td>{t.group_dates?.length > 1 ? fmtGroupDates(t.group_dates, t.payment_date) : fmtDate(t.payment_date)}</td>
                   <td className="num font-bold text-emerald-700">{inr(t.amount)}</td>
                   <td className="font-mono text-xs">{t.utr}</td>
                   <td className="text-xs text-muted-foreground">{fmtDateTime(t.verified_at || t.submitted_at)}</td>

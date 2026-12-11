@@ -3,7 +3,7 @@ import { StatusPill } from "@/components/StatusPill";
 import { AuthImage } from "@/components/AuthImage";
 import { NOT_RECORDED } from "@/components/Vehicles";
 import { SortTh, SkeletonRows, EmptyState } from "@/components/kit";
-import { fmtDate, fmtDateTime, inr } from "@/lib/format";
+import { fmtDate, fmtDateTime, fmtGroupDates, inr } from "@/lib/format";
 
 // Imported vehicles look like "BLR10 - KA05AR1842": left = vehicle ID, right = reg no.
 const splitVeh = (no) => {
@@ -19,7 +19,24 @@ const SCHEME_BADGE = {
 };
 
 const COLS = {
-  payment_date: ["Payment date", (t) => fmtDate(t.payment_date)],
+  payment_date: ["Payment date", (t) => {
+    const gdates = t.group_dates;
+    if (Array.isArray(gdates) && gdates.length > 1) {
+      return (
+        <div>
+          <div className="font-medium">{fmtGroupDates(gdates, t.payment_date)}</div>
+          <span
+            data-testid={`txn-combined-badge-${t.id}`}
+            title={`Same UTR shared across ${gdates.map((d) => fmtDate(d)).join(", ")}`}
+            className="mt-0.5 inline-block rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0 text-[9.5px] font-semibold text-indigo-700"
+          >
+            Combined · {gdates.length} days
+          </span>
+        </div>
+      );
+    }
+    return fmtDate(t.payment_date);
+  }],
   driver: ["Driver", (t) => {
     const scheme = SCHEME_BADGE[t.payment_type];
     return (
@@ -45,13 +62,20 @@ const COLS = {
     );
   }],
   vehicle: ["Vehicle", (t) => (
-    <div className="font-mono text-xs">
-      <div className={splitVeh(t.vehicle_no)[0] ? "font-semibold" : "font-sans text-[11px] italic text-muted-foreground"}>{splitVeh(t.vehicle_no)[0] || NOT_RECORDED}</div>
-      <div className="text-[11px] text-muted-foreground">{splitVeh(t.vehicle_no)[1]}</div>
+    <div className="max-w-[155px] font-mono text-xs">
+      <div className={splitVeh(t.vehicle_no)[0] ? "truncate font-semibold" : "truncate font-sans text-[11px] italic text-muted-foreground"} title={splitVeh(t.vehicle_no)[0] || NOT_RECORDED}>{splitVeh(t.vehicle_no)[0] || NOT_RECORDED}</div>
+      <div className="truncate text-[11px] text-muted-foreground" title={splitVeh(t.vehicle_no)[1]}>{splitVeh(t.vehicle_no)[1]}</div>
     </div>
   )],
   city: ["City", (t) => t.city],
-  amount: ["Amount", (t) => <span className="font-semibold">{inr(t.amount)}</span>],
+  amount: ["Amount", (t) => (
+    <div>
+      <span className="font-semibold">{inr(t.amount)}</span>
+      {Array.isArray(t.group_dates) && t.group_dates.length > 1 && (
+        <div className="text-[10px] font-medium text-indigo-700">{t.group_dates.length} days combined</div>
+      )}
+    </div>
+  )],
   utr: ["UTR", (t) => (
     <div>
       <span className="font-mono text-xs">{t.utr || "—"}</span>

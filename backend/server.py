@@ -647,10 +647,10 @@ def _is_driver_relieved_on(drv, ds: str) -> bool:
         r1 = p.get("rejoin_date")
         if r0 and ds >= r0 and (not r1 or ds < r1):
             return True
-    rel = drv.get("relieving_date")
-    rej = drv.get("rejoin_date")
-    if rel and drv.get("status") == "Inactive" and ds >= rel:
-        if not rej or ds < rej:
+    if drv.get("status") == "Inactive":
+        rel = (drv.get("relieving_date") or "").strip() or (drv.get("inactive_since") or "").strip()[:10] or today_ist().isoformat()
+        rej = (drv.get("rejoin_date") or "").strip()
+        if ds >= rel and (not rej or rej <= rel or ds < rej):
             return True
     return False
 
@@ -873,6 +873,12 @@ async def create_driver(body: DriverCreate, user=Depends(require("staff", "accou
             raise HTTPException(400, "Relieving reason is required when relieving date is entered")
         if data.get("status") != "Inactive":
             raise HTTPException(400, "Please mark this driver as Inactive before saving with a relieving date")
+        data["inactive_since"] = now_iso()
+    elif data.get("status") == "Inactive":
+        data["relieving_date"] = today_ist().isoformat()
+        data["inactive_since"] = now_iso()
+        if not data["relieving_reason"]:
+            data["relieving_reason"] = "Marked Inactive"
     
     # Strictly enforce 100% unique mobile number
     mobile = importer.clean_mobile(data.get("mobile"))
@@ -894,8 +900,8 @@ async def create_driver(body: DriverCreate, user=Depends(require("staff", "accou
     else:
         code = await next_code("driver", city_prefix(data["city"]))
     stored_veh_no = (body.vehicle_no or "").strip().upper() if body.vehicle_no else ""
-    doc = {"id": new_driver_id, "driver_code": code, **data, "vehicle_no": stored_veh_no,
-           "current_vehicle_id": None, "adjustments": [], "inactive_periods": [], "created_at": now_iso()}
+    doc = {"id": new_driver_id, "driver_code": code, **({"custom_driver_code": True} if body.driver_code else {}),
+           **data, "vehicle_no": stored_veh_no, "current_vehicle_id": None, "adjustments": [], "inactive_periods": [], "created_at": now_iso()}
     await db.drivers.insert_one(doc)
     doc.pop("_id", None)
     await audit(user, "Driver created", "driver", doc["id"], None,
@@ -977,8 +983,16 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
             raise HTTPException(400, "Relieving reason is required when relieving date is entered")
         if new.get("status") != "Inactive":
             raise HTTPException(400, "Please mark this driver as Inactive before saving with a relieving date")
+        new["inactive_since"] = old.get("inactive_since") or now_iso()
         if not was_inactive and new.get("rejoin_date") == old.get("rejoin_date"):
             # Clear prior cycle rejoin_date when starting a fresh relieving period
+            new["rejoin_date"] = None
+    elif new.get("status") == "Inactive":
+        new["relieving_date"] = old.get("relieving_date") or today_ist().isoformat()
+        new["inactive_since"] = old.get("inactive_since") or now_iso()
+        if not new["relieving_reason"]:
+            new["relieving_reason"] = old.get("relieving_reason") or "Marked Inactive"
+        if not was_inactive and new.get("rejoin_date") == old.get("rejoin_date"):
             new["rejoin_date"] = None
 
     new["inactive_periods"] = inactive_periods
@@ -1007,6 +1021,7 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
         if clash:
             raise HTTPException(409, f"Driver ID {code} is already used by {clash.get('name')}")
         new["driver_code"] = code
+        new["custom_driver_code"] = True
         await db.transactions.update_many({"driver_id": did}, {"$set": {"driver_code": code}})
     await db.drivers.update_one({"id": did}, {"$set": new})
     for k, v in new.items():
@@ -1106,14 +1121,35 @@ async def next_code(kind, prefix):
 
 
 async def renumber_driver_codes():
-    drivers = await db.drivers.find({}, {"_id": 0, "id": 1, "city": 1, "joining_date": 1, "created_at": 1, "driver_code": 1, "legacy_driver_code": 1}).to_list(50000)
+    drivers = await db.drivers.find(
+        {},
+        {"_id": 0, "id": 1, "city": 1, "joining_date": 1, "created_at": 1, "driver_code": 1, "legacy_driver_code": 1, "custom_driver_code": 1},
+    ).to_list(50000)
+    global_custom = {d["driver_code"] for d in drivers if d.get("custom_driver_code") and d.get("driver_code")}
     groups = {}
     for d in drivers:
         groups.setdefault(city_prefix(d.get("city") or ""), []).append(d)
     for prefix, lst in groups.items():
-        lst.sort(key=lambda d: (d.get("joining_date") or "9999-12-31", d.get("created_at") or "", d["id"]))
-        target = {d["id"]: f"{prefix}-D-{i:03d}" for i, d in enumerate(lst, 1)}
-        todo = [d for d in lst if d.get("driver_code") != target[d["id"]]]
+        std_rx = re.compile(rf"^{re.escape(prefix)}-D-\d+$")
+        std_lst = [
+            d for d in lst
+            if not d.get("custom_driver_code") and (not d.get("driver_code") or std_rx.match(d.get("driver_code") or ""))
+        ]
+        if not std_lst:
+            continue
+        taken = global_custom | {d["driver_code"] for d in lst if d not in std_lst and d.get("driver_code")}
+        std_lst.sort(key=lambda d: (d.get("joining_date") or "9999-12-31", d.get("created_at") or "", d["id"]))
+        target = {}
+        seq = 0
+        for d in std_lst:
+            while True:
+                seq += 1
+                cand = f"{prefix}-D-{seq:03d}"
+                if cand not in taken:
+                    taken.add(cand)
+                    target[d["id"]] = cand
+                    break
+        todo = [d for d in std_lst if d.get("driver_code") != target[d["id"]]]
         for d in todo:
             st = {"driver_code": f"TMP-{d['id']}"}
             if not d.get("legacy_driver_code"):
@@ -1123,7 +1159,7 @@ async def renumber_driver_codes():
             code = target[d["id"]]
             await db.drivers.update_one({"id": d["id"]}, {"$set": {"driver_code": code}})
             await db.transactions.update_many({"driver_id": d["id"]}, {"$set": {"driver_code": code}})
-        await db.counters.update_one({"id": f"driver:{prefix}"}, {"$set": {"seq": len(lst)}}, upsert=True)
+        await db.counters.update_one({"id": f"driver:{prefix}"}, {"$set": {"seq": seq}}, upsert=True)
 
 
 async def insert_vehicle(reg_no, city, vehicle_type="", status="Active", details="", vin="", rental_ends="", rental_status="", vehicle_id=None):
@@ -1391,8 +1427,8 @@ async def vehicle_details(vid: str, user=Depends(current_user)):
                   if t.get("driver_id") == a.get("driver_id") and s <= (t.get("payment_date") or "") <= (e or today))
         history.append({
             "driver_id": a.get("driver_id"), "driver_name": d.get("name") or "—", "driver_code": d.get("driver_code") or "",
-            "from": s, "to": e or None, "current": not a.get("end_at"),
-            "amount": round(amt, 2), "assigned_by": a.get("changed_by_name") or "",
+            "mobile": d.get("mobile") or "", "from": s, "to": e or None, "current": not a.get("end_at"),
+            "amount": round(amt, 2), "assigned_by": a.get("changed_by_name") or "", "reason": a.get("reason") or "",
         })
 
     ev = []
@@ -1409,7 +1445,7 @@ async def vehicle_details(vid: str, user=Depends(current_user)):
     vehicle_issues = sorted([{
         "date": t.get("payment_date"), "driver_name": dmap.get(t.get("driver_id"), {}).get("name") or t.get("driver_name"),
         "driver_code": t.get("driver_code"), "amount": float(t.get("amount") or 0), "status": t.get("status"),
-        "reason": t.get("remarks") or "",
+        "reason": t.get("remarks") or "", "recorded_by": t.get("submitted_by_name") or "",
     } for t in vi], key=lambda x: x["date"] or "", reverse=True)
 
     daily = sorted([{
@@ -1964,6 +2000,14 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
     settings = await get_settings()
     first = date(year, month, 1)
     last = (date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1))
+    try:
+        await _repair_driver_paid_orders(driver_id=did, lookback_days=90)
+    except Exception as exc:
+        logger.warning("Driver calendar repair skipped for %s: %s", did, exc)
+    try:
+        await asyncio.wait_for(_reconcile_razorpay_orders(driver_id=did, lookback_days=45, max_orders=25), timeout=4.0)
+    except Exception as exc:
+        logger.warning("Driver calendar reconcile skipped for %s: %s", did, exc)
     txns = await rent_txns.find({"driver_id": did}, P).sort("submitted_at", 1).to_list(5000)
     by_date = {}
     for t in txns:
@@ -2024,11 +2068,13 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
 
         disabled, reason = False, None
         if is_relieved:
-            disabled, reason = True, f"Relieved ({drv.get('relieving_reason') or drv.get('last_relieving_reason') or 'Inactive'})"
+            reason = f"Relieved ({drv.get('relieving_reason') or drv.get('last_relieving_reason') or 'Inactive'})"
+            disabled = not bool(day_txns)
         elif is_global_free:
             reason = free_reason
         elif not is_legacy and ds < rs and not is_joining_free:
-            disabled, reason = True, "Before rent start date"
+            reason = "Before rent start date"
+            disabled = not bool(day_txns)
         elif not is_legacy and d > today and not settings["allow_future_dates"] and not day_txns and not (ds_info and ds_info.get("type") == "week_off"):
             disabled, reason = True, "Future date"
         days.append({
@@ -2040,7 +2086,8 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
             "txns": [{k: t.get(k) for k in ["id", "amount", "status", "utr", "method", "is_split", "submitted_by_name",
                                             "verified_by_name", "verified_at", "file_id", "razorpay_payment_id", "razorpay_order_id",
                                             "payment_type", "earnings", "remarks", "rejection_reason", "submitted_by",
-                                            "vehicle_id", "vehicle_no", "platform_screenshots"]} for t in day_txns],
+                                            "vehicle_id", "vehicle_no", "platform_screenshots",
+                                            "group_id", "group_dates", "group_total", "group_primary"]} for t in day_txns],
         })
     await enrich_driver(drv)
     return {"driver": {k: v for k, v in drv.items() if k != "adjustments"}, "settings": settings, "days": days,
@@ -2166,21 +2213,46 @@ def _utr_regex(k: str) -> dict:
     return {"$regex": r"^\s*" + r"[\s\-]*".join(re.escape(ch) for ch in k) + r"\s*$", "$options": "i"}
 
 
+def _txn_unit_key(x: dict) -> tuple:
+    if x.get("group_id"):
+        return ("grp", x["group_id"])
+    if x.get("app_payment_id"):
+        return ("app", x["app_payment_id"])
+    return ("txn", x["id"])
+
+
 async def _promote_sole_duplicate_utr(utr: Optional[str]) -> None:
-    """When one side of a historical duplicate pair is rejected/deleted, restore utr_key on the sole survivor."""
+    """When one side of a duplicate pair is rejected/deleted, restore utr_key on the sole surviving unit."""
     k = _active_utr_key(utr)
     if not k:
         return
     docs = await db.transactions.find(
         {"status": {"$ne": "rejected"}, "$or": [{"utr_key": k}, {"utr": _utr_regex(k)}]},
-        {"_id": 0, "id": 1, "utr_key": 1, "duplicate_utr_flag": 1, "duplicate_of_txn_id": 1},
-    ).to_list(5)
-    if len(docs) == 1:
-        doc = docs[0]
-        if doc.get("utr_key") != k or doc.get("duplicate_utr_flag") or doc.get("duplicate_of_txn_id"):
+        {"_id": 0, "id": 1, "utr_key": 1, "group_id": 1, "app_payment_id": 1, "group_primary": 1,
+         "payment_date": 1, "duplicate_utr_flag": 1, "duplicate_of_txn_id": 1},
+    ).to_list(100)
+    if not docs:
+        return
+    units: dict[tuple, list[dict]] = {}
+    for d in docs:
+        units.setdefault(_txn_unit_key(d), []).append(d)
+    if len(units) == 1:
+        grp = next(iter(units.values()))
+        grp.sort(key=lambda x: (0 if x.get("group_primary") else 1, x.get("payment_date") or "", x.get("id") or ""))
+        canon = grp[0] if not any(x.get("group_primary") for x in grp) else next(x for x in grp if x.get("group_primary"))
+        if not any(x.get("group_primary") for x in grp):
+            grp.sort(key=lambda x: (x.get("payment_date") or "", x.get("id") or ""), reverse=True)
+            canon = grp[0]
+        for sib in grp:
+            if sib["id"] != canon["id"] and ("utr_key" in sib or sib.get("duplicate_utr_flag") or sib.get("duplicate_of_txn_id")):
+                await db.transactions.update_one(
+                    {"id": sib["id"]},
+                    {"$unset": {"utr_key": "", "duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
+                )
+        if canon.get("utr_key") != k or canon.get("duplicate_utr_flag") or canon.get("duplicate_of_txn_id"):
             try:
                 await db.transactions.update_one(
-                    {"id": doc["id"]},
+                    {"id": canon["id"]},
                     {"$set": {"utr_key": k}, "$unset": {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
                 )
             except DuplicateKeyError:
@@ -2188,7 +2260,7 @@ async def _promote_sole_duplicate_utr(utr: Optional[str]) -> None:
 
 
 async def migrate_utr_keys() -> None:
-    """Backfill normalized utr_key on active transactions and flag any pre-existing historical duplicates safely."""
+    """Backfill normalized utr_key on active transactions (1 key per combined group/app order) and flag true duplicates."""
     await db.transactions.update_many(
         {
             "status": "rejected",
@@ -2203,7 +2275,8 @@ async def migrate_utr_keys() -> None:
     docs = await db.transactions.find(
         {"status": {"$ne": "rejected"}},
         {"_id": 0, "id": 1, "utr": 1, "utr_key": 1, "status": 1, "source": 1, "file_id": 1,
-         "submitted_at": 1, "duplicate_utr_flag": 1, "duplicate_of_txn_id": 1},
+         "submitted_at": 1, "payment_date": 1, "amount": 1, "group_id": 1, "app_payment_id": 1,
+         "group_primary": 1, "duplicate_utr_flag": 1, "duplicate_of_txn_id": 1},
     ).to_list(500000)
 
     by_k: dict[str, list[dict]] = {}
@@ -2222,43 +2295,112 @@ async def migrate_utr_keys() -> None:
             continue
         by_k.setdefault(k, []).append(t)
 
+    def _pick_unit_primary(u_docs: list[dict]) -> dict:
+        prim = [x for x in u_docs if x.get("group_primary")]
+        if prim:
+            return prim[0]
+        return sorted(u_docs, key=lambda x: (x.get("payment_date") or "", x.get("id") or ""), reverse=True)[0]
+
+    def _legacy_group_meta(u_docs: list[dict], canon_doc: dict) -> Optional[dict]:
+        if len(u_docs) <= 1 or all(x.get("group_id") for x in u_docs):
+            return None
+        app_id = next((x.get("app_payment_id") for x in u_docs if x.get("app_payment_id")), None)
+        if not app_id:
+            return None
+        return {
+            "group_id": f"CMB-APP-{app_id[-8:].upper()}",
+            "group_dates": sorted({x.get("payment_date") for x in u_docs if x.get("payment_date")}),
+            "group_total": round(sum(float(x.get("amount") or 0) for x in u_docs), 2),
+            "canon_id": canon_doc["id"],
+        }
+
     for k, grp in by_k.items():
-        if len(grp) == 1:
-            t = grp[0]
-            if t.get("utr_key") != k or t.get("duplicate_utr_flag") or t.get("duplicate_of_txn_id"):
-                set_ops.append(
-                    UpdateOne(
-                        {"id": t["id"]},
-                        {"$set": {"utr_key": k}, "$unset": {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
-                    )
-                )
+        units_map: dict[tuple, list[dict]] = {}
+        for x in grp:
+            units_map.setdefault(_txn_unit_key(x), []).append(x)
+        unit_list = list(units_map.values())
+
+        if len(unit_list) == 1:
+            u_docs = unit_list[0]
+            canon = _pick_unit_primary(u_docs)
+            lmeta = _legacy_group_meta(u_docs, canon)
+            for sib in u_docs:
+                if sib["id"] != canon["id"]:
+                    upd_doc: dict[str, Any] = {}
+                    if "utr_key" in sib or sib.get("duplicate_utr_flag") or sib.get("duplicate_of_txn_id"):
+                        upd_doc["$unset"] = {"utr_key": "", "duplicate_utr_flag": "", "duplicate_of_txn_id": ""}
+                    if lmeta and sib.get("group_id") != lmeta["group_id"]:
+                        upd_doc["$set"] = {
+                            "group_id": lmeta["group_id"], "group_dates": lmeta["group_dates"],
+                            "group_total": lmeta["group_total"], "group_primary": False,
+                        }
+                    if upd_doc:
+                        clear_ops.append(UpdateOne({"id": sib["id"]}, upd_doc))
+            canon_set: dict[str, Any] = {}
+            if canon.get("utr_key") != k:
+                canon_set["utr_key"] = k
+            if lmeta and canon.get("group_id") != lmeta["group_id"]:
+                canon_set.update({
+                    "group_id": lmeta["group_id"], "group_dates": lmeta["group_dates"],
+                    "group_total": lmeta["group_total"], "group_primary": True,
+                })
+            if canon_set or canon.get("duplicate_utr_flag") or canon.get("duplicate_of_txn_id"):
+                canon_op: dict[str, Any] = {"$unset": {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}}
+                if canon_set:
+                    canon_op["$set"] = canon_set
+                set_ops.append(UpdateOne({"id": canon["id"]}, canon_op))
             continue
-        grp.sort(key=lambda x: (
-            0 if x.get("status") == "approved" else 1,
-            0 if x.get("source") == "driver_app" else 1,
-            0 if x.get("file_id") else 1,
-            x.get("submitted_at") or "",
-            x.get("id") or "",
-        ))
-        canon = grp[0]
-        for dup in grp[1:]:
-            if "utr_key" in dup or not dup.get("duplicate_utr_flag") or dup.get("duplicate_of_txn_id") != canon["id"]:
-                clear_ops.append(
-                    UpdateOne(
-                        {"id": dup["id"]},
-                        {
-                            "$unset": {"utr_key": ""},
-                            "$set": {"duplicate_utr_flag": True, "duplicate_of_txn_id": canon["id"]},
-                        },
-                    )
-                )
-        if canon.get("utr_key") != k or canon.get("duplicate_utr_flag") or canon.get("duplicate_of_txn_id"):
-            set_ops.append(
-                UpdateOne(
-                    {"id": canon["id"]},
-                    {"$set": {"utr_key": k}, "$unset": {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
-                )
+
+        unit_list.sort(key=lambda u_docs: min(
+            (
+                0 if x.get("status") == "approved" else 1,
+                0 if x.get("source") == "driver_app" else 1,
+                0 if x.get("file_id") else 1,
+                x.get("submitted_at") or "",
+                x.get("id") or "",
             )
+            for x in u_docs
+        ))
+        canon_unit = unit_list[0]
+        canon = _pick_unit_primary(canon_unit)
+        lmeta_c = _legacy_group_meta(canon_unit, canon)
+        for sib in canon_unit:
+            if sib["id"] != canon["id"]:
+                upd_doc2: dict[str, Any] = {}
+                if "utr_key" in sib or sib.get("duplicate_utr_flag") or sib.get("duplicate_of_txn_id"):
+                    upd_doc2["$unset"] = {"utr_key": "", "duplicate_utr_flag": "", "duplicate_of_txn_id": ""}
+                if lmeta_c and sib.get("group_id") != lmeta_c["group_id"]:
+                    upd_doc2["$set"] = {
+                        "group_id": lmeta_c["group_id"], "group_dates": lmeta_c["group_dates"],
+                        "group_total": lmeta_c["group_total"], "group_primary": False,
+                    }
+                if upd_doc2:
+                    clear_ops.append(UpdateOne({"id": sib["id"]}, upd_doc2))
+        for dup_unit in unit_list[1:]:
+            for dup in dup_unit:
+                if "utr_key" in dup or not dup.get("duplicate_utr_flag") or dup.get("duplicate_of_txn_id") != canon["id"]:
+                    clear_ops.append(
+                        UpdateOne(
+                            {"id": dup["id"]},
+                            {
+                                "$unset": {"utr_key": ""},
+                                "$set": {"duplicate_utr_flag": True, "duplicate_of_txn_id": canon["id"]},
+                            },
+                        )
+                    )
+        canon_set2: dict[str, Any] = {}
+        if canon.get("utr_key") != k:
+            canon_set2["utr_key"] = k
+        if lmeta_c and canon.get("group_id") != lmeta_c["group_id"]:
+            canon_set2.update({
+                "group_id": lmeta_c["group_id"], "group_dates": lmeta_c["group_dates"],
+                "group_total": lmeta_c["group_total"], "group_primary": True,
+            })
+        if canon_set2 or canon.get("duplicate_utr_flag") or canon.get("duplicate_of_txn_id"):
+            canon_op2: dict[str, Any] = {"$unset": {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}}
+            if canon_set2:
+                canon_op2["$set"] = canon_set2
+            set_ops.append(UpdateOne({"id": canon["id"]}, canon_op2))
 
     if clear_ops:
         await db.transactions.bulk_write(clear_ops, ordered=True)
@@ -2266,13 +2408,15 @@ async def migrate_utr_keys() -> None:
         await db.transactions.bulk_write(set_ops, ordered=True)
 
 
-async def find_duplicate_utr(utr: str, exclude_id: Optional[str] = None):
+async def find_duplicate_utr(utr: str, exclude_id: Optional[str] = None, exclude_group_id: Optional[str] = None):
     k = _utr_key(utr)
     if not k:
         return None
     q: dict[str, Any] = {"status": {"$ne": "rejected"}}
     if exclude_id:
         q["id"] = {"$ne": exclude_id}
+    if exclude_group_id:
+        q["group_id"] = {"$ne": exclude_group_id}
     if len(k) >= 6:
         by_key = await db.transactions.find_one({**q, "utr_key": k}, P)
         if by_key:
@@ -2297,7 +2441,11 @@ async def check_utr_unique(utr: str = "", exclude_id: Optional[str] = None, user
     k = _utr_key(clean)
     if len(k) < 6:
         return {"valid": False, "duplicate": False, "message": "UTR / transaction reference is required (min 6 alphanumeric characters)"}
-    dup = await find_duplicate_utr(clean, exclude_id=exclude_id)
+    excl_gid = None
+    if exclude_id:
+        excl_doc = await db.transactions.find_one({"id": exclude_id}, {"_id": 0, "group_id": 1})
+        excl_gid = (excl_doc or {}).get("group_id")
+    dup = await find_duplicate_utr(clean, exclude_id=exclude_id, exclude_group_id=excl_gid)
     if dup:
         return {"valid": False, "duplicate": True, "message": _dup_utr_msg(clean, dup)}
     return {"valid": True, "duplicate": False, "message": "UTR is available"}
@@ -3072,12 +3220,12 @@ async def get_txn_or_404(tid):
     return t
 
 
-async def validate_payment(method, utr, file_id, exclude_id=None):
+async def validate_payment(method, utr, file_id, exclude_id=None, exclude_group_id=None):
     utr = (utr or "").strip().upper()
     utr_k = _utr_key(utr)
     if not (12 <= len(utr_k) <= 17):
         raise HTTPException(400, "UTR must be 12 to 17 letters/digits (e.g. MBX0007EF2B267298)")
-    dup = await find_duplicate_utr(utr, exclude_id=exclude_id)
+    dup = await find_duplicate_utr(utr, exclude_id=exclude_id, exclude_group_id=exclude_group_id)
     if dup:
         raise HTTPException(409, _dup_utr_msg(utr, dup))
     if file_id and not await db.files.find_one({"id": file_id, "is_deleted": False}):
@@ -3100,6 +3248,8 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
     if is_vi and not is_legacy and pd > today_ist() and not settings["allow_future_dates"]:
         raise HTTPException(400, "Future dates are not enabled")
     if not is_legacy and not is_vi:
+        if _is_driver_relieved_on(drv, body.payment_date):
+            raise HTTPException(400, f"Driver is inactive/relieved on {body.payment_date} — no rent charged")
         if joining_is_free_day(drv) and body.payment_date <= drv.get("joining_date"):
             raise HTTPException(400, "Joining date is rent-free — rent starts on the rent start date")
         if body.payment_date < rent_start(drv):
@@ -3181,10 +3331,50 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
     return txn
 
 
+def _collapse_grouped_txns(docs: list[dict]) -> list[dict]:
+    """Collapse multi-day combined transactions sharing group_id+status into ONE single payment row showing total amount and all dates."""
+    if not docs:
+        return []
+    buckets: dict[tuple, list[dict]] = {}
+    order: list[tuple] = []
+    for t in docs:
+        gid = t.get("group_id")
+        key = ("grp", gid, t.get("status")) if gid else ("txn", t["id"])
+        if key not in buckets:
+            buckets[key] = []
+            order.append(key)
+        buckets[key].append(t)
+
+    out: list[dict] = []
+    for key in order:
+        members = buckets[key]
+        if len(members) == 1 and not (members[0].get("group_id") and len(members[0].get("group_dates") or []) > 1):
+            out.append(members[0])
+            continue
+        rep = next((m for m in members if m.get("group_primary")), None) or max(members, key=lambda x: (x.get("payment_date") or "", x.get("id") or ""))
+        merged = dict(rep)
+        dates = sorted({*(m.get("payment_date") for m in members if m.get("payment_date")), *(rep.get("group_dates") or [])})
+        sum_amt = round(sum(float(m.get("amount") or 0) for m in members), 2)
+        full_total = round(float(rep.get("group_total") or sum_amt), 2)
+        merged["amount"] = full_total
+        merged["matched_amount"] = sum_amt
+        merged["group_dates"] = dates
+        merged["group_total"] = full_total
+        merged["group_count"] = len(dates)
+        merged["group_txn_ids"] = [m["id"] for m in sorted(members, key=lambda x: (x.get("payment_date") or "", x.get("id") or ""))]
+        if dates:
+            merged["payment_date"] = dates[-1]
+        if not merged.get("file_id"):
+            merged["file_id"] = next((m.get("file_id") for m in members if m.get("file_id")), None)
+        out.append(merged)
+    return out
+
+
 @api.get("/transactions")
 async def list_txns(status: Optional[str] = None, driver_id: Optional[str] = None, q: str = "",
                     driver_name: str = "", vehicle: str = "", utr: str = "", payment_date: str = "",
                     city: str = "", staff_id: str = "", date_from: str = "", date_to: str = "", month: str = "", summary: bool = False,
+                    grouped: bool = True,
                     page: Optional[int] = Query(None, ge=1), page_size: int = Query(25, ge=1, le=200),
                     sort: str = "submitted_at", dir: str = "desc", format: str = "json", user=Depends(current_user)):
     f = {}
@@ -3224,34 +3414,41 @@ async def list_txns(status: Optional[str] = None, driver_id: Optional[str] = Non
         f["$and"] = ands
     if summary:
         f.pop("status", None)
-        out = {k: {"count": 0, "amount": 0} for k in ("pending", "approved", "rejected")}
-        try:
-            async for g in db.transactions.aggregate([{"$match": f}, {"$group": {"_id": "$status", "count": {"$sum": 1}, "amount": {"$sum": "$amount"}}}]):
-                if g["_id"] in out:
-                    out[g["_id"]] = {"count": g["count"], "amount": g["amount"]}
-            return out
-        except Exception:
-            pass
-        async for t in db.transactions.find(f, {"_id": 0, "status": 1, "amount": 1}):
+        out = {k: {"count": 0, "amount": 0.0} for k in ("pending", "approved", "rejected")}
+        seen_units: dict[str, set] = {k: set() for k in ("pending", "approved", "rejected")}
+        async for t in db.transactions.find(f, {"_id": 0, "id": 1, "status": 1, "amount": 1, "group_id": 1}):
             st = t.get("status")
             if st in out:
-                out[st]["count"] += 1
-                out[st]["amount"] += t.get("amount", 0)
+                ukey = ("grp", t["group_id"]) if t.get("group_id") else ("txn", t["id"])
+                if ukey not in seen_units[st]:
+                    seen_units[st].add(ukey)
+                    out[st]["count"] += 1
+                out[st]["amount"] = round(out[st]["amount"] + float(t.get("amount") or 0), 2)
         return out
     sort_key = sort if sort in {"submitted_at", "payment_date", "amount", "driver_name", "status", "verified_at"} else "submitted_at"
     cur = db.transactions.find(f, P).sort([(sort_key, 1 if dir == "asc" else -1), ("id", -1)])
+    raw_docs = await cur.to_list(50000)
+    docs = _collapse_grouped_txns(raw_docs) if grouped else raw_docs
+    if grouped and sort_key in ("amount", "payment_date"):
+        docs.sort(key=lambda x: (x.get(sort_key) or 0) if sort_key == "amount" else (x.get(sort_key) or ""), reverse=(dir != "asc"))
     if format == "xlsx":
-        cols, rows = txn_rows(await cur.to_list(50000), [("rejection_reason", "Rejection Reason")])
+        cols, rows = txn_rows(docs, [("rejection_reason", "Rejection Reason")])
         return await xlsx_response("ledger", "Payment Ledger", cols, rows, user)
     if page:
-        total = await db.transactions.count_documents(f)
-        return {"items": await cur.skip((page - 1) * page_size).limit(page_size).to_list(page_size), "total": total}
-    return await cur.to_list(1000)
+        total = len(docs)
+        return {"items": docs[(page - 1) * page_size : page * page_size], "total": total}
+    return docs[:1000]
 
 
 @api.get("/transactions/{tid}")
 async def get_txn(tid: str, user=Depends(current_user)):
     t = await get_txn_or_404(tid)
+    if t.get("group_id"):
+        sibs = await db.transactions.find({"group_id": t["group_id"]}, P).sort("payment_date", 1).to_list(100)
+        if sibs:
+            t["group_txns"] = [{"id": s["id"], "payment_date": s["payment_date"], "amount": s["amount"], "status": s["status"]} for s in sibs]
+            t["group_dates"] = sorted({s["payment_date"] for s in sibs if s.get("payment_date")})
+            t["group_total"] = round(sum(float(s.get("amount") or 0) for s in sibs), 2)
     t["driver"] = await db.drivers.find_one({"id": t["driver_id"]}, {"_id": 0, "adjustments": 0})
     t["vehicle"] = await db.vehicles.find_one({"vehicle_id": t["vehicle_id"]}, P) if t.get("vehicle_id") else None
     t["audit"] = await db.audit_logs.find({"entity_id": tid}, P).sort("ts", -1).to_list(200)
@@ -3269,26 +3466,39 @@ async def approve_txn(tid: str, user=Depends(require("accounts", "admin"))):
         raise HTTPException(403, "You cannot approve a payment where you changed the payment amount")
     if len(_utr_key(t.get("utr"))) < 6:
         raise HTTPException(400, "Cannot approve: valid UTR / transaction reference (min 6 alphanumeric characters) is required")
-    dup = await find_duplicate_utr(t["utr"], exclude_id=tid)
-    if dup and not (t.get("group_id") and isinstance(dup, dict) and dup.get("group_id") == t["group_id"]):
+    gid = t.get("group_id")
+    dup = await find_duplicate_utr(t["utr"], exclude_id=tid, exclude_group_id=gid)
+    if dup:
         raise HTTPException(409, _dup_utr_msg(t["utr"], dup))
-    upd = {"status": "approved", "verified_by": user["id"], "verified_by_name": user["name"], "verified_at": now_iso()}
+    base_upd = {"status": "approved", "verified_by": user["id"], "verified_by_name": user["name"], "verified_at": now_iso()}
+    row_upd = dict(base_upd)
     uk = _active_utr_key(t.get("utr"))
     if uk:
-        upd["utr_key"] = uk
+        if gid:
+            other_has_key = await db.transactions.find_one(
+                {"group_id": gid, "id": {"$ne": tid}, "status": {"$ne": "rejected"}, "utr_key": {"$exists": True}},
+                {"_id": 1},
+            )
+            if not other_has_key:
+                row_upd["utr_key"] = uk
+        else:
+            row_upd["utr_key"] = uk
     try:
         done = await db.transactions.find_one_and_update(
             {"id": tid, "status": "pending"},
-            {"$set": upd, "$unset": {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
+            {"$set": row_upd, "$unset": {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
         )
     except DuplicateKeyError:
-        dup2 = await find_duplicate_utr(t["utr"], exclude_id=tid)
+        dup2 = await find_duplicate_utr(t["utr"], exclude_id=tid, exclude_group_id=gid)
         raise HTTPException(409, _dup_utr_msg(t["utr"], dup2) if dup2 else f"Duplicate UTR {t['utr']}")
     if not done:
         raise HTTPException(409, "This payment was already processed by someone else")
     await audit(user, "Transaction approved", "transaction", tid, "pending", "approved", t["driver_id"])
-    if t.get("group_id"):
-        await db.transactions.update_many({"group_id": t["group_id"], "status": "pending", "id": {"$ne": tid}}, {"$set": upd})
+    if gid:
+        await db.transactions.update_many(
+            {"group_id": gid, "status": "pending", "id": {"$ne": tid}},
+            {"$set": base_upd, "$unset": {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
+        )
     return await get_txn(tid, user)
 
 
@@ -3313,7 +3523,6 @@ async def reject_txn(tid: str, body: RejectIn, user=Depends(require("accounts", 
     )
     if not done:
         raise HTTPException(409, "This payment was already processed by someone else")
-    await _promote_sole_duplicate_utr(t.get("utr"))
     if t.get("payment_type") in ("commission", "salary"):
         still = await db.transactions.find_one({"driver_id": t["driver_id"], "payment_date": t["payment_date"], "id": {"$ne": tid},
                                                 "status": {"$ne": "rejected"}, "payment_type": {"$in": ["commission", "salary"]}})
@@ -3321,8 +3530,13 @@ async def reject_txn(tid: str, body: RejectIn, user=Depends(require("accounts", 
             await db.drivers.update_one({"id": t["driver_id"]}, {"$unset": {f"day_expected.{t['payment_date']}": ""}})
     await audit(user, "Transaction rejected", "transaction", tid, "pending", f"rejected: {reason}", t["driver_id"])
     if t.get("group_id"):
-        await db.transactions.update_many({"group_id": t["group_id"], "status": "pending", "id": {"$ne": tid}},
-            {"$set": upd, "$push": {"rejection_history": {"reason": reason, "by": user["name"], "at": upd["verified_at"], "amount": t["amount"], "utr": t["utr"]}}})
+        await db.transactions.update_many(
+            {"group_id": t["group_id"], "status": "pending", "id": {"$ne": tid}},
+            {"$set": upd,
+             "$unset": {"utr_key": "", "duplicate_utr_flag": "", "duplicate_of_txn_id": ""},
+             "$push": {"rejection_history": {"reason": reason, "by": user["name"], "at": upd["verified_at"], "amount": t["amount"], "utr": t["utr"]}}},
+        )
+    await _promote_sole_duplicate_utr(t.get("utr"))
     pd = date.fromisoformat(t["payment_date"]).strftime("%d %b %Y")
     await db.notifications.insert_one({
         "id": str(uuid.uuid4()), "user_id": t["submitted_by"], "txn_id": tid, "driver_id": t["driver_id"],
@@ -3340,7 +3554,7 @@ async def apply_edit(t, body: TxnEdit, user, label):
         if (body.file_id or t.get("file_id")) and not await db.files.find_one({"id": body.file_id or t.get("file_id"), "is_deleted": False}):
             raise HTTPException(400, "Screenshot not found, please upload again")
     else:
-        utr = await validate_payment(body.method, body.utr, body.file_id or t.get("file_id"), exclude_id=t["id"])
+        utr = await validate_payment(body.method, body.utr, body.file_id or t.get("file_id"), exclude_id=t["id"], exclude_group_id=t.get("group_id"))
     changes = {}
     if body.amount != t["amount"]:
         changes["amount"] = body.amount
@@ -3370,6 +3584,8 @@ async def apply_edit(t, body: TxnEdit, user, label):
             raise HTTPException(400, "Invalid payment date")
         drv = await get_driver_or_404(t["driver_id"])
         if not is_legacy:
+            if _is_driver_relieved_on(drv, body.payment_date):
+                raise HTTPException(400, f"Driver is inactive/relieved on {body.payment_date} — no rent charged")
             if joining_is_free_day(drv) and body.payment_date <= drv.get("joining_date"):
                 raise HTTPException(400, "Joining date is rent-free — rent starts on the rent start date")
             if body.payment_date < rent_start(drv):
@@ -3411,6 +3627,27 @@ async def apply_edit(t, body: TxnEdit, user, label):
     return changes
 
 
+async def _group_has_other_utr_key(t: dict) -> bool:
+    gid = t.get("group_id")
+    if not gid:
+        return False
+    return bool(await db.transactions.find_one(
+        {"group_id": gid, "id": {"$ne": t["id"]}, "status": {"$ne": "rejected"}, "utr_key": {"$exists": True}},
+        {"_id": 1},
+    ))
+
+
+async def _sync_group_utr(t: dict, new_utr: str) -> None:
+    """Keep all rows of a combined group on the exact same UTR without duplicate utr_key entries."""
+    gid = t.get("group_id")
+    if not gid:
+        return
+    await db.transactions.update_many(
+        {"group_id": gid, "id": {"$ne": t["id"]}},
+        {"$set": {"utr": new_utr}, "$unset": {"utr_key": "", "duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
+    )
+
+
 @api.put("/transactions/{tid}/resubmit")
 async def resubmit_txn(tid: str, body: TxnEdit, user=Depends(require("staff", "accounts", "admin"))):
     t = await get_txn_or_404(tid)
@@ -3418,24 +3655,49 @@ async def resubmit_txn(tid: str, body: TxnEdit, user=Depends(require("staff", "a
         raise HTTPException(400, "Only rejected payments can be corrected and resubmitted")
     if user["role"] == "staff" and t["submitted_by"] != user["id"]:
         raise HTTPException(403, "Only the staff member who entered this payment can resubmit it")
+    gid = t.get("group_id")
     old_utr = t.get("utr")
     changes = await apply_edit(t, body, user, "")
     changes.update({"status": "pending", "verified_by": None, "verified_by_name": None, "verified_at": None,
-                    "version": t.get("version", 1) + 1, "resubmitted_at": now_iso(), "last_modified_by": user["id"]})
+                    "rejection_reason": None, "version": t.get("version", 1) + 1, "resubmitted_at": now_iso(),
+                    "last_modified_by": user["id"]})
     if "amount" in changes:
         changes["amount_modified_by"] = user["id"]
     new_utr_val = changes.get("utr", old_utr)
     uk = _active_utr_key(new_utr_val)
     unset_map = {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}
-    if uk:
+    if uk and not await _group_has_other_utr_key(t):
         changes["utr_key"] = uk
-    else:
+    elif not uk:
         unset_map["utr_key"] = ""
     try:
         await db.transactions.update_one({"id": tid}, {"$set": changes, "$unset": unset_map})
     except DuplicateKeyError:
-        dup = await find_duplicate_utr(new_utr_val or "", exclude_id=tid)
+        dup = await find_duplicate_utr(new_utr_val or "", exclude_id=tid, exclude_group_id=gid)
         raise HTTPException(409, _dup_utr_msg(new_utr_val or "", dup) if dup else f"Duplicate UTR {new_utr_val}")
+    if gid:
+        sib_set = {
+            "status": "pending",
+            "verified_by": None,
+            "verified_by_name": None,
+            "verified_at": None,
+            "rejection_reason": None,
+            "utr": new_utr_val,
+            "method": changes.get("method", t["method"]),
+            "file_id": changes.get("file_id", t.get("file_id")),
+            "remarks": changes.get("remarks", t.get("remarks")),
+            "resubmitted_at": changes["resubmitted_at"],
+            "last_modified_by": user["id"],
+        }
+        if "amount_modified_by" in changes:
+            sib_set["amount_modified_by"] = changes["amount_modified_by"]
+        await db.transactions.update_many(
+            {"group_id": gid, "id": {"$ne": tid}, "status": "rejected"},
+            {"$set": sib_set, "$unset": {"utr_key": "", "duplicate_utr_flag": "", "duplicate_of_txn_id": ""}},
+        )
+        sib_docs = await db.transactions.find({"group_id": gid}, {"_id": 0, "amount": 1}).to_list(100)
+        new_gtot = round(sum(float(s.get("amount") or 0) for s in sib_docs), 2)
+        await db.transactions.update_many({"group_id": gid}, {"$set": {"group_total": new_gtot}})
     if "utr" in changes:
         await _promote_sole_duplicate_utr(old_utr)
     await audit(user, "Transaction resubmitted", "transaction", tid, "rejected", "pending", t["driver_id"])
@@ -3455,15 +3717,17 @@ async def edit_txn(tid: str, body: TxnEdit, user=Depends(require("staff", "accou
     new_utr_val = changes.get("utr", old_utr)
     uk = _active_utr_key(new_utr_val) if t.get("status") != "rejected" else None
     unset_map = {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}
-    if uk:
+    if uk and ("utr" in changes or not await _group_has_other_utr_key(t)):
+        if "utr" in changes and t.get("group_id"):
+            await _sync_group_utr(t, new_utr_val)
         changes["utr_key"] = uk
-    else:
+    elif not uk:
         unset_map["utr_key"] = ""
     try:
         await db.transactions.update_one({"id": tid}, {"$set": changes, "$unset": unset_map, "$push": {"corrections": {
             "reason": body.reason.strip() or f"Edited by {user['role']}", "by": user["name"], "at": now_iso(), "fields": fields}}})
     except DuplicateKeyError:
-        dup = await find_duplicate_utr(new_utr_val or "", exclude_id=tid)
+        dup = await find_duplicate_utr(new_utr_val or "", exclude_id=tid, exclude_group_id=t.get("group_id"))
         raise HTTPException(409, _dup_utr_msg(new_utr_val or "", dup) if dup else f"Duplicate UTR {new_utr_val}")
     if "utr" in changes:
         await _promote_sole_duplicate_utr(old_utr)
@@ -3476,17 +3740,25 @@ async def delete_txn(tid: str, user=Depends(require("staff", "accounts", "admin"
     t = await get_txn_or_404(tid)
     amt = t.get("amount", 0)
     driver_id = t.get("driver_id")
-    await db.transactions.delete_one({"id": tid})
+    gid = t.get("group_id")
+    del_ids = [tid]
+    if gid:
+        sibs = await db.transactions.find({"group_id": gid}, {"_id": 0, "id": 1}).to_list(100)
+        del_ids = list({tid, *(s["id"] for s in sibs if s.get("id"))})
+        await db.transactions.delete_many({"group_id": gid})
+        await db.notifications.delete_many({"txn_id": {"$in": del_ids}})
+    else:
+        await db.transactions.delete_one({"id": tid})
+        await db.notifications.delete_many({"txn_id": tid})
     await _promote_sole_duplicate_utr(t.get("utr"))
-    await db.notifications.delete_many({"txn_id": tid})
     if t.get("app_payment_id"):
         await db.driver_payment_orders.update_one(
             {"id": t["app_payment_id"]},
             {"$set": {"status": "cancelled", "deleted_at": now_iso()}}
         )
     await audit(user, "Transaction deleted", "transaction", tid, str(amt),
-                f"Deleted collection record by {user['role']} ({user['name']})", driver_id)
-    return {"ok": True, "message": "Collection report deleted successfully", "id": tid}
+                f"Deleted collection record by {user['role']} ({user['name']})" + (f" · group {gid} ({len(del_ids)} days)" if gid else ""), driver_id)
+    return {"ok": True, "message": "Collection report deleted successfully", "id": tid, "deleted_ids": del_ids}
 
 
 @api.put("/transactions/{tid}/utr")
@@ -3496,12 +3768,14 @@ async def update_txn_utr(tid: str, body: UtrUpdateIn, user=Depends(require("staf
     if not (12 <= len(_utr_key(new_utr)) <= 17):
         raise HTTPException(400, "UTR must be 12 to 17 letters/digits (e.g. MBX0007EF2B267298)")
     if new_utr != (t.get("utr") or "").strip().upper():
-        dup = await find_duplicate_utr(new_utr, exclude_id=tid)
+        dup = await find_duplicate_utr(new_utr, exclude_id=tid, exclude_group_id=t.get("group_id"))
         if dup:
             raise HTTPException(409, _dup_utr_msg(new_utr, dup))
         old_utr = t.get("utr")
         reason_str = (body.reason or "").strip() or "UTR updated by Accounts"
         uk = _active_utr_key(new_utr) if t.get("status") != "rejected" else None
+        if t.get("group_id"):
+            await _sync_group_utr(t, new_utr)
         update_fields = {
             "utr": new_utr,
             **({"utr_key": uk} if uk else {}),
@@ -3532,7 +3806,7 @@ async def update_txn_utr(tid: str, body: UtrUpdateIn, user=Depends(require("staf
         try:
             await db.transactions.update_one({"id": tid}, update_op)
         except DuplicateKeyError:
-            dup2 = await find_duplicate_utr(new_utr, exclude_id=tid)
+            dup2 = await find_duplicate_utr(new_utr, exclude_id=tid, exclude_group_id=t.get("group_id"))
             raise HTTPException(409, _dup_utr_msg(new_utr, dup2) if dup2 else f"Duplicate UTR {new_utr}")
         await _promote_sole_duplicate_utr(old_utr)
         await audit(user, "UTR updated", "transaction", tid, old_utr, new_utr, t["driver_id"])
@@ -3558,16 +3832,18 @@ async def correct_txn(tid: str, body: TxnEdit, user=Depends(require("accounts", 
     new_utr_val = changes.get("utr", old_utr)
     uk = _active_utr_key(new_utr_val)
     unset_map = {"duplicate_utr_flag": "", "duplicate_of_txn_id": ""}
-    if uk:
+    if uk and ("utr" in changes or not await _group_has_other_utr_key(t)):
+        if "utr" in changes and t.get("group_id"):
+            await _sync_group_utr(t, new_utr_val)
         changes["utr_key"] = uk
-    else:
+    elif not uk:
         unset_map["utr_key"] = ""
     try:
         await db.transactions.update_one({"id": tid}, {"$set": changes, "$unset": unset_map, "$push": {"corrections": {
             "reason": body.reason.strip(), "by": user["name"], "at": now_iso(), "prev_status": prev_status,
             "prev_amount": t["amount"], "prev_utr": t["utr"]}}})
     except DuplicateKeyError:
-        dup = await find_duplicate_utr(new_utr_val or "", exclude_id=tid)
+        dup = await find_duplicate_utr(new_utr_val or "", exclude_id=tid, exclude_group_id=t.get("group_id"))
         raise HTTPException(409, _dup_utr_msg(new_utr_val or "", dup) if dup else f"Duplicate UTR {new_utr_val}")
     if "utr" in changes:
         await _promote_sole_duplicate_utr(old_utr)
@@ -3603,6 +3879,7 @@ async def list_duplicate_utrs(user=Depends(require("accounts", "admin"))):
                     "method": x.get("method"),
                     "status": x.get("status"),
                     "source": x.get("source"),
+                    "group_id": x.get("group_id"),
                     "submitted_by_name": x.get("submitted_by_name"),
                     "submitted_at": x.get("submitted_at"),
                     "duplicate_utr_flag": bool(x.get("duplicate_utr_flag")),
@@ -3611,7 +3888,7 @@ async def list_duplicate_utrs(user=Depends(require("accounts", "admin"))):
             ],
         }
         for k, grp in by_k.items()
-        if len(grp) > 1
+        if len({_txn_unit_key(x) for x in grp}) > 1
     ]
     groups.sort(key=lambda g: g["count"], reverse=True)
     return {"count": len(groups), "groups": groups}
@@ -3620,34 +3897,60 @@ async def list_duplicate_utrs(user=Depends(require("accounts", "admin"))):
 @api.get("/accounts/summary")
 async def accounts_summary(user=Depends(current_user)):
     start = ist_day_start_utc(today_ist())
-    pending = await db.transactions.find({"status": "pending"}, {"_id": 0, "amount": 1, "source": 1}).to_list(10000)
-    approved_total = await db.transactions.count_documents({"status": "approved"})
-    rejected_total = await db.transactions.count_documents({"status": "rejected"})
+    raw_all = await db.transactions.find(
+        {},
+        {"_id": 0, "id": 1, "status": 1, "amount": 1, "source": 1, "group_id": 1, "verified_at": 1},
+    ).to_list(200000)
+    pend_units: set = set()
+    pend_app_units: set = set()
+    pend_amt = 0.0
+    app_units: set = set()
+    rej_units: set = set()
+    app_today_units: set = set()
+    rej_today_units: set = set()
+    for t in raw_all:
+        st = t.get("status")
+        ukey = ("grp", t["group_id"], st) if t.get("group_id") else ("txn", t["id"], st)
+        if st == "pending":
+            pend_units.add(ukey)
+            pend_amt += float(t.get("amount") or 0)
+            if t.get("source") in ("driver_app", "driver_reject_proof"):
+                pend_app_units.add(ukey)
+        elif st == "approved":
+            app_units.add(ukey)
+            if (t.get("verified_at") or "") >= start:
+                app_today_units.add(ukey)
+        elif st == "rejected":
+            rej_units.add(ukey)
+            if (t.get("verified_at") or "") >= start:
+                rej_today_units.add(ukey)
     return {
-        "pending_count": len(pending),
-        "pending_amount": sum(float(t.get("amount") or 0) for t in pending),
-        "driver_app_pending": sum(1 for t in pending if t.get("source") in ("driver_app", "driver_reject_proof")),
-        "approved_today": await db.transactions.count_documents({"status": "approved", "verified_at": {"$gte": start}}),
-        "rejected_today": await db.transactions.count_documents({"status": "rejected", "verified_at": {"$gte": start}}),
-        "approved_total": approved_total,
-        "rejected_total": rejected_total,
-        "all_total": len(pending) + approved_total + rejected_total,
+        "pending_count": len(pend_units),
+        "pending_amount": round(pend_amt, 2),
+        "driver_app_pending": len(pend_app_units),
+        "approved_today": len(app_today_units),
+        "rejected_today": len(rej_today_units),
+        "approved_total": len(app_units),
+        "rejected_total": len(rej_units),
+        "all_total": len(pend_units) + len(app_units) + len(rej_units),
     }
 
 
 @api.get("/payments/recent-app")
 async def recent_app_payments(limit: int = Query(20, ge=1, le=100), user=Depends(current_user)):
     q = {"$or": [{"source": {"$in": ["driver_app", "driver_reject_proof"]}}, {"method": "Razorpay"}]}
-    items = await rent_txns.find(q, P).sort("submitted_at", DESCENDING).to_list(limit)
+    raw_items = await rent_txns.find(q, P).sort("submitted_at", DESCENDING).to_list(limit * 5)
+    items = _collapse_grouped_txns(raw_items)[:limit]
     today_str = today_ist().isoformat()
     start = ist_day_start_utc(today_ist())
     today_txns = await rent_txns.find(
         {**q, "status": {"$in": ["approved", "pending"]}, "$or": [{"payment_date": today_str}, {"submitted_at": {"$gte": start}}]},
-        {"_id": 0, "amount": 1},
+        {"_id": 0, "id": 1, "group_id": 1, "amount": 1},
     ).to_list(5000)
+    today_units = {("grp", t["group_id"]) if t.get("group_id") else ("txn", t["id"]) for t in today_txns}
     return {
         "items": items,
-        "today_count": len(today_txns),
+        "today_count": len(today_units),
         "today_amount": round(sum(float(t.get("amount") or 0) for t in today_txns), 2),
     }
 
@@ -3717,6 +4020,11 @@ TXN_COLS = [("id", "Txn ID"), ("payment_date", "Payment Date"), ("driver_code", 
 def cell(t, k):
     if k.endswith("_at"):
         return fmt_ts(t.get(k))
+    if k == "payment_date":
+        gdates = t.get("group_dates") or []
+        if len(gdates) > 1:
+            return ", ".join(gdates) if len(gdates) <= 3 else f"{gdates[0]} to {gdates[-1]} ({len(gdates)} days)"
+        return t.get(k)
     if k == "vehicle_id":
         return t.get(k) or "Vehicle ID not recorded"
     return t.get(k)
@@ -3744,13 +4052,13 @@ async def build_report(kind, report_date, driver_id, date_from, date_to, city=""
         txns = await rent_txns.find({**base, "status": st}, P).sort(sort).to_list(10000)
         title = {"pending": "Pending Accounts Verification", "verified": "Verified Payments", "rejected": "Rejected Payments"}[kind]
         extra = [("rejection_reason", "Rejection Reason")] if kind == "rejected" else []
-        return title, *txn_rows(txns, extra)
+        return title, *txn_rows(_collapse_grouped_txns(txns), extra)
     if kind == "driver_history":
         if not driver_id:
             raise HTTPException(400, "Select a driver")
         drv = await get_driver_or_404(driver_id)
         txns = await rent_txns.find({**base, "driver_id": driver_id}, P).sort(sort).to_list(10000)
-        return f"Driver Payment History – {drv['name']} ({drv.get('driver_code')})", *txn_rows(txns, [("rejection_reason", "Rejection Reason")])
+        return f"Driver Payment History – {drv['name']} ({drv.get('driver_code')})", *txn_rows(_collapse_grouped_txns(txns), [("rejection_reason", "Rejection Reason")])
     if kind == "staff_performance":
         settings = await get_settings()
         txns = await rent_txns.find(base, P).to_list(20000)
@@ -4811,8 +5119,8 @@ async def driver_payments(drv=Depends(current_app_driver)):
         fid = t.get("file_id")
         t_ptype = t.get("payment_type") or drv.get("payment_type") or "rent"
         t_kind = "commission" if t_ptype == "commission" else ("salary" if t_ptype == "salary" else "daily")
-        g = groups.setdefault(t.get("app_payment_id") or t["id"], {
-            "id": t.get("app_payment_id") or t["id"], "kind": t_kind, "amount": 0.0, "covers_dates": [],
+        g = groups.setdefault(t.get("group_id") or t.get("app_payment_id") or t["id"], {
+            "id": t.get("group_id") or t.get("app_payment_id") or t["id"], "kind": t_kind, "amount": 0.0, "covers_dates": [],
             "created_at": t.get("submitted_at"), "paid_at": t.get("verified_at") or t.get("submitted_at"),
             "payment_method": t.get("method"), "transaction_id": t.get("utr"), "receipt_txn_id": t.get("utr"),
             "razorpay_payment_id": t.get("razorpay_payment_id"),
@@ -5459,11 +5767,17 @@ async def _finalize_driver_payment(
     paid_at = now_iso()
     stale_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
 
-    # Check if already cleanly finalized (paid WITH existing transaction docs)
+    # Check if already cleanly finalized (ALL covered dates have non-rejected transaction docs)
     cur_order = await db.driver_payment_orders.find_one({"id": order["id"]}, P) or order
+    expected_dates = sorted({str(d).strip() for d in (cur_order.get("covers_dates") or []) if d})
     if cur_order.get("status") == "paid" and cur_order.get("txn_ids"):
-        existing_cnt = await db.transactions.count_documents({"id": {"$in": cur_order["txn_ids"]}})
-        if existing_cnt > 0:
+        existing_docs = await db.transactions.find(
+            {"id": {"$in": cur_order["txn_ids"]}, "status": {"$ne": "rejected"}},
+            {"_id": 0, "id": 1, "payment_date": 1},
+        ).to_list(100)
+        covered_now = {d.get("payment_date") for d in existing_docs if d.get("payment_date")}
+        all_covered = (all(ed in covered_now for ed in expected_dates) if expected_dates else len(existing_docs) > 0)
+        if existing_docs and all_covered:
             efid = cur_order.get("file_id")
             ep_shots = cur_order.get("platform_screenshots") or {}
             return {
@@ -5482,15 +5796,16 @@ async def _finalize_driver_payment(
                 "payment_date": (cur_order.get("paid_dates") or [None])[0],
             }
 
+    claim_or = [
+        {"status": {"$nin": ["paid", "processing"]}},
+        {"status": "processing", "processing_at": {"$lt": stale_cutoff}},
+        {"status": "paid", "$or": [{"txn_ids": {"$exists": False}}, {"txn_ids": []}]},
+    ]
+    if len(expected_dates) > 1:
+        claim_or.append({"status": "paid", "$expr": {"$lt": [{"$size": {"$ifNull": ["$txn_ids", []]}}, len(expected_dates)]}})
+
     claimed = await db.driver_payment_orders.find_one_and_update(
-        {
-            "id": order["id"],
-            "$or": [
-                {"status": {"$nin": ["paid", "processing"]}},
-                {"status": "processing", "processing_at": {"$lt": stale_cutoff}},
-                {"status": "paid", "$or": [{"txn_ids": {"$exists": False}}, {"txn_ids": []}]},
-            ],
-        },
+        {"id": order["id"], "$or": claim_or},
         {"$set": {
             "status": "processing",
             "processing_at": paid_at,
@@ -5524,7 +5839,9 @@ async def _finalize_driver_payment(
 
     try:
         # Fetch exact Bank UTR / RRN and payment mode from Razorpay Payment API when available
-        exact_utr = gateway_txn_id
+        exact_utr = (order.get("utr") or gateway_txn_id or "").strip().upper()
+        if exact_utr == str(order.get("transaction_id") or "").strip().upper() and not exact_utr:
+            exact_utr = gateway_txn_id
         rzp_sub_method = None
         rzp_vpa = None
         if rzp_client and gateway_txn_id and str(gateway_txn_id).startswith("pay_"):
@@ -5541,7 +5858,9 @@ async def _finalize_driver_payment(
 
         drv_name = drv.get("name") or "Driver"
         drv_city = normalize_city_name(drv.get("city") or "Bangalore")
-        dates = order.get("covers_dates") or [today_ist().isoformat()]
+        dates = sorted({str(d).strip() for d in (order.get("covers_dates") or [today_ist().isoformat()]) if d})
+        is_multi = len(dates) > 1
+        gid = f"CMB-APP-{order['id'][-8:].upper()}" if is_multi else None
         covers_amounts = order.get("covers_amounts") or {}
         order_amount = float(order.get("amount") or drv.get("daily_rent") or 0.0)
         per_day_amt = round(order_amount / max(len(dates), 1), 2)
@@ -5551,38 +5870,72 @@ async def _finalize_driver_payment(
 
         admin_users = await db.users.find({"active": True, "role": {"$in": ["admin", "accounts", "staff"]}}, {"_id": 0, "id": 1}).to_list(200)
 
+        # Exact same UTR across every covered date (never append -1/-2 suffixes); 1 row holds unique utr_key.
+        utr_val = exact_utr
+        uk = _active_utr_key(utr_val)
+        # If recovering a partial multi-day order where some existing txn already holds utr_key or lacks group_id, align it cleanly.
+        group_key_taken = False
+        if is_multi:
+            pre_txns = await db.transactions.find(
+                {"driver_id": drv["id"], "$or": [{"app_payment_id": order["id"]}, *([{"razorpay_payment_id": gateway_txn_id}] if gateway_txn_id else [])], "status": {"$ne": "rejected"}},
+                {"_id": 0, "id": 1, "group_id": 1, "utr_key": 1},
+            ).to_list(50)
+            for pt in pre_txns:
+                if not pt.get("group_id"):
+                    await db.transactions.update_one(
+                        {"id": pt["id"]},
+                        {"$set": {"group_id": gid, "group_dates": dates, "group_total": round(order_amount, 2)}},
+                    )
+                if pt.get("utr_key") == uk:
+                    group_key_taken = True
+
+        # For multi-day combined payments, generate ONE receipt showing the full order amount and all covered dates
+        shared_fid = None
+        if is_multi:
+            try:
+                fmt_list = [date.fromisoformat(dx).strftime("%d %b %Y") for dx in dates]
+                receipt_date_label = ", ".join(fmt_list) if len(fmt_list) <= 2 else f"{fmt_list[0]} - {fmt_list[-1]} ({len(dates)}d)"
+            except Exception:
+                receipt_date_label = ", ".join(dates)
+            shared_fid = await _generate_and_store_rzp_receipt(
+                drv, veh, receipt_date_label, round(order_amount, 2), utr_val, gateway_txn_id, rzp_order_id,
+                paid_at, rzp_sub_method, rzp_vpa, order_ptype,
+            )
+
         total = 0.0
         created_ids = []
-        first_fid = None
+        new_created_ids = []
+        first_fid = shared_fid
         duplicate_blocked_of = None
         for idx, d in enumerate(dates):
             amt = float(covers_amounts.get(d)) if (len(dates) > 1 and covers_amounts.get(d) is not None) else (per_day_amt if len(dates) > 1 else order_amount)
             amt = round(amt, 2)
 
-            # Idempotency guard: avoid creating duplicate transaction rows on retries/concurrent webhook
-            existing_or = [{"app_payment_id": order["id"], "payment_date": d}]
+            # Idempotency guard per payment_date: avoid skipping dates 2..N of a multi-day payment!
+            existing_or = [{"app_payment_id": order["id"], "payment_date": d, "status": {"$ne": "rejected"}}]
             if gateway_txn_id:
-                existing_or.append({"razorpay_payment_id": gateway_txn_id, "status": {"$ne": "rejected"}})
+                existing_or.append({"razorpay_payment_id": gateway_txn_id, "payment_date": d, "status": {"$ne": "rejected"}})
             existing_txn = await db.transactions.find_one({"$or": existing_or}, P)
             if existing_txn:
-                created_ids.append(existing_txn["id"])
+                if existing_txn["id"] not in created_ids:
+                    created_ids.append(existing_txn["id"])
                 if first_fid is None and existing_txn.get("file_id"):
                     first_fid = existing_txn["file_id"]
                 total += float(existing_txn.get("amount") or amt)
                 continue
 
             prior = await db.transactions.find_one({"driver_id": drv["id"], "payment_date": d, "status": {"$ne": "rejected"}})
-            utr_val = exact_utr if len(dates) == 1 else f"{exact_utr}-{idx + 1}"
 
-            # Strict UTR uniqueness guard before insert (catches manual Staff/Excel entry with same UTR)
-            dup = await find_duplicate_utr(utr_val)
+            # Strict UTR uniqueness guard before insert (catches duplicate UTR across different payments/drivers)
+            dup = await find_duplicate_utr(utr_val, exclude_group_id=gid)
             if dup:
                 outcome, ref_id, link_fid, link_amt = await _resolve_razorpay_duplicate_utr(
                     dup, drv, d, amt, utr_val, exact_utr, gateway_txn_id, rzp_order_id,
                     paid_at, rzp_sub_method, rzp_vpa, order_ptype, veh, order["id"], platform_screenshots,
                 )
                 if outcome == "linked":
-                    created_ids.append(ref_id)
+                    if ref_id not in created_ids:
+                        created_ids.append(ref_id)
                     if first_fid is None and link_fid:
                         first_fid = link_fid
                     total += link_amt
@@ -5590,18 +5943,31 @@ async def _finalize_driver_payment(
                     duplicate_blocked_of = duplicate_blocked_of or ref_id
                 continue
 
-            # Auto-generate official Razorpay Payment Receipt Screenshot PNG and store in files
-            fid = await _generate_and_store_rzp_receipt(
-                drv, veh, d, amt, utr_val, gateway_txn_id, rzp_order_id,
-                paid_at, rzp_sub_method, rzp_vpa, order_ptype,
-            )
+            # Auto-generate official Razorpay Payment Receipt Screenshot PNG and store in files (shared across multi-day group)
+            if is_multi and shared_fid:
+                fid = shared_fid
+            else:
+                fid = await _generate_and_store_rzp_receipt(
+                    drv, veh, d, amt, utr_val, gateway_txn_id, rzp_order_id,
+                    paid_at, rzp_sub_method, rzp_vpa, order_ptype,
+                )
             if first_fid is None and fid:
                 first_fid = fid
 
             txn_id = f"TXN-APP-{uuid.uuid4().hex[:6].upper()}"
             while await db.transactions.find_one({"id": txn_id}):
                 txn_id = f"TXN-APP-{uuid.uuid4().hex[:6].upper()}"
-            uk = _active_utr_key(utr_val)
+
+            # Only one row per group holds utr_key (last date when fresh, or first un-keyed row if last already exists)
+            is_primary = (not is_multi) or (not group_key_taken and idx == len(dates) - 1)
+            set_utr_key = bool(uk and (not is_multi or (not group_key_taken and idx == len(dates) - 1)))
+            if is_multi and not group_key_taken and not set_utr_key:
+                # If all later dates already existed without utr_key, let the current row hold it if nothing else has it
+                later_missing = await db.transactions.find_one({"group_id": gid, "utr_key": uk}, {"_id": 1})
+                if not later_missing and idx == len(dates) - 1:
+                    set_utr_key = bool(uk)
+                    is_primary = True
+
             txn = {
                 "id": txn_id,
                 "driver_id": drv["id"],
@@ -5613,10 +5979,11 @@ async def _finalize_driver_payment(
                 "payment_date": d,
                 "amount": amt,
                 "utr": utr_val,
-                **({"utr_key": uk} if uk else {}),
+                **({"utr_key": uk} if set_utr_key else {}),
+                **({"group_id": gid, "group_dates": dates, "group_total": round(order_amount, 2), "group_primary": is_primary} if is_multi else {}),
                 "method": method_label,
                 "file_id": fid,
-                "remarks": f"Online payment via {method_label}" + (f" ({rzp_sub_method.upper()})" if rzp_sub_method else "") + (f" · Order {rzp_order_id}" if rzp_order_id else ""),
+                "remarks": (f"Combined online payment ({len(dates)} days) via {method_label}" if is_multi else f"Online payment via {method_label}") + (f" ({rzp_sub_method.upper()})" if rzp_sub_method else "") + (f" · Order {rzp_order_id}" if rzp_order_id else ""),
                 "payment_type": order_ptype,
                 "earnings": order.get("earnings"),
                 "platform_screenshots": platform_screenshots,
@@ -5642,15 +6009,18 @@ async def _finalize_driver_payment(
             }
             try:
                 await db.transactions.insert_one(txn)
+                if set_utr_key:
+                    group_key_taken = True
             except DuplicateKeyError:
-                dup_race = await find_duplicate_utr(utr_val)
+                dup_race = await find_duplicate_utr(utr_val, exclude_group_id=gid)
                 if dup_race:
                     outcome, ref_id, link_fid, link_amt = await _resolve_razorpay_duplicate_utr(
                         dup_race, drv, d, amt, utr_val, exact_utr, gateway_txn_id, rzp_order_id,
                         paid_at, rzp_sub_method, rzp_vpa, order_ptype, veh, order["id"], platform_screenshots,
                     )
                     if outcome == "linked":
-                        created_ids.append(ref_id)
+                        if ref_id not in created_ids:
+                            created_ids.append(ref_id)
                         if first_fid is None and link_fid:
                             first_fid = link_fid
                         total += link_amt
@@ -5660,6 +6030,7 @@ async def _finalize_driver_payment(
                     duplicate_blocked_of = duplicate_blocked_of or utr_val
                 continue
             created_ids.append(txn_id)
+            new_created_ids.append((txn_id, d, amt, fid))
             await audit(
                 DRIVER_APP_USER,
                 "Payment submitted via Driver App (Pending Accounts)",
@@ -5669,35 +6040,66 @@ async def _finalize_driver_payment(
                 f"{inr(amt)} · UTR {utr_val} · {gateway_txn_id} · {method_label} · driver app ({txn['payment_type']}) · pending accounts verification",
                 drv["id"],
             )
+            total += amt
 
-            # Notify admin / accounts / staff users in real time
-            try:
-                fmt_d = date.fromisoformat(d).strftime("%d %b %Y")
-            except Exception:
-                fmt_d = d
-            notif_msg = f"{drv_name} ({drv.get('driver_code') or drv.get('mobile')}) paid {inr(amt)} for {fmt_d} via Razorpay · UTR {utr_val} — Pending Accounts Verification"
-            if admin_users:
+        if admin_users and new_created_ids:
+            if is_multi:
+                rep_tid, rep_d, _, rep_fid = new_created_ids[-1]
+                try:
+                    fmt_all = [date.fromisoformat(dx).strftime("%d %b %Y") for dx in dates]
+                    fmt_span = ", ".join(fmt_all) if len(fmt_all) <= 2 else f"{fmt_all[0]}–{fmt_all[-1]} ({len(dates)} days)"
+                except Exception:
+                    fmt_span = ", ".join(dates)
+                notif_amt = round(order_amount, 2)
+                notif_msg = f"{drv_name} ({drv.get('driver_code') or drv.get('mobile')}) paid {inr(notif_amt)} combined for {fmt_span} via Razorpay · UTR {utr_val} — Pending Accounts Verification"
                 await db.notifications.insert_many([
                     {
                         "id": str(uuid.uuid4()),
                         "user_id": au["id"],
                         "type": "driver_payment_received",
-                        "txn_id": txn_id,
+                        "txn_id": rep_tid,
                         "driver_id": drv["id"],
                         "driver_name": drv_name,
                         "driver_code": drv.get("driver_code"),
-                        "amount": amt,
-                        "payment_date": d,
+                        "amount": notif_amt,
+                        "payment_date": rep_d,
+                        "group_dates": dates,
                         "utr": utr_val,
                         "method": method_label,
-                        "file_id": fid,
+                        "file_id": first_fid or rep_fid,
                         "read": False,
                         "created_at": paid_at,
                         "message": notif_msg,
                     }
                     for au in admin_users
                 ])
-            total += amt
+            else:
+                for n_tid, n_d, n_amt, n_fid in new_created_ids:
+                    try:
+                        fmt_d = date.fromisoformat(n_d).strftime("%d %b %Y")
+                    except Exception:
+                        fmt_d = n_d
+                    notif_msg = f"{drv_name} ({drv.get('driver_code') or drv.get('mobile')}) paid {inr(n_amt)} for {fmt_d} via Razorpay · UTR {utr_val} — Pending Accounts Verification"
+                    await db.notifications.insert_many([
+                        {
+                            "id": str(uuid.uuid4()),
+                            "user_id": au["id"],
+                            "type": "driver_payment_received",
+                            "txn_id": n_tid,
+                            "driver_id": drv["id"],
+                            "driver_name": drv_name,
+                            "driver_code": drv.get("driver_code"),
+                            "amount": n_amt,
+                            "payment_date": n_d,
+                            "utr": utr_val,
+                            "method": method_label,
+                            "file_id": n_fid,
+                            "read": False,
+                            "created_at": paid_at,
+                            "message": notif_msg,
+                        }
+                        for au in admin_users
+                    ])
 
         if not created_ids and duplicate_blocked_of:
             await db.driver_payment_orders.update_one(
@@ -5970,6 +6372,7 @@ async def _reconcile_razorpay_orders(
             {"status": {"$ne": "paid"}},
             {"txn_ids": {"$exists": False}},
             {"txn_ids": []},
+            {"$expr": {"$lt": [{"$size": {"$ifNull": ["$txn_ids", []]}}, {"$size": {"$ifNull": ["$covers_dates", []]}}]}},
         ],
     }
     if driver_id:
@@ -6143,7 +6546,7 @@ async def _reconcile_razorpay_gateway_payments(
                 p_digs = re.sub(r"\D+", "", str(p.get("contact") or ""))[-10:]
                 if p_notes.get("driver_id") and p_notes["driver_id"] != driver_id:
                     continue
-                if p_notes.get("driver_code") and target_code and str(p_notes["driver_code"]).strip().upper() != target_code:
+                if not p_notes.get("driver_id") and p_notes.get("driver_code") and target_code and str(p_notes["driver_code"]).strip().upper() != target_code:
                     continue
                 if p_digs and target_mob and p_digs != target_mob and not p_notes.get("driver_id") and not p_notes.get("driver_code"):
                     if not (gw_oid and gw_oid in orders_by_gw and orders_by_gw[gw_oid].get("driver_id") == driver_id):
@@ -6201,12 +6604,12 @@ async def _reconcile_razorpay_gateway_payments(
                     drv = drv_by_id.get(order["driver_id"])
                 if not drv and notes.get("driver_id"):
                     drv = drv_by_id.get(notes["driver_id"])
-                if not drv and notes.get("driver_code"):
-                    drv = drv_by_code.get(str(notes["driver_code"]).strip().upper())
                 if not drv and p.get("contact"):
                     digits = re.sub(r"\D+", "", str(p["contact"]))
                     if len(digits) >= 10:
                         drv = drv_by_mobile.get(digits[-10:])
+                if not drv and not notes.get("driver_id") and notes.get("driver_code"):
+                    drv = drv_by_code.get(str(notes["driver_code"]).strip().upper())
                 if not drv:
                     _RZP_UNMATCHED_CACHE[pay_id] = _time.monotonic() + 300.0
                     continue
@@ -6350,6 +6753,73 @@ async def driver_payments_reconcile(body: Optional[DriverReconcileIn] = None, dr
     }
 
 
+async def _repair_driver_paid_orders(driver_id: Optional[str] = None, lookback_days: int = 90) -> dict:
+    """Repair paid driver_payment_orders that are missing transaction docs for one or more covered dates."""
+    q: dict[str, Any] = {"status": "paid", "deleted_at": {"$exists": False}}
+    if driver_id:
+        q["driver_id"] = driver_id
+    if lookback_days > 0:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).isoformat()
+        q["created_at"] = {"$gte": cutoff}
+
+    orders = await db.driver_payment_orders.find(q, P).sort("created_at", -1).to_list(200)
+    if not orders:
+        return {"checked": 0, "reconciled": 0, "results": []}
+
+    drv_cache: dict[str, Optional[dict]] = {}
+    repaired = 0
+    results = []
+    for order in orders:
+        expected_dates = sorted({str(d).strip() for d in (order.get("covers_dates") or []) if d})
+        if not expected_dates:
+            continue
+        gw_pay_id = order.get("razorpay_payment_id") or order.get("transaction_id")
+        match_or: list[dict] = [{"app_payment_id": order["id"]}]
+        if gw_pay_id:
+            match_or.append({"razorpay_payment_id": gw_pay_id})
+        existing = await db.transactions.find(
+            {"driver_id": order["driver_id"], "$or": match_or, "status": {"$ne": "rejected"}},
+            {"_id": 0, "id": 1, "payment_date": 1},
+        ).to_list(100)
+        covered_dates = {t.get("payment_date") for t in existing if t.get("payment_date")}
+        missing = [d for d in expected_dates if d not in covered_dates]
+        existing_ids = {t.get("id") for t in existing if t.get("id")}
+        recorded_ids = set(order.get("txn_ids") or [])
+        if not missing and existing_ids <= recorded_ids and len(existing) > 0:
+            continue
+
+        did = order["driver_id"]
+        if did not in drv_cache:
+            drv_cache[did] = await db.drivers.find_one({"id": did}, P)
+        drv = drv_cache[did]
+        if not drv or not gw_pay_id:
+            continue
+
+        fin = await _finalize_driver_payment(
+            order,
+            drv,
+            gw_pay_id,
+            order.get("method") or "Razorpay",
+            rzp_order_id=order.get("gateway_order_id") or order.get("razorpay_order_id"),
+            rzp_signature=order.get("razorpay_signature"),
+        )
+        if fin.get("txn_ids"):
+            repaired += 1
+            results.append({
+                "payment_id": order["id"],
+                "driver_id": did,
+                "driver_name": drv.get("name"),
+                "city": drv.get("city"),
+                "amount": fin.get("amount"),
+                "utr": fin.get("utr"),
+                "txn_ids": fin.get("txn_ids") or [],
+                "repaired": True,
+                "already": fin.get("already", False),
+                "res": fin,
+            })
+    return {"checked": len(orders), "reconciled": repaired, "results": results}
+
+
 @api.post("/admin/razorpay/reconcile")
 async def admin_razorpay_reconcile(
     driver_id: str = "",
@@ -6357,6 +6827,7 @@ async def admin_razorpay_reconcile(
     user=Depends(require("staff", "accounts", "admin")),
 ):
     did = driver_id.strip() or None
+    rep = await _repair_driver_paid_orders(driver_id=did, lookback_days=max(days, 90) if did else days)
     rec1 = await _reconcile_razorpay_orders(
         driver_id=did,
         lookback_days=days,
@@ -6368,9 +6839,9 @@ async def admin_razorpay_reconcile(
         driver_id=did,
         max_pages=2 if days <= 14 else 4,
     )
-    combined = rec1["results"] + rec2["results"]
-    total_reconciled = rec1["reconciled"] + rec2["reconciled"]
-    total_checked = max(rec1["checked"], rec2["checked"]) if combined else (rec1["checked"] + rec2["checked"])
+    combined = rep["results"] + rec1["results"] + rec2["results"]
+    total_reconciled = rep["reconciled"] + rec1["reconciled"] + rec2["reconciled"]
+    total_checked = max(rep["checked"], rec1["checked"], rec2["checked"]) if combined else (rep["checked"] + rec1["checked"] + rec2["checked"])
     summary = [
         {k: v for k, v in r.items() if k != "res"}
         for r in combined
@@ -6385,7 +6856,7 @@ async def admin_razorpay_reconcile(
             f"Checked {total_checked} order(s)/payment(s), synced {total_reconciled} payment(s)",
             did,
         )
-    return {"checked": total_checked, "reconciled": total_reconciled, "results": summary}
+    return {"checked": total_checked, "reconciled": total_reconciled, "repaired": rep["reconciled"], "results": summary}
 
 
 @api.get("/driver/files/{fid}")
@@ -7367,6 +7838,8 @@ async def create_combined_txn(body: _CombinedTxnIn, user=Depends(require("staff"
             pd = _cdate.fromisoformat(d)
         except ValueError:
             raise HTTPException(400, f"Invalid date {d}")
+        if _is_driver_relieved_on(drv, d):
+            raise HTTPException(400, f"{d}: driver is inactive/relieved — no rent charged")
         if joining_is_free_day(drv) and d <= (drv.get("joining_date") or ""):
             raise HTTPException(400, f"{d}: joining date is rent-free")
         if d < rs:
@@ -7388,25 +7861,40 @@ async def create_combined_txn(body: _CombinedTxnIn, user=Depends(require("staff"
     per = round(body.amount / n, 2)
     amounts = [per] * (n - 1) + [round(body.amount - per * (n - 1), 2)]
     gid = f"CMB-{uuid.uuid4().hex[:8].upper()}"
+    uk = _active_utr_key(utr)
     note = f"Combined payment · {n} days · total {inr(body.amount)}"
     remarks = f"{body.remarks.strip()} · {note}" if body.remarks.strip() else note
     ts_now = now_iso()
-    out = []
-    for d, amt in zip(dates, amounts):
-        count = await db.transactions.count_documents({})
-        txn = {
-            "id": f"TXN-{100001 + count + uuid.uuid4().int % 1000}", "driver_id": drv.get("id"), "driver_name": drv.get("name"),
+    rows = []
+    for idx, (d, amt) in enumerate(zip(dates, amounts)):
+        is_primary = idx == (n - 1)
+        tid = f"TXN-{uuid.uuid4().hex[:6].upper()}"
+        while await db.transactions.find_one({"id": tid}) or any(r["id"] == tid for r in rows):
+            tid = f"TXN-{uuid.uuid4().hex[:6].upper()}"
+        rows.append({
+            "id": tid, "driver_id": drv.get("id"), "driver_name": drv.get("name"),
             "driver_code": drv.get("driver_code"), "vehicle_id": veh["vehicle_id"], "vehicle_no": veh.get("reg_no") or "",
-            "city": drv.get("city"), "payment_date": d, "amount": amt, "utr": utr, "method": body.method, "file_id": body.file_id,
+            "city": drv.get("city"), "payment_date": d, "amount": amt, "utr": utr,
+            **({"utr_key": uk} if (uk and is_primary) else {}),
+            "group_primary": is_primary,
+            "method": body.method, "file_id": body.file_id,
             "remarks": remarks, "is_split": False, "status": "pending", "payment_type": "rent", "earnings": None, "due_amount": None,
             "submitted_by": user["id"], "submitted_by_name": user["name"], "submitted_at": ts_now,
             "verified_by": None, "verified_by_name": None, "verified_at": None, "rejection_reason": None,
             "rejection_history": [], "corrections": [], "version": 1,
             "group_id": gid, "group_dates": dates, "group_total": body.amount,
-        }
-        while await db.transactions.find_one({"id": txn["id"]}):
-            txn["id"] = f"TXN-{uuid.uuid4().hex[:6].upper()}"
-        await db.transactions.insert_one(txn)
+        })
+    # Insert primary (last date holding utr_key) first so any DuplicateKeyError aborts cleanly before siblings
+    ordered_insert = [rows[-1]] + rows[:-1]
+    try:
+        for txn in ordered_insert:
+            await db.transactions.insert_one(txn)
+    except DuplicateKeyError:
+        await db.transactions.delete_many({"group_id": gid})
+        dup2 = await find_duplicate_utr(utr)
+        raise HTTPException(409, _dup_utr_msg(utr, dup2) if dup2 else f"Duplicate UTR {utr}")
+    out = []
+    for txn in rows:
         txn.pop("_id", None)
         out.append(txn)
     await audit(user, "Combined payment submitted", "transaction", out[0]["id"], None,

@@ -143,9 +143,11 @@ export const VehicleDetailsDialog = ({ open, onOpenChange, vehicle, onEdit }) =>
           <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
         ) : (
           <div className="space-y-5">
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <Stat label="Total Revenue" value={inr(s.total_revenue)} sub={`Since ${fmtDate(s.joining_date)}${s.pending_revenue ? ` · ${inr(s.pending_revenue)} pending` : ""}`} tone="text-emerald-700" />
               <Stat label="Paid Days" value={s.paid_days} sub={`${s.drivers_count} driver(s)`} />
+              <Stat label="EV Issue Days" value={s.ev_issue_days} tone="text-amber-700" />
+              <Stat label="Vehicle Issues" value={s.vehicle_issue_count} sub={inr(s.vehicle_issue_amount)} tone="text-red-700" />
             </div>
             <Section title="Driver History" count={data.drivers.length}>
               <table className="data-table w-full whitespace-nowrap text-xs">
@@ -165,6 +167,40 @@ export const VehicleDetailsDialog = ({ open, onOpenChange, vehicle, onEdit }) =>
               </table>
             </Section>
             <RideCalendar data={data} />
+            <Section title="EV Issues (breakdown days on Rent Calendar)" count={(data.ev_issues || []).length}>
+              <table className="data-table w-full whitespace-nowrap text-xs">
+                <thead><tr><th>DATE</th><th>DRIVER</th><th>REPLACEMENT</th><th>REASON</th><th>MARKED BY</th></tr></thead>
+                <tbody>
+                  {(data.ev_issues || []).map((e, i) => (
+                    <tr key={`${e.date}-${i}`}>
+                      <td>{fmtDate(e.date)}</td>
+                      <td>{e.driver_name} <span className="font-mono text-[11px] text-muted-foreground">{e.driver_code}</span></td>
+                      <td>{e.replacement_given ? `Yes${e.replacement_vehicle_id ? ` · ${e.replacement_vehicle_id}` : ""}` : "No (did not ride)"}</td>
+                      <td className="max-w-[240px] truncate whitespace-normal">{e.reason || "—"}</td>
+                      <td className="text-muted-foreground">{e.marked_by || "—"}</td>
+                    </tr>
+                  ))}
+                  {!(data.ev_issues || []).length && <Empty cols={5} text="No EV issues" />}
+                </tbody>
+              </table>
+            </Section>
+            <Section title="Vehicle Issues (payments)" count={(data.vehicle_issues || []).length}>
+              <table className="data-table w-full whitespace-nowrap text-xs">
+                <thead><tr><th>DATE</th><th>DRIVER</th><th className="text-right">AMOUNT</th><th>STATUS</th><th>REASON</th></tr></thead>
+                <tbody>
+                  {(data.vehicle_issues || []).map((e, i) => (
+                    <tr key={`${e.date}-${i}`}>
+                      <td>{fmtDate(e.date)}</td>
+                      <td>{e.driver_name} <span className="font-mono text-[11px] text-muted-foreground">{e.driver_code}</span></td>
+                      <td className="text-right font-semibold">{inr(e.amount)}</td>
+                      <td className="capitalize">{e.status}</td>
+                      <td className="max-w-[240px] truncate whitespace-normal">{e.reason || "—"}</td>
+                    </tr>
+                  ))}
+                  {!(data.vehicle_issues || []).length && <Empty cols={5} text="No vehicle issues" />}
+                </tbody>
+              </table>
+            </Section>
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => onOpenChange(false)}>Close</Button>
               {onEdit && <Button onClick={() => onEdit(v)}><Pencil className="mr-1.5 h-4 w-4" />Edit Vehicle</Button>}

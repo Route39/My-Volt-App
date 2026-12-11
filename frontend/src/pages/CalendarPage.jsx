@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { CalendarSearch, FileSpreadsheet, ChevronRight, Search, Users, X } from "lucide-react";
+import { CalendarSearch, FileSpreadsheet, ChevronRight, RefreshCw, Search, UserX, Users, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -18,7 +18,7 @@ import { StatusPill } from "@/components/StatusPill";
 import { useUser } from "@/context/UserContext";
 import { PageHeader, StatCard, EmptyState, DateStepper } from "@/components/kit";
 import { api, errMsg } from "@/lib/api";
-import { inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
+import { fmtDate, inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
 import { getCachedFilterState, hasCachedFilterState, fetchFilterState, saveFilterState, flushFilterState, clearFilterState } from "@/lib/filterStorage";
 import { toast } from "sonner";
 
@@ -80,6 +80,7 @@ export default function CalendarPage() {
   const [changeVehicle, setChangeVehicle] = useState(false);
   const [editDriver, setEditDriver] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [syncingRzp, setSyncingRzp] = useState(false);
   const [selected, setSelected] = useState(null);
 
   const [board, setBoard] = useState(null);
@@ -159,25 +160,49 @@ export default function CalendarPage() {
     }
   }, [driverId, monthKey]);
 
+  const refreshAll = useCallback(() => {
+    load();
+    loadBoard();
+  }, [load, loadBoard]);
+
   useEffect(() => {
     loadBoard();
-    const onFocus = () => { if (!document.hidden) loadBoard(); };
+  }, [loadBoard]);
+
+  useEffect(() => {
+    const onFocus = () => { if (!document.hidden) refreshAll(); };
+    const onDriverPay = () => refreshAll();
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
+    window.addEventListener("myvolt:driver-payment", onDriverPay);
     return () => {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
+      window.removeEventListener("myvolt:driver-payment", onDriverPay);
     };
-  }, [loadBoard]);
+  }, [refreshAll]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const refreshAll = useCallback(() => {
-    load();
-    loadBoard();
-  }, [load, loadBoard]);
+  const syncDriverRazorpay = async () => {
+    if (!driverId || syncingRzp) return;
+    setSyncingRzp(true);
+    try {
+      const { data } = await api.post("/admin/razorpay/reconcile", null, { params: { driver_id: driverId, days: 45 } });
+      await refreshAll();
+      if (data?.reconciled > 0) {
+        toast.success(`Synced ${data.reconciled} Razorpay payment(s) for ${driver?.name || "driver"}`);
+      } else {
+        toast.success("All Razorpay payments for this driver are already up to date");
+      }
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setSyncingRzp(false);
+    }
+  };
 
   const go = (id, month = monthKey) => {
     setParams({ driver: id, month });
@@ -303,6 +328,18 @@ export default function CalendarPage() {
               <Users className="mr-1.5 h-4 w-4" />
               {showDirectory && driverId ? "Back to Calendar" : "Pending / Drivers List"}
             </Button>
+            {!showDirectory && driverId && hasRole("staff", "accounts", "admin") && (
+              <Button
+                variant="outline"
+                className="h-9 shrink-0"
+                onClick={syncDriverRazorpay}
+                disabled={syncingRzp}
+                data-testid="calendar-sync-razorpay-button"
+              >
+                <RefreshCw className={`mr-1.5 h-4 w-4 text-indigo-600 ${syncingRzp ? "animate-spin" : ""}`} />
+                {syncingRzp ? "Syncing…" : "Sync Razorpay"}
+              </Button>
+            )}
             {hasRole("staff", "accounts", "admin") && (
               <Button variant="outline" className="h-9 shrink-0" onClick={() => setSheetOpen(true)} data-testid="calendar-monthly-sheet-button">
                 <FileSpreadsheet className="mr-1.5 h-4 w-4 text-[#047857]" />Monthly Excel
@@ -563,6 +600,24 @@ export default function CalendarPage() {
             />
           </div>
           <div className="min-w-0 space-y-4 w1200:col-start-2 w1200:row-span-2 w1200:row-start-1">
+            {driver?.status === "Inactive" && (
+              <div
+                className="flex flex-wrap items-start gap-3 rounded-lg border border-slate-300 bg-slate-100 px-4 py-3 text-slate-800"
+                data-testid="cal-inactive-banner"
+              >
+                <UserX className="mt-0.5 h-5 w-5 shrink-0 text-slate-700" />
+                <div className="min-w-0 flex-1 text-sm">
+                  <div className="font-semibold">
+                    Driver Marked Inactive
+                    {driver.relieving_date ? ` · Effective ${fmtDate(driver.relieving_date)}` : ""}
+                  </div>
+                  <div className="mt-0.5 text-xs text-slate-600">
+                    {driver.relieving_reason ? `Reason: ${driver.relieving_reason} · ` : ""}
+                    No rent is charged from this date onwards. Driver App shows Inactive Account.
+                  </div>
+                </div>
+              </div>
+            )}
             {monthTracking && (
               <div className="grid grid-cols-3 gap-2 sm:grid-cols-6" data-testid="cal-month-tracking-strip">
                 <div className="r-card px-3 py-2">

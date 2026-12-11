@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { AuthImage } from "@/components/AuthImage";
 import { StatusPill } from "@/components/StatusPill";
 import { useUser } from "@/context/UserContext";
-import { fmtDate, inr } from "@/lib/format";
+import { fmtDate, fmtGroupDates, inr } from "@/lib/format";
 
 export const DayDialog = ({ open, onOpenChange, day, onAddSplit, onResubmit, onEdit, onRemoveStatus, onDelete }) => {
   const nav = useNavigate();
@@ -15,7 +15,9 @@ export const DayDialog = ({ open, onOpenChange, day, onAddSplit, onResubmit, onE
   const ds = day.day_status;
 
   const handleDelete = async (t) => {
-    if (!window.confirm(`Are you sure you want to delete this payment of ${inr(t.amount)} (ID: ${t.id})? This will remove the entry from the calendar.`)) {
+    const isCmb = t.group_id && (t.group_dates?.length || 0) > 1;
+    const amtLabel = inr(isCmb ? (t.group_total || t.amount) : t.amount);
+    if (!window.confirm(`Are you sure you want to delete this ${isCmb ? `${t.group_dates.length}-day combined ` : ""}payment of ${amtLabel} (ID: ${t.id})? This will remove the entry from the calendar.`)) {
       return;
     }
     try {
@@ -73,8 +75,10 @@ export const DayDialog = ({ open, onOpenChange, day, onAddSplit, onResubmit, onE
                 )}
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <div className="text-base font-semibold">{inr(t.amount)}</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="text-base font-semibold">
+                        {inr(t.group_id && t.group_dates?.length > 1 ? (t.group_total || t.amount) : t.amount)}
+                      </div>
                       {t.payment_type === "commission" && (
                         <span className="rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">
                           Commission
@@ -85,9 +89,22 @@ export const DayDialog = ({ open, onOpenChange, day, onAddSplit, onResubmit, onE
                           Salary
                         </span>
                       )}
+                      {t.group_id && t.group_dates?.length > 1 && (
+                        <span
+                          data-testid={`day-txn-combined-${t.id}`}
+                          className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700"
+                        >
+                          Combined · {t.group_dates.length} days ({fmtGroupDates(t.group_dates, day.date)})
+                        </span>
+                      )}
                     </div>
                     <StatusPill status={t.status} testId={`day-txn-status-${t.id}`} />
                   </div>
+                  {t.group_id && t.group_dates?.length > 1 && (
+                    <div className="mt-0.5 text-[11px] font-medium text-indigo-700">
+                      Covers {fmtGroupDates(t.group_dates, day.date)} ({inr(t.amount)} allocated to this date)
+                    </div>
+                  )}
                   <div className="mt-1 break-all font-mono text-xs text-muted-foreground">{t.id} · UTR {t.utr} · {t.method}{t.is_split ? " · split" : ""}</div>
                   <div className="break-all font-mono text-xs text-muted-foreground" data-testid={`day-txn-vehicle-${t.id}`}>Vehicle {t.vehicle_id || "ID not recorded"} · {t.vehicle_no}</div>
                   <div className="text-xs text-muted-foreground">
