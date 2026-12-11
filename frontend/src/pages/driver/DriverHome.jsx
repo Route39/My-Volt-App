@@ -151,7 +151,21 @@ export default function DriverHome() {
     }
   };
   
-  if (!data) return null;
+  if (!data) {
+    return (
+      <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 p-6 text-center" data-testid="driver-home-loading">
+        <Loader2 className="w-6 h-6 animate-spin text-red-600" />
+        <p className="text-sm font-medium text-slate-600">Loading your account...</p>
+        <button
+          type="button"
+          onClick={refresh}
+          className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700"
+        >
+          Tap to Retry
+        </button>
+      </div>
+    );
+  }
   const { driver, rental, account, deposit } = data;
 
   if (account?.pending_catchup) return <CatchupScreen />;
