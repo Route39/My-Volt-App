@@ -5529,7 +5529,7 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
                         "driver_name": drv.get("name") or "",
                         "city": drv.get("city") or "",
                         "payment_id": oid_,
-                        "dates": ",".join(dates[:5]),
+                        "dates": ",".join(dates[:20]),
                     },
                 },
             )
@@ -6359,7 +6359,7 @@ async def driver_payments_webhook(request: Request):
     pay_id = pay_entity.get("id")
     if order_id:
         order = await db.driver_payment_orders.find_one({"gateway_order_id": order_id}, P)
-        if order and (order.get("status") != "paid" or not order.get("txn_ids")):
+        if order and order.get("status") not in ("cancelled", "duplicate_blocked") and not order.get("deleted_at"):
             drv = await db.drivers.find_one({"id": order["driver_id"]}, P)
             if drv:
                 await _finalize_driver_payment(order, drv, pay_id or f"WH-{order_id}", "Razorpay", rzp_order_id=order_id)
@@ -6616,7 +6616,7 @@ async def _reconcile_razorpay_gateway_payments(
                 or notes.get("driver_code")
                 or (re.sub(r"\D+", "", str(p.get("contact") or ""))[-10:] in drv_by_mobile)
             )
-            if not has_identity and gw_oid:
+            if not order and gw_oid and (not has_identity or not notes.get("dates")):
                 async with sem:
                     try:
                         rzp_ord = await _rzp_call(rzp_client.order.fetch, gw_oid, timeout=5.0)
@@ -6806,9 +6806,31 @@ async def _repair_driver_paid_orders(driver_id: Optional[str] = None, lookback_d
         cutoff = (datetime.now(timezone.utc) - timedelta(days=lookback_days)).isoformat()
         q["created_at"] = {"$gte": cutoff}
 
-    orders = await db.driver_payment_orders.find(q, P).sort("created_at", -1).to_list(200)
+    orders = await db.driver_payment_orders.find(q, P).sort("created_at", -1).to_list(5000)
     if not orders:
         return {"checked": 0, "reconciled": 0, "results": []}
+
+    # Single bulk query across all orders instead of N+1 sequential queries
+    all_oids = [o["id"] for o in orders if o.get("id")]
+    all_gw_ids = list({
+        gw for o in orders
+        for gw in (o.get("razorpay_payment_id") or o.get("transaction_id") or o.get("utr") or o["id"],)
+        if gw
+    })
+    bulk_or: list[dict] = []
+    if all_oids:
+        bulk_or.append({"app_payment_id": {"$in": all_oids}})
+    if all_gw_ids:
+        bulk_or.append({"razorpay_payment_id": {"$in": all_gw_ids}})
+    by_app_id: dict[tuple[str, str], list[dict]] = {}
+    by_rzp_id: dict[tuple[str, str], list[dict]] = {}
+    if bulk_or:
+        async for t in db.transactions.find({"$or": bulk_or}, {"_id": 0, "id": 1, "driver_id": 1, "app_payment_id": 1, "razorpay_payment_id": 1, "payment_date": 1}):
+            did_t = t.get("driver_id") or ""
+            if t.get("app_payment_id"):
+                by_app_id.setdefault((did_t, t["app_payment_id"]), []).append(t)
+            if t.get("razorpay_payment_id"):
+                by_rzp_id.setdefault((did_t, t["razorpay_payment_id"]), []).append(t)
 
     drv_cache: dict[str, Optional[dict]] = {}
     repaired = 0
@@ -6817,22 +6839,21 @@ async def _repair_driver_paid_orders(driver_id: Optional[str] = None, lookback_d
         expected_dates = sorted({str(d).strip() for d in (order.get("covers_dates") or []) if d})
         if not expected_dates:
             continue
+        did = order["driver_id"]
         gw_pay_id = order.get("razorpay_payment_id") or order.get("transaction_id") or order.get("utr") or order["id"]
-        match_or: list[dict] = [{"app_payment_id": order["id"]}]
-        if gw_pay_id:
-            match_or.append({"razorpay_payment_id": gw_pay_id})
-        existing = await db.transactions.find(
-            {"driver_id": order["driver_id"], "$or": match_or, "status": {"$ne": "rejected"}},
-            {"_id": 0, "id": 1, "payment_date": 1},
-        ).to_list(100)
+        seen_tids: set[str] = set()
+        existing: list[dict] = []
+        for t in by_app_id.get((did, order["id"]), []) + (by_rzp_id.get((did, gw_pay_id), []) if gw_pay_id else []):
+            tid = t.get("id")
+            if tid and tid not in seen_tids:
+                seen_tids.add(tid)
+                existing.append(t)
         covered_dates = {t.get("payment_date") for t in existing if t.get("payment_date")}
         missing = [d for d in expected_dates if d not in covered_dates]
         existing_ids = {t.get("id") for t in existing if t.get("id")}
         recorded_ids = set(order.get("txn_ids") or [])
         if not missing and existing_ids <= recorded_ids and len(existing) > 0:
             continue
-
-        did = order["driver_id"]
         if did not in drv_cache:
             drv_cache[did] = await db.drivers.find_one({"id": did}, P)
         drv = drv_cache[did]
@@ -6867,7 +6888,7 @@ async def _repair_driver_paid_orders(driver_id: Optional[str] = None, lookback_d
 @api.post("/admin/razorpay/reconcile")
 async def admin_razorpay_reconcile(
     driver_id: str = "",
-    days: int = Query(14, ge=1, le=90),
+    days: int = Query(30, ge=1, le=90),
     user=Depends(require("staff", "accounts", "admin")),
 ):
     did = driver_id.strip() or None
@@ -6876,12 +6897,12 @@ async def admin_razorpay_reconcile(
         driver_id=did,
         lookback_days=days,
         force=True,
-        max_orders=100,
+        max_orders=500,
     )
     rec2 = await _reconcile_razorpay_gateway_payments(
         lookback_days=days,
         driver_id=did,
-        max_pages=2 if days <= 14 else 4,
+        max_pages=4 if days <= 14 else 10,
     )
     combined = rep["results"] + rec1["results"] + rec2["results"]
     total_reconciled = rep["reconciled"] + rec1["reconciled"] + rec2["reconciled"]
@@ -7993,15 +8014,24 @@ async def run_seed():
 
 
 async def periodic_razorpay_reconcile():
-    await asyncio.sleep(20)
+    await asyncio.sleep(15)
+    first_run = True
     while True:
         try:
-            r1 = await _reconcile_razorpay_orders(lookback_days=14, max_orders=50)
-            r2 = await _reconcile_razorpay_gateway_payments(lookback_days=14, max_pages=3)
-            tot = r1.get("reconciled", 0) + r2.get("reconciled", 0)
+            r0 = await _repair_driver_paid_orders(lookback_days=90 if first_run else 30)
+            r1 = await _reconcile_razorpay_orders(
+                lookback_days=45 if first_run else 14,
+                max_orders=500 if first_run else 100,
+            )
+            r2 = await _reconcile_razorpay_gateway_payments(
+                lookback_days=45 if first_run else 14,
+                max_pages=10 if first_run else 3,
+            )
+            first_run = False
+            tot = r0.get("reconciled", 0) + r1.get("reconciled", 0) + r2.get("reconciled", 0)
             if tot:
-                logger.info("Periodic Razorpay reconciler synced %s payment(s) (orders=%s, gateway=%s)",
-                            tot, r1.get("reconciled", 0), r2.get("reconciled", 0))
+                logger.info("Periodic Razorpay reconciler synced %s payment(s) (repaired=%s, orders=%s, gateway=%s)",
+                            tot, r0.get("reconciled", 0), r1.get("reconciled", 0), r2.get("reconciled", 0))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
