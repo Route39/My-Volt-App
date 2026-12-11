@@ -959,11 +959,12 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
     if is_rejoining:
         if new.get("status") != "Active":
             raise HTTPException(400, "Please mark this driver as Active before saving with a rejoin date")
-        rel_ref = new.get("relieving_date") or old.get("relieving_date")
-        if rel_ref and rejoin_dt_val < rel_ref:
+        last_rel_hist = inactive_periods[-1].get("relieving_date") if inactive_periods else None
+        rel_ref = new.get("relieving_date") or old.get("relieving_date") or old.get("last_relieving_date") or last_rel_hist
+        if was_inactive and rel_ref and rejoin_dt_val < rel_ref:
             raise HTTPException(400, "Rejoin date cannot be earlier than relieving date")
         if was_inactive:
-            rel_prev = old.get("relieving_date") or new.get("relieving_date")
+            rel_prev = old.get("relieving_date") or new.get("relieving_date") or ((old.get("inactive_since") or "").strip()[:10] or None)
             if rel_prev:
                 entry = {
                     "relieving_date": rel_prev,
@@ -977,9 +978,18 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
             new["last_relieving_reason"] = old.get("relieving_reason") or new.get("relieving_reason")
             new["relieving_date"] = None
             new["relieving_reason"] = None
+        elif inactive_periods:
+            prev_rel = inactive_periods[-1].get("relieving_date")
+            if prev_rel and rejoin_dt_val < prev_rel:
+                raise HTTPException(400, "Rejoin date cannot be earlier than relieving date")
+            inactive_periods[-1] = {
+                **inactive_periods[-1],
+                "rejoin_date": rejoin_dt_val,
+                "rejoined_at": now_iso(),
+            }
     elif activating_from_inactive:
         # Activated without explicit rejoin_date -> archive open relieving period if present using today's IST date
-        rel_prev = old.get("relieving_date") or new.get("relieving_date")
+        rel_prev = old.get("relieving_date") or new.get("relieving_date") or ((old.get("inactive_since") or "").strip()[:10] or None)
         if rel_prev:
             eff_rejoin = today_ist().isoformat()
             entry = {
@@ -1040,6 +1050,8 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
         new["driver_code"] = code
         new["custom_driver_code"] = True
         await db.transactions.update_many({"driver_id": did}, {"$set": {"driver_code": code}})
+    elif "driver_code" in body.model_fields_set and not code and old.get("custom_driver_code"):
+        new["custom_driver_code"] = False
     await db.drivers.update_one({"id": did}, {"$set": new})
     for k, v in new.items():
         if k in ("app_package_name", "inactive_periods"):
@@ -1056,6 +1068,7 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
     if vehicle_field_provided and target_vid != old.get("current_vehicle_id"):
         drv_now = await get_driver_or_404(did)
         await assign_vehicle(drv_now, target_vid, user, "Updated from Driver Profile")
+    await renumber_driver_codes()
     return await get_driver(did, user)
 
 
@@ -1070,6 +1083,7 @@ async def delete_driver(did: str, user=Depends(require("staff", "admin"))):
     await db.drivers.delete_one({"id": did})
     await db.transactions.delete_many({"driver_id": did})
     await db.notifications.delete_many({"driver_id": did})
+    await renumber_driver_codes()
     await audit(user, "Driver deleted", "driver", did, drv.get("name"), f"{drv.get('driver_code')} · {drv.get('name')}", did)
     return {"message": f"Driver {drv.get('name')} deleted", "id": did}
 
@@ -1959,6 +1973,8 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
         )
     if new_assignments:
         await db.vehicle_assignments.insert_many(new_assignments, ordered=False)
+    if drivers_created or drivers_updated:
+        await renumber_driver_codes()
 
     await audit(
         user,

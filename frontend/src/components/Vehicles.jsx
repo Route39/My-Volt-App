@@ -11,33 +11,17 @@ import { fmtDateTime, getCityPrefix, getCityDisplayName } from "@/lib/format";
 
 export const NOT_RECORDED = "Vehicle ID not recorded";
 
-let _vehiclesCache = null;
-let _vehiclesPromise = null;
-
-export const invalidateVehiclesCache = () => {
-  _vehiclesCache = null;
-  _vehiclesPromise = null;
-};
+export const invalidateVehiclesCache = () => {};
 
 export const useVehicles = (open = true) => {
-  const [vehicles, setVehicles] = useState(_vehiclesCache || []);
+  const [vehicles, setVehicles] = useState([]);
   useEffect(() => {
     if (!open) return;
-    if (_vehiclesCache) {
-      setVehicles(_vehiclesCache);
-      return;
-    }
-    if (!_vehiclesPromise) {
-      _vehiclesPromise = api.get("/vehicles").then((r) => {
-        _vehiclesCache = r.data;
-        _vehiclesPromise = null;
-        return r.data;
-      }).catch((e) => {
-        _vehiclesPromise = null;
-        throw e;
-      });
-    }
-    _vehiclesPromise.then((data) => setVehicles(data));
+    let active = true;
+    api.get("/vehicles").then((r) => {
+      if (active) setVehicles(r.data);
+    }).catch(() => {});
+    return () => { active = false; };
   }, [open]);
   return vehicles;
 };

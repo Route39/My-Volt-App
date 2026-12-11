@@ -64,16 +64,21 @@ export default function PayModal({
     });
   };
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (open) {
-      setPhase("confirm");
-      setResult(null);
-      setError(null);
-      setNextDate("");
-      setCustomAmount(kind === "commission" || kind === "salary" ? "" : (Number(amount) > 0 ? String(amount) : ""));
-      revokeAllPlatformPreviews(platformFilesRef.current);
-      setPlatformFiles({ rapido: null, ola: null, uber: null });
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
     }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+    setPhase("confirm");
+    setResult(null);
+    setError(null);
+    setNextDate("");
+    setCustomAmount(kind === "commission" || kind === "salary" ? "" : (Number(amount) > 0 ? String(amount) : ""));
+    revokeAllPlatformPreviews(platformFilesRef.current);
+    setPlatformFiles({ rapido: null, ola: null, uber: null });
   }, [open, amount, kind]);
 
   useEffect(() => {

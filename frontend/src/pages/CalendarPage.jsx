@@ -168,9 +168,11 @@ export default function CalendarPage() {
     loadBoard();
   }, [loadBoard]);
 
+  const hasOpenModal = Boolean(dayOpen || editDriver || changeVehicle || entry || sheetOpen);
+
   useEffect(() => {
-    const onFocus = () => { if (!document.hidden) refreshAll(); };
-    const onDriverPay = () => refreshAll();
+    const onFocus = () => { if (!document.hidden && !hasOpenModal) refreshAll(); };
+    const onDriverPay = () => { if (!hasOpenModal) refreshAll(); };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     window.addEventListener("myvolt:driver-payment", onDriverPay);
@@ -179,19 +181,19 @@ export default function CalendarPage() {
       document.removeEventListener("visibilitychange", onFocus);
       window.removeEventListener("myvolt:driver-payment", onDriverPay);
     };
-  }, [refreshAll]);
+  }, [refreshAll, hasOpenModal]);
 
   useEffect(() => {
     load();
   }, [load]);
 
   useEffect(() => {
-    if (showDirectory || !driverId) return undefined;
+    if (showDirectory || !driverId || hasOpenModal) return undefined;
     const id = setInterval(() => {
       if (!document.hidden) load({ silent: true });
     }, 15000);
     return () => clearInterval(id);
-  }, [showDirectory, driverId, load]);
+  }, [showDirectory, driverId, load, hasOpenModal]);
 
   const syncDriverRazorpay = async () => {
     if (!driverId || syncingRzp) return;

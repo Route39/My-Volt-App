@@ -72,11 +72,18 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
   const [issueReason, setIssueReason] = useState("");
   const [otherChoice, setOtherChoice] = useState(null);
   const editing = mode === "edit" || mode === "resubmit" || mode === "correct";
+  const initKeyRef = useRef("");
   const targetDate = form.payment_date || date || "";
   const isLegacyMonth = Boolean(targetDate && targetDate >= "2026-10-01" && targetDate < "2026-12-01");
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initKeyRef.current = "";
+      return;
+    }
+    const key = `${txn?.id || ""}|${driver?.id || ""}|${date || ""}`;
+    if (initKeyRef.current === key) return;
+    initKeyRef.current = key;
     setForm({
       amount: String(txn?.amount ?? driver?.daily_rent ?? ""),
       utr: txn?.utr || "",

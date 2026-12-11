@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { X, Trash2 } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -27,45 +27,67 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showRejoin, setShowRejoin] = useState(false);
+  const [showRelievingDetails, setShowRelievingDetails] = useState(false);
+  const initKeyRef = useRef("");
 
   useEffect(() => {
-    if (open) {
-      const today = todayIso();
-      setF(
-        driver
-          ? {
-              name: driver.name || "",
-              mobile: driver.mobile || "",
-              city: driver.city || "Bangalore",
-              joining_date: driver.joining_date || "",
-              handover_date: driver.handover_date || driver.joining_date || "",
-              rent_start_date: driver.rent_start_date || driver.handover_date || driver.joining_date || "",
-              relieving_date: driver.relieving_date || "",
-              relieving_reason: driver.relieving_reason || "",
-              rejoin_date: driver.rejoin_date || "",
-              payment_type: driver.payment_type || "rent",
-              daily_rent: driver.daily_rent !== undefined && driver.daily_rent !== null ? String(driver.daily_rent) : "",
-              salary: driver.salary !== undefined && driver.salary !== null ? String(driver.salary) : "",
-              commission_pct: driver.commission_pct !== undefined && driver.commission_pct !== null ? String(driver.commission_pct) : "50",
-              driver_code: driver.driver_code || "",
-              status: driver.status || "Active",
-              current_vehicle_id: driver.current_vehicle_id || "",
-            }
-          : { ...EMPTY, joining_date: today, handover_date: today, rent_start_date: today, payment_type: "rent", daily_rent: "850", current_vehicle_id: "" }
-      );
-      setShowRejoin(false);
-      setConfirmDelete(false);
+    if (!open) {
+      initKeyRef.current = "";
+      return;
     }
+    const key = driver?.id || "__new__";
+    if (initKeyRef.current === key) return;
+    initKeyRef.current = key;
+    const today = todayIso();
+    setF(
+      driver
+        ? {
+            name: driver.name || "",
+            mobile: driver.mobile || "",
+            city: driver.city || "Bangalore",
+            joining_date: driver.joining_date || "",
+            handover_date: driver.handover_date || driver.joining_date || "",
+            rent_start_date: driver.rent_start_date || driver.handover_date || driver.joining_date || "",
+            relieving_date: driver.relieving_date || "",
+            relieving_reason: driver.relieving_reason || "",
+            rejoin_date: driver.rejoin_date || "",
+            payment_type: driver.payment_type || "rent",
+            daily_rent: driver.daily_rent !== undefined && driver.daily_rent !== null ? String(driver.daily_rent) : "",
+            salary: driver.salary !== undefined && driver.salary !== null ? String(driver.salary) : "",
+            commission_pct: driver.commission_pct !== undefined && driver.commission_pct !== null ? String(driver.commission_pct) : "50",
+            driver_code: driver.driver_code || "",
+            status: driver.status || "Active",
+            current_vehicle_id: driver.current_vehicle_id || "",
+          }
+        : { ...EMPTY, joining_date: today, handover_date: today, rent_start_date: today, payment_type: "rent", daily_rent: "850", current_vehicle_id: "" }
+    );
+    setShowRejoin(Boolean(driver?.rejoin_date));
+    setShowRelievingDetails(Boolean(driver?.relieving_date || driver?.relieving_reason || driver?.status === "Inactive"));
+    setConfirmDelete(false);
   }, [open, driver]);
   const UPPER_KEYS = ["name", "driver_code", "vehicle_no"];
-  const set = (k) => (e) => setF((prev) => {
+  const set = (k) => (e) => {
     const raw = e?.target ? e.target.value : e;
     const val = UPPER_KEYS.includes(k) && typeof raw === "string" ? raw.toUpperCase() : raw;
-    if (k === "status" && val === "Inactive" && !prev.relieving_date) {
-      return { ...prev, status: val, relieving_date: todayIso() };
+    if (k === "status" && val === "Inactive") {
+      setShowRelievingDetails(true);
+    } else if (k === "status" && val === "Active" && driver?.status === "Inactive") {
+      setShowRejoin(true);
+    } else if (k === "relieving_date" && val) {
+      setShowRelievingDetails(true);
+    } else if (k === "rejoin_date" && val) {
+      setShowRejoin(true);
     }
-    return { ...prev, [k]: val };
-  });
+    setF((prev) => {
+      if (k === "status" && val === "Inactive") {
+        return { ...prev, status: val, relieving_date: prev.relieving_date || todayIso() };
+      }
+      if (k === "status" && val === "Active" && driver?.status === "Inactive") {
+        return { ...prev, status: val, rejoin_date: prev.rejoin_date || todayIso() };
+      }
+      return { ...prev, [k]: val };
+    });
+  };
   const onSchemeChange = (val) => {
     setF((prev) => ({
       ...prev,
@@ -92,12 +114,12 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
       return;
     }
     const isActivatingFromInactive = driver?.status === "Inactive" && f.status === "Active";
-    if (f.relieving_date && !isActivatingFromInactive) {
+    if ((f.relieving_date || f.status === "Inactive") && !isActivatingFromInactive) {
       if (!f.relieving_reason?.trim() || f.relieving_reason.trim().length < 2) {
-        toast.error("Relieving reason is required when relieving date is entered");
+        toast.error("Relieving reason is required when marking a driver Inactive or entering a relieving date");
         return;
       }
-      if (f.status !== "Inactive") {
+      if (f.relieving_date && f.status !== "Inactive") {
         toast.error("Mark this driver as Inactive before saving with a relieving date");
         return;
       }
@@ -114,6 +136,9 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
       }
     }
     setBusy(true);
+    const effRelDate = isActivatingFromInactive
+      ? (f.relieving_date || null)
+      : (f.relieving_date || (f.status === "Inactive" ? todayIso() : null));
     const body = {
       name: f.name.trim(),
       mobile: f.mobile.trim(),
@@ -121,8 +146,8 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
       joining_date: f.joining_date || null,
       handover_date: f.handover_date || f.joining_date || null,
       rent_start_date: f.rent_start_date || f.handover_date || f.joining_date || null,
-      relieving_date: f.relieving_date || null,
-      relieving_reason: f.relieving_date ? (f.relieving_reason || "").trim() : null,
+      relieving_date: effRelDate,
+      relieving_reason: effRelDate ? (f.relieving_reason || "").trim() || null : null,
       rejoin_date: f.rejoin_date || null,
       payment_type: f.payment_type || "rent",
       daily_rent: f.payment_type === "rent" ? (Number(f.daily_rent) || 0) : 0,
@@ -166,20 +191,26 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
                 <Input
                   value={f.driver_code}
                   onChange={set("driver_code")}
-                  placeholder="e.g. DR0001"
+                  placeholder="Auto by joining date (clear for auto)"
                   className="font-mono uppercase"
                   data-testid="driver-form-code-edit"
                 />
+                <p className="text-[11px] text-muted-foreground leading-tight">
+                  Auto-ordered by Joining Date unless overridden.
+                </p>
               </F>
             ) : (
               <F label="DRIVER ID">
                 <Input
                   value={f.driver_code}
                   onChange={set("driver_code")}
-                  placeholder="e.g. DR0001 (auto if empty)"
+                  placeholder="Auto by joining date (or e.g. DR0001)"
                   className="font-mono uppercase"
                   data-testid="driver-form-code"
                 />
+                <p className="text-[11px] text-muted-foreground leading-tight">
+                  Leave blank to auto-create sequentially by Joining Date.
+                </p>
               </F>
             )}
             <F label="DRIVER NAME">
@@ -318,7 +349,14 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
                     size="icon"
                     className="h-9 w-9 shrink-0 text-slate-400 hover:text-slate-700"
                     title="Clear relieving date"
-                    onClick={() => setF((prev) => ({ ...prev, relieving_date: "", relieving_reason: "" }))}
+                    onClick={() => {
+                      setF((prev) => ({
+                        ...prev,
+                        relieving_date: "",
+                        ...(prev.status === "Inactive" ? {} : { relieving_reason: "" }),
+                      }));
+                      if (f.status !== "Inactive") setShowRelievingDetails(false);
+                    }}
                   >
                     <X className="h-4 w-4" />
                   </Button>
@@ -328,12 +366,12 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
                 No rent charged from relieving date onwards.
               </p>
             </F>
-            {(f.relieving_date || f.relieving_reason) && (
+            {(showRelievingDetails || f.status === "Inactive" || Boolean(f.relieving_date) || Boolean(f.relieving_reason)) && (
               <div className="sm:col-span-2 space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
                 <F label="RELIEVING REASON *">
                   <Input
-                    required={!!f.relieving_date}
-                    minLength={2}
+                    required={Boolean((f.relieving_date || f.status === "Inactive") && !(driver?.status === "Inactive" && f.status === "Active"))}
+                    minLength={driver?.status === "Inactive" && f.status === "Active" ? undefined : 2}
                     value={f.relieving_reason}
                     onChange={(e) => setF((prev) => ({ ...prev, relieving_reason: e.target.value }))}
                     placeholder="Enter reason for relieving (required)"
@@ -382,7 +420,7 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
                     <F label="REJOIN DATE">
                       <Input
                         type="date"
-                        min={driver.relieving_date || f.relieving_date || undefined}
+                        min={driver.relieving_date || f.relieving_date || driver.last_relieving_date || (driver.inactive_periods?.slice(-1)[0]?.relieving_date) || undefined}
                         value={f.rejoin_date}
                         onChange={set("rejoin_date")}
                         data-testid="driver-form-rejoin-date"
@@ -488,8 +526,17 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
 export const AdjustmentsDialog = ({ open, onOpenChange, driver, onSaved }) => {
   const [f, setF] = useState({ date: "", amount: "", reason: "" });
   const [items, setItems] = useState([]);
+  const initKeyRef = useRef("");
   useEffect(() => {
-    if (open && driver) { setItems(driver.adjustments || []); setF({ date: "", amount: "", reason: "" }); }
+    if (!open || !driver) {
+      initKeyRef.current = "";
+      return;
+    }
+    setItems(driver.adjustments || []);
+    if (initKeyRef.current !== driver.id) {
+      initKeyRef.current = driver.id;
+      setF({ date: "", amount: "", reason: "" });
+    }
   }, [open, driver]);
   const add = async (e) => {
     e.preventDefault();
