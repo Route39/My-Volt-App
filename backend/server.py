@@ -1161,10 +1161,10 @@ async def renumber_driver_codes():
     for d in drivers:
         groups.setdefault(city_prefix(d.get("city") or ""), []).append(d)
     for prefix, lst in groups.items():
-        std_rx = re.compile(rf"^{re.escape(prefix)}-D-\d+$")
+        std_rx = re.compile(rf"^(?:{re.escape(prefix)}|BLR|CHN|CBE|TPR|HYD|BEN|GEN)-(?:D-)?\d*$", re.IGNORECASE)
         std_lst = [
             d for d in lst
-            if not d.get("custom_driver_code") and (not d.get("driver_code") or std_rx.match(d.get("driver_code") or ""))
+            if not d.get("custom_driver_code") and (not d.get("driver_code") or std_rx.match((d.get("driver_code") or "").strip()))
         ]
         if not std_lst:
             continue
@@ -1190,6 +1190,8 @@ async def renumber_driver_codes():
             code = target[d["id"]]
             await db.drivers.update_one({"id": d["id"]}, {"$set": {"driver_code": code}})
             await db.transactions.update_many({"driver_id": d["id"]}, {"$set": {"driver_code": code}})
+            await db.tickets.update_many({"driver_id": d["id"]}, {"$set": {"driver_code": code}})
+            await db.driver_messages.update_many({"driver_id": d["id"]}, {"$set": {"driver_code": code}})
         await db.counters.update_one({"id": f"driver:{prefix}"}, {"$set": {"seq": seq}}, upsert=True)
 
 
