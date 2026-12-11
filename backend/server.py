@@ -5529,7 +5529,7 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
                         "driver_name": drv.get("name") or "",
                         "city": drv.get("city") or "",
                         "payment_id": oid_,
-                        "dates": ",".join(dates[:20]),
+                        **_rzp_dates_to_notes(dates),
                     },
                 },
             )
@@ -5545,6 +5545,42 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
         await db.driver_payment_orders.update_one({"id": oid_}, {"$set": {"sandbox_token": tok}})
         resp["sandbox_token"] = tok
     return resp
+
+
+# Razorpay limits: max 15 note keys, max 256 chars per value. 5 keys are used for driver/order identity,
+# so dates are split across "dates", "dates_2" .. "dates_10" (20 dates per key = up to 200 dates, every date kept).
+_RZP_DATES_PER_NOTE = 20
+_RZP_DATE_NOTE_KEYS = ["dates"] + [f"dates_{i}" for i in range(2, 11)]
+
+
+def _rzp_dates_to_notes(dates) -> dict:
+    clean = sorted({str(d).strip() for d in (dates or []) if d})
+    out = {}
+    for i, key in enumerate(_RZP_DATE_NOTE_KEYS):
+        chunk = clean[i * _RZP_DATES_PER_NOTE:(i + 1) * _RZP_DATES_PER_NOTE]
+        if not chunk:
+            break
+        out[key] = ",".join(chunk)
+    if not out:
+        out["dates"] = ""
+    return out
+
+
+def _rzp_dates_from_notes(notes) -> list:
+    if not isinstance(notes, dict):
+        return []
+    found = set()
+    for key in _RZP_DATE_NOTE_KEYS:
+        for x in str(notes.get(key) or "").split(","):
+            x = x.strip()
+            if not x:
+                continue
+            try:
+                date.fromisoformat(x)
+                found.add(x)
+            except ValueError:
+                pass
+    return sorted(found)
 
 
 def _load_receipt_font(size: int, bold: bool = False):
@@ -6678,14 +6714,7 @@ async def _reconcile_razorpay_gateway_payments(
 
                 if not order:
                     amt_rs = round(float(p.get("amount") or 0) / 100.0, 2)
-                    raw_dates = [x.strip() for x in str(notes.get("dates") or "").split(",") if x.strip()]
-                    valid_dates = []
-                    for ds in raw_dates:
-                        try:
-                            date.fromisoformat(ds)
-                            valid_dates.append(ds)
-                        except ValueError:
-                            pass
+                    valid_dates = _rzp_dates_from_notes(notes)
                     if not valid_dates:
                         created_ts = p.get("created_at")
                         if isinstance(created_ts, (int, float)) and created_ts > 0:
