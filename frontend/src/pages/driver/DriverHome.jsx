@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Bike, Wallet, ArrowRight, ShieldCheck, AlertTriangle, Lock, XCircle, Camera, CheckCircle, Loader2, Ticket, Calendar, Clock, Zap, Sparkles, X, Upload } from "lucide-react";
 import { useDriver } from "../../context/DriverAuthContext";
-import { inr } from "../../lib/format";
+import { inr, todayIso } from "../../lib/format";
 import dapi from "../../lib/driverApi";
 import PayModal from "./PayModal";
 import RejectProofModal from "./RejectProofModal";
@@ -994,7 +994,7 @@ export function PayModals({ pay, setPay, data, refresh, lockRent = false, select
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pay, selectedDay?.date, defaultDate, account?.today_date]);
 
-  const effectiveDate = selectedDay ? selectedDay.date : (pickedDate || account?.today_date || new Date().toISOString().split("T")[0]);
+  const effectiveDate = selectedDay ? selectedDay.date : (pickedDate || account?.today_date || todayIso());
   const isEffectiveFree = !selectedDay && !isSalary && !isCommission && effectiveDate === account?.today_date && isTodayFree;
 
   const fmtSelected = (() => {

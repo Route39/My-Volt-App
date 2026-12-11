@@ -140,10 +140,10 @@ export default function CalendarPage() {
     }
   }, [boardDate]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ silent = false } = {}) => {
     if (!driverId) return setCal(null);
     const reqId = ++calReqRef.current;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const [y, m] = monthKey.split("-").map(Number);
       const [c, h] = await Promise.all([
@@ -154,14 +154,14 @@ export default function CalendarPage() {
       setCal(c.data);
       setHistory(h.data);
     } catch (e) {
-      if (reqId === calReqRef.current) toast.error(errMsg(e));
+      if (!silent && reqId === calReqRef.current) toast.error(errMsg(e));
     } finally {
-      if (reqId === calReqRef.current) setLoading(false);
+      if (!silent && reqId === calReqRef.current) setLoading(false);
     }
   }, [driverId, monthKey]);
 
-  const refreshAll = useCallback(() => {
-    load();
+  const refreshAll = useCallback((silent = false) => {
+    load({ silent });
     loadBoard();
   }, [load, loadBoard]);
 
@@ -185,6 +185,14 @@ export default function CalendarPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (showDirectory || !driverId) return undefined;
+    const id = setInterval(() => {
+      if (!document.hidden) load({ silent: true });
+    }, 15000);
+    return () => clearInterval(id);
+  }, [showDirectory, driverId, load]);
 
   const syncDriverRazorpay = async () => {
     if (!driverId || syncingRzp) return;

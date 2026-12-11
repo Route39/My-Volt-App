@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { CheckCircle2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { fmtDate, inr } from "@/lib/format";
+import { fmtDate, fmtGroupDates, inr } from "@/lib/format";
 
 export const DriverPaymentNotifier = () => {
   const navigate = useNavigate();
@@ -69,7 +69,7 @@ export const DriverPaymentNotifier = () => {
                     </button>
                   </div>
                   <div className="mt-1.5 pl-9 text-[12px] text-[#475569]">
-                    For {fmtDate(p.payment_date)} · UTR <span className="font-mono">{p.utr || "—"}</span> ({p.method || "Razorpay"})
+                    For {fmtGroupDates(p.group_dates, p.payment_date)} · UTR <span className="font-mono">{p.utr || "—"}</span> ({p.method || "Razorpay"})
                   </div>
                   <div className="mt-2.5 flex items-center justify-end gap-2 pl-9">
                     <button

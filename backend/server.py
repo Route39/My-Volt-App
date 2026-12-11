@@ -697,7 +697,7 @@ rent_txns = _RentTxnView()
 def expected_between(drv, start: date, end: date, settings: Optional[dict] = None) -> float:
     if (drv.get("payment_type") or "rent") != "rent":
         return 0.0
-    if drv.get("status") != "Active":
+    if drv.get("status") == "Suspended":
         return 0.0
     rs_dt = date.fromisoformat(rent_start(drv))
     if joining_is_free_day(drv):
@@ -2008,6 +2008,16 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
         await asyncio.wait_for(_reconcile_razorpay_orders(driver_id=did, lookback_days=45, max_orders=25), timeout=4.0)
     except Exception as exc:
         logger.warning("Driver calendar reconcile skipped for %s: %s", did, exc)
+    now_mono = _time.monotonic()
+    if now_mono - _CAL_GW_SWEEP_AT.get(did, 0.0) >= 30.0:
+        _CAL_GW_SWEEP_AT[did] = now_mono
+        try:
+            await asyncio.wait_for(
+                _reconcile_razorpay_gateway_payments(lookback_days=14, driver_id=did, max_pages=1),
+                timeout=4.0,
+            )
+        except Exception as exc:
+            logger.warning("Driver calendar gateway sweep skipped for %s: %s", did, exc)
     txns = await rent_txns.find({"driver_id": did}, P).sort("submitted_at", 1).to_list(5000)
     by_date = {}
     for t in txns:
@@ -3938,6 +3948,13 @@ async def accounts_summary(user=Depends(current_user)):
 
 @api.get("/payments/recent-app")
 async def recent_app_payments(limit: int = Query(20, ge=1, le=100), user=Depends(current_user)):
+    now_mono = _time.monotonic()
+    if now_mono - _RECENT_REC_AT.get("global", 0.0) >= 20.0:
+        _RECENT_REC_AT["global"] = now_mono
+        try:
+            await asyncio.wait_for(_reconcile_razorpay_orders(lookback_days=3, max_orders=15), timeout=2.5)
+        except Exception as exc:
+            logger.warning("Recent app payments reconcile skipped: %s", exc)
     q = {"$or": [{"source": {"$in": ["driver_app", "driver_reject_proof"]}}, {"method": "Razorpay"}]}
     raw_items = await rent_txns.find(q, P).sort("submitted_at", DESCENDING).to_list(limit * 5)
     items = _collapse_grouped_txns(raw_items)[:limit]
@@ -4203,8 +4220,9 @@ async def xlsx_response(kind, title, cols, rows, user):
 def day_row(drv, txns, d: date, settings: Optional[dict] = None):
     ds = d.isoformat()
     ptype = drv.get("payment_type") or "rent"
-    is_active = drv.get("status") == "Active"
+    is_suspended = drv.get("status") == "Suspended"
     relieved = _is_driver_relieved_on(drv, ds)
+    is_active = (not is_suspended) and (not relieved)
     started = _driver_started_on(drv, ds)
     global_free = _is_date_in_free_rent(ds, settings) if settings else False
     free = global_free or (ds in _driver_free_dates(drv))
@@ -5770,9 +5788,10 @@ async def _finalize_driver_payment(
     # Check if already cleanly finalized (ALL covered dates have non-rejected transaction docs)
     cur_order = await db.driver_payment_orders.find_one({"id": order["id"]}, P) or order
     expected_dates = sorted({str(d).strip() for d in (cur_order.get("covers_dates") or []) if d})
+    needs_paid_repair = False
     if cur_order.get("status") == "paid" and cur_order.get("txn_ids"):
         existing_docs = await db.transactions.find(
-            {"id": {"$in": cur_order["txn_ids"]}, "status": {"$ne": "rejected"}},
+            {"id": {"$in": cur_order["txn_ids"]}},
             {"_id": 0, "id": 1, "payment_date": 1},
         ).to_list(100)
         covered_now = {d.get("payment_date") for d in existing_docs if d.get("payment_date")}
@@ -5795,6 +5814,7 @@ async def _finalize_driver_payment(
                 "txn_ids": cur_order.get("txn_ids") or [],
                 "payment_date": (cur_order.get("paid_dates") or [None])[0],
             }
+        needs_paid_repair = True
 
     claim_or = [
         {"status": {"$nin": ["paid", "processing"]}},
@@ -5803,6 +5823,8 @@ async def _finalize_driver_payment(
     ]
     if len(expected_dates) > 1:
         claim_or.append({"status": "paid", "$expr": {"$lt": [{"$size": {"$ifNull": ["$txn_ids", []]}}, len(expected_dates)]}})
+    if needs_paid_repair:
+        claim_or.append({"status": "paid"})
 
     claimed = await db.driver_payment_orders.find_one_and_update(
         {"id": order["id"], "$or": claim_or},
@@ -5861,7 +5883,13 @@ async def _finalize_driver_payment(
         dates = sorted({str(d).strip() for d in (order.get("covers_dates") or [today_ist().isoformat()]) if d})
         is_multi = len(dates) > 1
         gid = f"CMB-APP-{order['id'][-8:].upper()}" if is_multi else None
-        covers_amounts = order.get("covers_amounts") or {}
+        raw_ca = order.get("covers_amounts")
+        if isinstance(raw_ca, dict):
+            covers_amounts = raw_ca
+        elif isinstance(raw_ca, list):
+            covers_amounts = {dates[i]: raw_ca[i] for i in range(min(len(dates), len(raw_ca)))}
+        else:
+            covers_amounts = {}
         order_amount = float(order.get("amount") or drv.get("daily_rent") or 0.0)
         per_day_amt = round(order_amount / max(len(dates), 1), 2)
         veh = await db.vehicles.find_one({"vehicle_id": drv.get("current_vehicle_id")}, P) if drv.get("current_vehicle_id") else None
@@ -6172,9 +6200,14 @@ async def driver_payments_verify(body: DriverVerifyIn, drv=Depends(current_app_d
     if order.get("status") == "paid" and order.get("txn_ids"):
         efid = order.get("file_id")
         ep_shots = order.get("platform_screenshots") or {}
-        first_tid = (order.get("txn_ids") or [None])[0]
-        first_txn = await db.transactions.find_one({"id": first_tid}, {"_id": 0, "status": 1}) if first_tid else None
-        if first_txn:
+        expected_dates = sorted({str(d).strip() for d in (order.get("covers_dates") or []) if d})
+        existing_txns = await db.transactions.find(
+            {"id": {"$in": order.get("txn_ids") or []}},
+            {"_id": 0, "id": 1, "status": 1, "payment_date": 1},
+        ).to_list(100)
+        covered_dates = {t.get("payment_date") for t in existing_txns if t.get("payment_date")}
+        first_txn = existing_txns[0] if existing_txns else None
+        if first_txn and (not expected_dates or all(d in covered_dates for d in expected_dates)):
             t_st = first_txn.get("status") or "pending"
             return {
                 "ok": True,
@@ -6339,6 +6372,8 @@ import time as _time
 
 _SWEEP_LOCKS = weakref.WeakKeyDictionary()
 _RZP_UNMATCHED_CACHE = {}
+_CAL_GW_SWEEP_AT: dict[str, float] = {}
+_RECENT_REC_AT: dict[str, float] = {}
 
 
 def _get_sweep_lock() -> asyncio.Lock:
@@ -6494,13 +6529,16 @@ async def _reconcile_razorpay_gateway_payments(
             return {"checked": 0, "reconciled": 0, "results": []}
 
         # 3 batch DB queries instead of N+1 sequential queries
-        existing_pay_ids = {
-            t["razorpay_payment_id"]
-            async for t in rent_txns.find(
-                {"razorpay_payment_id": {"$type": "string", "$gt": ""}},
-                {"_id": 0, "razorpay_payment_id": 1},
-            )
-        }
+        existing_pay_dates: dict[str, set[str]] = {}
+        async for t in rent_txns.find(
+            {"razorpay_payment_id": {"$type": "string", "$gt": ""}},
+            {"_id": 0, "razorpay_payment_id": 1, "payment_date": 1},
+        ):
+            rpid = t["razorpay_payment_id"]
+            if rpid not in existing_pay_dates:
+                existing_pay_dates[rpid] = set()
+            if t.get("payment_date"):
+                existing_pay_dates[rpid].add(t["payment_date"])
         cancelled_pay_ids = set()
         cancelled_gw_oids = set()
         orders_by_gw = {}
@@ -6534,8 +6572,15 @@ async def _reconcile_razorpay_gateway_payments(
         for p in eligible:
             pay_id = p["id"]
             gw_oid = p.get("order_id")
-            if pay_id in existing_pay_ids:
-                continue
+            if pay_id in existing_pay_dates:
+                order_ref = orders_by_gw.get(gw_oid)
+                if not order_ref:
+                    p_notes = p.get("notes") if isinstance(p.get("notes"), dict) else {}
+                    if p_notes.get("payment_id"):
+                        order_ref = orders_by_id.get(p_notes["payment_id"])
+                exp_dates = {str(d).strip() for d in ((order_ref or {}).get("covers_dates") or []) if d}
+                if not exp_dates or exp_dates.issubset(existing_pay_dates[pay_id]):
+                    continue
             if pay_id in cancelled_pay_ids or (gw_oid and gw_oid in cancelled_gw_oids):
                 continue
             exp_ts = _RZP_UNMATCHED_CACHE.get(pay_id)
@@ -6773,7 +6818,7 @@ async def _repair_driver_paid_orders(driver_id: Optional[str] = None, lookback_d
         expected_dates = sorted({str(d).strip() for d in (order.get("covers_dates") or []) if d})
         if not expected_dates:
             continue
-        gw_pay_id = order.get("razorpay_payment_id") or order.get("transaction_id")
+        gw_pay_id = order.get("razorpay_payment_id") or order.get("transaction_id") or order.get("utr") or order["id"]
         match_or: list[dict] = [{"app_payment_id": order["id"]}]
         if gw_pay_id:
             match_or.append({"razorpay_payment_id": gw_pay_id})
