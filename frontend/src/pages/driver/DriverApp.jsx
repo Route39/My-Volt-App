@@ -36,7 +36,7 @@ function DriverShell() {
 
   // Check block status every 20 sec (block/unblock applies automatically)
   useEffect(() => {
-    const t = setInterval(() => { if (!document.hidden) refresh(); }, 20000);
+    const t = setInterval(() => { if (!document.hidden) refresh(); }, 60000);
     return () => clearInterval(t);
   }, [refresh]);
 

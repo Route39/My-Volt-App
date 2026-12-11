@@ -47,7 +47,7 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
           : EMPTY
       );
     }
-  }, [open, vehicle]);
+  }, [open, vehicle?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const [autoId, setAutoId] = useState("");
   useEffect(() => {
     if (!open || vehicle) return;
@@ -61,7 +61,7 @@ const VehicleDialog = ({ open, onOpenChange, vehicle, onSaved }) => {
       .catch(() => {});
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, vehicle, f.city]);
+  }, [open, vehicle?.id, f.city]); // eslint-disable-line react-hooks/exhaustive-deps
   const UPPER_KEYS = ["vehicle_id", "reg_no", "vin"];
   const set = (k) => (e) => { const raw = e?.target ? e.target.value : e; setF({ ...f, [k]: UPPER_KEYS.includes(k) && typeof raw === "string" ? raw.toUpperCase() : raw }); };
   const save = async (e) => {

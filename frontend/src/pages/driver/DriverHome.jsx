@@ -100,7 +100,7 @@ export default function DriverHome() {
   // Auto-show deposit popup if unpaid
   useEffect(() => {
     if (data?.deposit?.action_required) {
-      setPay("deposit");
+      setPay((cur) => cur || "deposit");
     }
   }, [data]);
   

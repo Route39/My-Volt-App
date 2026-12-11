@@ -101,7 +101,7 @@ export default function CombinedRentForm({ driver, date, vehicles = [], onCancel
     try {
       const { data } = sorted.length === 1
         ? await api.post("/transactions", { ...common, payment_date: sorted[0], payment_type: "rent", is_split: false })
-        : await api.post("/transactions/combined", { ...common, dates: sorted });
+        : await api.post("/transactions/combined", { ...common, dates: sorted, anchor_date: date });
       toast.success("Pending Accounts Verification", { description: `${driver.name} · ${sorted.length} day(s) · ${inr(amt)}` });
       onDone?.(data);
     } catch (e2) {

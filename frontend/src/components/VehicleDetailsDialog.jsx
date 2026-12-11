@@ -121,7 +121,7 @@ export const VehicleDetailsDialog = ({ open, onOpenChange, vehicle, onEdit }) =>
       .then(({ data: d }) => active && setData(d))
       .catch((e) => active && setError(errMsg(e)));
     return () => { active = false; };
-  }, [open, vehicle]);
+  }, [open, vehicle?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const s = data?.summary;
   const v = data?.vehicle || vehicle;

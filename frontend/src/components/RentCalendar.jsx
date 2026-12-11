@@ -63,7 +63,10 @@ const DayCell = ({ day, onClick, selected }) => {
   const isJoining = day.is_joining;
   const isUnpaid = !isJoining && day.status === "none" && !day.rent_free && !day.adjusted && !day.disabled && day.date < todayIso();
   const cmbTxn = (day.txns || []).find((t) => t.status !== "rejected" && t.group_id && t.group_dates?.length > 1);
-  const shownAmt = cmbTxn ? (cmbTxn.group_total || day.amount) : day.amount;
+  const cmbAnchor = cmbTxn ? (cmbTxn.group_anchor || [...cmbTxn.group_dates].sort().slice(-1)[0]) : null;
+  const isCmbCovered = !!cmbTxn && !cmbTxn.group_primary && cmbAnchor !== day.date;
+  const cmbAnchorLabel = cmbAnchor ? new Date(cmbAnchor + "T00:00:00").toLocaleDateString("en-IN", { day: "2-digit", month: "short" }) : "";
+  const shownAmt = cmbTxn ? (isCmbCovered ? 0 : (cmbTxn.group_total || day.amount)) : day.amount;
   return (
     <button
       data-testid={`calendar-day-${day.date}`}
@@ -73,7 +76,7 @@ const DayCell = ({ day, onClick, selected }) => {
       onClick={() => onClick(day)}
       className={`cal-cell ${isUnpaid ? "st-unpaid" : s.cls} ${isToday ? "is-today" : ""} ${selected ? "is-selected" : ""} ${
         isJoining ? "ring-1 ring-slate-300 font-medium" : ""
-      } relative flex min-h-[48px] min-w-0 flex-col overflow-hidden rounded-md p-1 text-left w375:min-h-[58px] w425:p-1.5 sm:min-h-[76px] sm:p-2 w1600:min-h-[90px]`}
+      } ${isCmbCovered ? "opacity-50 grayscale" : ""} relative flex min-h-[48px] min-w-0 flex-col overflow-hidden rounded-md p-1 text-left w375:min-h-[58px] w425:p-1.5 sm:min-h-[76px] sm:p-2 w1600:min-h-[90px]`}
     >
       <div className="flex items-center justify-between">
         <span className={`text-xs font-semibold sm:text-sm ${isToday ? "text-[var(--r39-green-text)]" : isJoining ? "text-slate-600 font-bold" : ""}`}>
@@ -88,7 +91,7 @@ const DayCell = ({ day, onClick, selected }) => {
       )}
       {cmbTxn && (
         <span className="truncate text-[9px] font-bold leading-tight text-indigo-700" data-testid={`calendar-day-combined-${day.date}`}>
-          Combined · {cmbTxn.group_dates.length}d
+          {isCmbCovered ? `Paid on ${cmbAnchorLabel}` : `Combined · ${cmbTxn.group_dates.length}d`}
         </span>
       )}
       {isJoining && (

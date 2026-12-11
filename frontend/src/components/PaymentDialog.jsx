@@ -101,7 +101,7 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
     setAction("payment");
     setEvReplacement(null);
     setIssueReason("");
-  }, [open, txn, driver, date]);
+  }, [open, txn?.id, driver?.id, date]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target ? e.target.value : e }));
 

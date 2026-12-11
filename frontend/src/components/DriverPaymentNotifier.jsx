@@ -109,7 +109,7 @@ export const DriverPaymentNotifier = () => {
     };
 
     poll();
-    const timer = setInterval(poll, 10000);
+    const timer = setInterval(() => { if (!document.hidden) poll(); }, 30000);
     return () => {
       active = false;
       clearInterval(timer);

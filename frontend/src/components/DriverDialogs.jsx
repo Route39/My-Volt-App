@@ -64,7 +64,7 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
     setShowRejoin(Boolean(driver?.rejoin_date));
     setShowRelievingDetails(Boolean(driver?.relieving_date || driver?.relieving_reason || driver?.status === "Inactive"));
     setConfirmDelete(false);
-  }, [open, driver]);
+  }, [open, driver?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const UPPER_KEYS = ["name", "driver_code", "vehicle_no"];
   const set = (k) => (e) => {
     const raw = e?.target ? e.target.value : e;
@@ -537,7 +537,7 @@ export const AdjustmentsDialog = ({ open, onOpenChange, driver, onSaved }) => {
       initKeyRef.current = driver.id;
       setF({ date: "", amount: "", reason: "" });
     }
-  }, [open, driver]);
+  }, [open, driver?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const add = async (e) => {
     e.preventDefault();
     try {

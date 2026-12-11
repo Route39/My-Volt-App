@@ -1,4 +1,5 @@
 import asyncio
+from fastapi.responses import JSONResponse
 import io
 import json
 import os
@@ -121,10 +122,22 @@ async def ensure_indexes() -> None:
 
 
 app = FastAPI()
+
+
+@app.middleware("http")
+async def _catch_all_errors(request, call_next):
+    try:
+        return await call_next(request)
+    except Exception:
+        import logging
+        logging.getLogger("myvolt").exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(status_code=500, content={"detail": "Something went wrong on the server. Please try again."})
 api = APIRouter(prefix="/api")
 P = {"_id": 0}
 USER_P = {"_id": 0, "password_hash": 0}
-JWT_SECRET = os.environ.get("JWT_SECRET", "route39-myvolt-jwt-secret-key-2026")
+JWT_SECRET = os.environ.get("JWT_SECRET", "").strip()
+if not JWT_SECRET or JWT_SECRET == "route39-myvolt-jwt-secret-key-2026":
+    raise RuntimeError("JWT_SECRET missing or insecure in backend/.env")
 JWT_ALG = "HS256"
 DEFAULT_PASSWORD = os.environ.get("DEFAULT_USER_PASSWORD", "route39@123")
 
@@ -2132,7 +2145,7 @@ async def driver_calendar(did: str, year: int = Query(ge=2000, le=2100), month: 
                                             "verified_by_name", "verified_at", "file_id", "razorpay_payment_id", "razorpay_order_id",
                                             "payment_type", "earnings", "remarks", "rejection_reason", "submitted_by",
                                             "vehicle_id", "vehicle_no", "platform_screenshots",
-                                            "group_id", "group_dates", "group_total", "group_primary"]} for t in day_txns],
+                                            "group_id", "group_dates", "group_total", "group_primary", "group_anchor"]} for t in day_txns],
         })
     await enrich_driver(drv)
     return {"driver": {k: v for k, v in drv.items() if k != "adjustments"}, "settings": settings, "days": days,
@@ -4715,8 +4728,8 @@ import requests as _requests
 from fastapi import Request as _Request
 
 DRIVER_TOKEN_DAYS = 365
-REVIEWER_PHONES = {"9999999999", "9800000275", "9845012301"}
-REVIEWER_OTP = "123456"
+REVIEWER_PHONES = {x.strip() for x in os.environ.get("REVIEWER_PHONES", "").split(",") if x.strip()}
+REVIEWER_OTP = os.environ.get("REVIEWER_OTP", "").strip()
 OTP_TTL_SECONDS = 300
 OTP_RESEND_COOLDOWN_SECONDS = 30
 
@@ -4733,7 +4746,7 @@ async def _driver_lockout(key):
 
 
 def _driver_token(drv):
-    return jwt.encode({"sub": drv.get("id"), "mobile": drv.get("mobile", ""), "role": "driver", "type": "driver_access",
+    return jwt.encode({"sub": drv.get("id"), "mobile": drv.get("mobile", ""), "role": "driver", "type": "driver_access", "tv": int(drv.get("token_version") or 0),
                        "exp": datetime.now(timezone.utc) + timedelta(days=DRIVER_TOKEN_DAYS)}, JWT_SECRET, algorithm=JWT_ALG)
 
 
@@ -4753,6 +4766,8 @@ async def _resolve_app_driver(request: _Request, allow_inactive: bool = False):
     drv = await db.drivers.find_one({"id": payload.get("sub")}, P)
     if not drv:
         raise HTTPException(401, "Driver not found")
+    if int(payload.get("tv") or 0) != int(drv.get("token_version") or 0):
+        raise HTTPException(401, "Session expired. Please log in again.")
     if drv.get("status") == "Inactive" and not allow_inactive:
         raise HTTPException(403, "Your account is inactive. Contact your field supervisor.")
     return drv
@@ -4846,7 +4861,7 @@ async def driver_login(body: DriverOTPLogin, response: Response):
         raise HTTPException(403, "Your account is inactive. Contact your field supervisor.")
 
     otp_in = (body.otp or "").strip()
-    is_valid = (mob in REVIEWER_PHONES and _secrets.compare_digest(otp_in, REVIEWER_OTP))
+    is_valid = bool(REVIEWER_OTP) and mob in REVIEWER_PHONES and _secrets.compare_digest(otp_in, REVIEWER_OTP)
     if not is_valid:
         rec = await db.otp_codes.find_one({"mobile": mob}, P)
         if rec:
@@ -4874,7 +4889,12 @@ async def driver_login(body: DriverOTPLogin, response: Response):
 
 
 @api.post("/driver/auth/logout")
-async def driver_logout(response: Response):
+async def driver_logout(request: _Request, response: Response):
+    try:
+        drv = await _resolve_app_driver(request, allow_inactive=True)
+        await db.drivers.update_one({"id": drv["id"]}, {"$inc": {"token_version": 1}})
+    except HTTPException:
+        pass
     response.delete_cookie("driver_access_token", path="/")
     return {"ok": True}
 
@@ -5222,6 +5242,10 @@ async def driver_me(drv=Depends(current_app_driver_allow_inactive)):
             "relieving_date": drv.get("relieving_date"), "relieving_reason": drv.get("relieving_reason"),
             "rejoin_date": drv.get("rejoin_date"),
             "paid_leaves": drv.get("paid_leaves", []),
+            "leaves_taken_this_month": sum(1 for k, v in (drv.get("day_statuses") or {}).items() if k.startswith(today_str[:7]) and (v or {}).get("type") == "week_off"),
+            "leave_quota": 3,
+            "employment_type": drv.get("employment_type"),
+            "account_deletion_request": {"requested_at": drv.get("deletion_requested_at")} if drv.get("account_deletion_requested") else None,
         },
         "rental": _driver_rental(drv), "account": await _driver_account(drv), "deposit": None,
         "free_rent": free_rent_info,
@@ -7272,7 +7296,10 @@ async def driver_week_off(month: Optional[str] = None, drv=Depends(current_app_d
                 continue
         clean.append(r)
     reqs = clean
+    acct = await _driver_account(full)
+    rent_pending = any(d < today_iso for d in (acct.get("unpaid_dates") or []))
     return {
+        "rent_pending": rent_pending,
         "today": today_iso, "month": month, "months_allowed": [cur, nxt], "max_days": 3, "taken_dates": taken, "cancellable_dates": cancellable,
         "today_trip_started": today_trip_started, "today_rent_paid": today_rent_paid,
         "leave_dates": sorted(x for x in (drv.get("paid_leaves") or []) if x.startswith(month)),
@@ -7301,6 +7328,9 @@ async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
             raise HTTPException(400, "Past dates are not allowed")
     full = await db.drivers.find_one({"id": drv["id"]}, P) or drv
     day_statuses = full.get("day_statuses") or {}
+    acct = await _driver_account(full)
+    if any(d < today_iso for d in (acct.get("unpaid_dates") or [])):
+        raise HTTPException(400, "Please pay your pending rent first, then apply for week-off.")
     new_dates = []
     for mon in sorted({d[:7] for d in dates}):
         used = {k for k, v in day_statuses.items() if k.startswith(mon) and v.get("type") == "week_off"}
@@ -8008,6 +8038,7 @@ class _CombinedTxnIn(BaseModel):
     remarks: str = ""
     file_id: Optional[str] = None
     vehicle_id: Optional[str] = None
+    anchor_date: Optional[str] = None
 
 
 @api.post("/transactions/combined")
@@ -8056,8 +8087,9 @@ async def create_combined_txn(body: _CombinedTxnIn, user=Depends(require("staff"
     remarks = f"{body.remarks.strip()} · {note}" if body.remarks.strip() else note
     ts_now = now_iso()
     rows = []
+    primary_date = body.anchor_date if body.anchor_date in dates else dates[-1]
     for idx, (d, amt) in enumerate(zip(dates, amounts)):
-        is_primary = idx == (n - 1)
+        is_primary = d == primary_date
         tid = f"TXN-{uuid.uuid4().hex[:6].upper()}"
         while await db.transactions.find_one({"id": tid}) or any(r["id"] == tid for r in rows):
             tid = f"TXN-{uuid.uuid4().hex[:6].upper()}"
@@ -8072,10 +8104,10 @@ async def create_combined_txn(body: _CombinedTxnIn, user=Depends(require("staff"
             "submitted_by": user["id"], "submitted_by_name": user["name"], "submitted_at": ts_now,
             "verified_by": None, "verified_by_name": None, "verified_at": None, "rejection_reason": None,
             "rejection_history": [], "corrections": [], "version": 1,
-            "group_id": gid, "group_dates": dates, "group_total": body.amount,
+            "group_id": gid, "group_dates": dates, "group_total": body.amount, "group_anchor": primary_date,
         })
     # Insert primary (last date holding utr_key) first so any DuplicateKeyError aborts cleanly before siblings
-    ordered_insert = [rows[-1]] + rows[:-1]
+    ordered_insert = sorted(rows, key=lambda r: 0 if r["group_primary"] else 1)
     try:
         for txn in ordered_insert:
             await db.transactions.insert_one(txn)
@@ -8104,6 +8136,15 @@ async def no_cache_api_middleware(request: Request, call_next):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
     return response
+
+
+@app.middleware("http")
+async def catch_unhandled_errors(request: Request, call_next):
+    try:
+        return await call_next(request)
+    except Exception:
+        logging.exception("Unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(status_code=500, content={"detail": "Server error. Please try again."})
 
 
 app.add_middleware(

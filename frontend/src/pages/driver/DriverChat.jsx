@@ -332,14 +332,14 @@ export default function DriverChat({ lift }) {
 
   useEffect(() => {
     loadUnread();
-    const t = setInterval(() => { if (!document.hidden && !open) loadUnread(); }, 20000);
+    const t = setInterval(() => { if (!document.hidden && !open) loadUnread(); }, 60000);
     return () => clearInterval(t);
   }, [open, loadUnread]);
 
   useEffect(() => {
     if (!open || view !== "list") return;
     loadList();
-    const t = setInterval(() => { if (!document.hidden) loadList(); }, 10000);
+    const t = setInterval(() => { if (!document.hidden) loadList(); }, 20000);
     return () => clearInterval(t);
   }, [open, view, loadList]);
 
