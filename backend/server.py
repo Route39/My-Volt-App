@@ -2169,10 +2169,12 @@ async def mark_driver_day_status(did: str, body: DayStatusIn, user=Depends(requi
         "marked_by_name": user["name"],
         "marked_at": now_iso(),
     }
-    if no_ride:
-        await db.drivers.update_one({"id": did}, {"$set": {f"day_statuses.{body.date}": entry}, "$addToSet": {"rent_free_dates": body.date}})
+    if no_ride and body.type == "week_off":
+        await db.drivers.update_one({"id": did}, {"$set": {f"day_statuses.{body.date}": entry}, "$addToSet": {"rent_free_dates": body.date, "week_off_dates": body.date}})
+    elif no_ride:
+        await db.drivers.update_one({"id": did}, {"$set": {f"day_statuses.{body.date}": entry}, "$addToSet": {"rent_free_dates": body.date}, "$pull": {"week_off_dates": body.date}})
     else:
-        await db.drivers.update_one({"id": did}, {"$set": {f"day_statuses.{body.date}": entry}, "$pull": {"rent_free_dates": body.date}})
+        await db.drivers.update_one({"id": did}, {"$set": {f"day_statuses.{body.date}": entry}, "$pull": {"rent_free_dates": body.date, "week_off_dates": body.date}})
 
     await audit(user, f"Calendar day marked ({body.type})", "driver", did, None, f"{body.date} · {reason_text}", did)
     updated_statuses = {**day_statuses, body.date: entry}
@@ -2191,14 +2193,7 @@ async def delete_driver_day_status(did: str, ds: str, user=Depends(require("staf
     existing = (drv.get("day_statuses") or {}).get(ds)
     if not existing:
         raise HTTPException(404, "No status marked for this date")
-    upd = {"$unset": {f"day_statuses.{ds}": ""}}
-    pulls = {}
-    if existing.get("no_ride"):
-        pulls["rent_free_dates"] = ds
-    if existing.get("type") == "week_off":
-        pulls["week_off_dates"] = ds
-    if pulls:
-        upd["$pull"] = pulls
+    upd = {"$unset": {f"day_statuses.{ds}": ""}, "$pull": {"rent_free_dates": ds, "week_off_dates": ds}}
     await db.drivers.update_one({"id": drv["id"]}, upd)
     if existing.get("type") == "week_off":
         await db.week_off_requests.update_many({"driver_id": drv["id"], "dates": ds}, {"$pull": {"dates": ds}})
@@ -2981,7 +2976,7 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
                 "version": 1,
             }
             if is_legacy:
-                await db.drivers.update_one({"id": drv.get("id")}, {"$unset": {f"day_statuses.{ds}": ""}, "$pull": {"rent_free_dates": ds}})
+                await db.drivers.update_one({"id": drv.get("id")}, {"$unset": {f"day_statuses.{ds}": ""}, "$pull": {"rent_free_dates": ds, "week_off_dates": ds}})
             while await db.transactions.find_one({"id": txn["id"]}):
                 txn["id"] = f"TXN-{uuid.uuid4().hex[:6].upper()}"
             try:
@@ -3011,7 +3006,7 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
                     "marked_by_name": user["name"],
                     "marked_at": ts_now,
                 }
-                await db.drivers.update_one({"id": drv.get("id")}, {"$set": {f"day_statuses.{ds}": entry}, "$pull": {"rent_free_dates": ds}})
+                await db.drivers.update_one({"id": drv.get("id")}, {"$set": {f"day_statuses.{ds}": entry}, "$pull": {"rent_free_dates": ds, "week_off_dates": ds}})
                 ev_issues_marked += 1
         else:
             if is_legacy:
@@ -3027,10 +3022,16 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
                 "marked_by_name": user["name"],
                 "marked_at": now_iso(),
             }
-            await db.drivers.update_one(
-                {"id": drv.get("id")},
-                {"$set": {f"day_statuses.{ds}": entry}, "$addToSet": {"rent_free_dates": ds}},
-            )
+            if st_type == "week_off":
+                await db.drivers.update_one(
+                    {"id": drv.get("id")},
+                    {"$set": {f"day_statuses.{ds}": entry}, "$addToSet": {"rent_free_dates": ds, "week_off_dates": ds}},
+                )
+            else:
+                await db.drivers.update_one(
+                    {"id": drv.get("id")},
+                    {"$set": {f"day_statuses.{ds}": entry}, "$addToSet": {"rent_free_dates": ds}, "$pull": {"week_off_dates": ds}},
+                )
             await audit(user, f"Calendar day marked ({st_type}, Excel)", "driver", drv.get("id"), None, f"{ds} · {r['remarks']}", drv.get("id"))
             if st_type == "week_off":
                 week_offs_marked += 1
@@ -3269,7 +3270,7 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
     ds_info = (drv.get("day_statuses") or {}).get(body.payment_date)
     if ds_info and ds_info.get("no_ride") and not is_vi:
         if is_legacy:
-            await db.drivers.update_one({"id": drv.get("id")}, {"$unset": {f"day_statuses.{body.payment_date}": ""}, "$pull": {"rent_free_dates": body.payment_date}})
+            await db.drivers.update_one({"id": drv.get("id")}, {"$unset": {f"day_statuses.{body.payment_date}": ""}, "$pull": {"rent_free_dates": body.payment_date, "week_off_dates": body.payment_date}})
         else:
             raise HTTPException(400, f"This date is marked as {ds_info.get('type')} (No Ride). Remove that day status first before recording a payment.")
     existing = await rent_txns.find({"driver_id": drv.get("id"), "payment_date": body.payment_date}, P).to_list(50)
@@ -3605,7 +3606,7 @@ async def apply_edit(t, body: TxnEdit, user, label):
         ds_info = (drv.get("day_statuses") or {}).get(body.payment_date)
         if ds_info and ds_info.get("no_ride"):
             if is_legacy:
-                await db.drivers.update_one({"id": drv.get("id")}, {"$unset": {f"day_statuses.{body.payment_date}": ""}, "$pull": {"rent_free_dates": body.payment_date}})
+                await db.drivers.update_one({"id": drv.get("id")}, {"$unset": {f"day_statuses.{body.payment_date}": ""}, "$pull": {"rent_free_dates": body.payment_date, "week_off_dates": body.payment_date}})
             else:
                 raise HTTPException(400, f"Target date is marked as {ds_info.get('type')} (No Ride). Remove that day status first.")
         if not t.get("is_split") and not settings["allow_multiple_per_date"]:
@@ -5475,9 +5476,7 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
                         p_start = max(p_start, date.fromisoformat(launch_str))
                     except ValueError:
                         pass
-                    free_set = set(drv.get("rent_free_dates") or [])
-                    if joining_is_free_day(drv) and join_str:
-                        free_set.add(join_str)
+                    free_set = _driver_free_dates(drv)
                     prior_txns = await rent_txns.find(
                         {"driver_id": drv["id"], "status": {"$ne": "rejected"}},
                         {"_id": 0, "payment_date": 1},
@@ -7299,68 +7298,30 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
         elif is_relieved and not active and not rejected:
             status = "inactive"
             status_label = "Inactive (Relieved)"
-        elif is_global_free or (ds in free) or is_week_off or is_adj_waived:
-            status = "rent_free"
-            status_label = "Week-off (No Need to Pay)" if is_week_off else ("No Rent (Waived)" if (is_adj_waived and not is_global_free and ds not in free) else "No Rent (Free Day)")
         elif any(t["status"] == "pending" for t in active):
             status = "pending"
             status_label = "Pending Verification"
-        elif pt == "salary":
-            if approved > 0:
-                status = "paid"
-                status_label = "Collection Paid"
-            elif not active and rejected:
-                status = "rejected"
-                status_label = "Payment Rejected"
-            elif is_pre_launch_past:
-                status = "pre_launch"
-                status_label = "Before App Launch"
-            elif ds == today.isoformat():
-                status = "due"
-                status_label = "Today's Collection Due"
-            elif ds < today.isoformat():
-                status = "due"
-                status_label = "Collection Due"
-            else:
-                status = "upcoming"
-                status_label = "Upcoming"
-        elif pt == "commission":
-            if approved > 0:
-                status = "paid"
-                status_label = "Commission Paid"
-            elif not active and rejected:
-                status = "rejected"
-                status_label = "Payment Rejected"
-            elif is_pre_launch_past:
-                status = "pre_launch"
-                status_label = "Before App Launch"
-            elif ds == today.isoformat():
-                status = "due"
-                status_label = "Today's Commission Due"
-            elif ds < today.isoformat():
-                status = "due"
-                status_label = "Commission Due"
-            else:
-                status = "upcoming"
-                status_label = "Upcoming"
-        elif approved >= day_due and day_due > 0:
+        elif (pt in ("salary", "commission") and approved > 0) or (pt == "rent" and approved > 0 and (approved >= day_due or day_due <= 0)):
             status = "paid"
-            status_label = "Rent Paid"
-        elif approved > 0:
+            status_label = "Collection Paid" if pt == "salary" else ("Commission Paid" if pt == "commission" else "Rent Paid")
+        elif pt == "rent" and approved > 0:
             status = "partial"
             status_label = "Partial Paid"
+        elif is_global_free or (ds in free) or is_week_off or is_adj_waived:
+            status = "rent_free"
+            status_label = "Week-off (No Need to Pay)" if is_week_off else ("No Rent (Waived)" if (is_adj_waived and not is_global_free and ds not in free) else "No Rent (Free Day)")
         elif not active and rejected:
             status = "rejected"
             status_label = "Payment Rejected"
         elif is_pre_launch_past:
             status = "pre_launch"
             status_label = "Before App Launch"
-        elif ds < today.isoformat():
-            status = "due"
-            status_label = "Rent Due"
         elif ds == today.isoformat():
             status = "due"
-            status_label = "Today's Rent Due"
+            status_label = "Today's Collection Due" if pt == "salary" else ("Today's Commission Due" if pt == "commission" else "Today's Rent Due")
+        elif ds < today.isoformat():
+            status = "due"
+            status_label = "Collection Due" if pt == "salary" else ("Commission Due" if pt == "commission" else "Rent Due")
         else:
             status = "upcoming"
             status_label = "Upcoming"
@@ -7402,8 +7363,8 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             "status_label": status_label,
             "payment_type": pt,
             "commission_pct": float(drv.get("commission_pct") or 50.0) if pt == "commission" else None,
-            "is_free": is_before_joining or is_joining_free or is_relieved or is_global_free or is_pre_launch_past or (ds in free) or is_week_off or is_adj_waived,
-            "is_week_off": is_week_off,
+            "is_free": (False if status in ("paid", "verified", "pending", "partial") else (is_before_joining or is_joining_free or is_relieved or is_global_free or is_pre_launch_past or (ds in free) or is_week_off or is_adj_waived)),
+            "is_week_off": (False if status in ("paid", "verified", "pending", "partial") else is_week_off),
             "is_paid": bool(is_paid_day),
             "is_tomorrow": (ds == tomorrow_str),
             "amount": sum(t["amount"] for t in active) if active else 0,

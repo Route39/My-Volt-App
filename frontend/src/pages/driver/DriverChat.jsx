@@ -400,8 +400,8 @@ export default function DriverChat({ lift }) {
   return (
     <>
       <button onClick={() => { setView("list"); setOpen(true); }} aria-label="My tickets" data-testid="driver-chat-fab"
-        className={`absolute right-4 z-40 w-14 h-14 rounded-full bg-red-600 hover:bg-red-700 text-white shadow-lg shadow-red-600/40 flex items-center justify-center active:scale-95 transition ${lift ? "bottom-[150px]" : "bottom-20"}`}>
-        <MessageCircle className="w-6 h-6" />
+        className={`absolute right-4 z-40 rounded-full bg-red-600 hover:bg-red-700 text-white shadow-lg shadow-red-600/40 flex items-center justify-center active:scale-95 transition ${lift ? "top-4 w-11 h-11" : "bottom-20 w-14 h-14"}`}>
+        <MessageCircle className={lift ? "w-5 h-5" : "w-6 h-6"} />
         {unread > 0 && (
           <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-amber-400 text-slate-900 text-[11px] font-bold flex items-center justify-center ring-2 ring-white">
             {unread > 99 ? "99+" : unread}

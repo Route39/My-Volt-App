@@ -133,7 +133,7 @@ def _day_status_snapshot(drv: dict, ds: str, d_obj: date, day_txns: list[dict], 
     active = [t for t in day_txns if t.get("status") != "rejected"]
     approved = sum(float(t.get("amount") or 0) for t in active if t.get("status") == "approved")
     ds_info = (drv.get("day_statuses") or {}).get(ds)
-    free = set(drv.get("rent_free_dates") or [])
+    free = set(drv.get("rent_free_dates") or []) | set(drv.get("week_off_dates") or [])
 
     if is_joining:
         status_label = "Joined (No Rent)" if not active else ("Verified" if approved else "Pending Verification")

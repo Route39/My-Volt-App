@@ -7,6 +7,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState(null);
+  const scrollerRef = useRef(null);
   const selectedDateRef = useRef(null);
   const onSelectDayRef = useRef(onSelectDay);
   onSelectDayRef.current = onSelectDay;
@@ -145,14 +146,37 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
   const dueDaysCount = days.filter(isDayDue).length;
   const rejectedDaysCount = days.filter((d) => d.status === "rejected").length;
 
-  const filteredDays = days.filter((d) => {
-    if (statusFilter === "all") return true;
-    if (statusFilter === "week_off") return isDayWeekOff(d);
-    if (statusFilter === "paid") return isDayPaid(d);
-    if (statusFilter === "due") return isDayDue(d);
-    if (statusFilter === "rejected") return d.status === "rejected";
+  const matchesFilter = (d, filter = statusFilter) => {
+    if (filter === "all") return true;
+    if (filter === "week_off") return isDayWeekOff(d);
+    if (filter === "paid") return isDayPaid(d);
+    if (filter === "due") return isDayDue(d);
+    if (filter === "rejected") return d.status === "rejected";
     return true;
-  });
+  };
+
+  const handleFilterChange = (nextFilter) => {
+    setStatusFilter(nextFilter);
+    if (nextFilter === "all") return;
+    if (selectedDay && matchesFilter(selectedDay, nextFilter)) return;
+    const todayIso = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    const matching = days.filter((d) => matchesFilter(d, nextFilter));
+    if (!matching.length) return;
+    const target =
+      matching.find((d) => d.date === todayIso) ||
+      (nextFilter === "paid" ? matching[matching.length - 1] : matching[0]);
+    if (target) selectDay(target);
+  };
+
+  useEffect(() => {
+    if (loading || viewMode !== "filter" || !selectedDay?.date) return;
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const chip = scroller.querySelector(`[data-testid="date-chip-${selectedDay.date}"]`);
+    if (!chip) return;
+    const targetLeft = chip.offsetLeft - (scroller.clientWidth - chip.offsetWidth) / 2;
+    scroller.scrollTo({ left: Math.max(0, targetLeft), behavior: "smooth" });
+  }, [selectedDay?.date, statusFilter, viewMode, loading]);
 
   return (
     <div className="rounded-3xl bg-white border border-slate-100 p-4 shadow-sm space-y-3.5" data-testid="driver-calendar-card">
@@ -194,7 +218,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
       {/* Filter Tabs / Pills */}
       <div className="flex flex-wrap items-center gap-1.5 text-xs" data-testid="cal-filter-tabs">
         <button
-          onClick={() => setStatusFilter("all")}
+          onClick={() => handleFilterChange("all")}
           className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition-colors flex items-center gap-1 ${
             statusFilter === "all" ? "bg-slate-900 text-white shadow-sm" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
           }`}
@@ -203,7 +227,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
           All ({days.length})
         </button>
         <button
-          onClick={() => setStatusFilter("week_off")}
+          onClick={() => handleFilterChange("week_off")}
           className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition-colors flex items-center gap-1.5 ${
             statusFilter === "week_off"
               ? "bg-purple-700 text-white shadow-sm"
@@ -214,7 +238,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
           <Calendar className="w-3.5 h-3.5" /> Week-off ({weekOffDaysCount})
         </button>
         <button
-          onClick={() => setStatusFilter("paid")}
+          onClick={() => handleFilterChange("paid")}
           className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition-colors flex items-center gap-1 ${
             statusFilter === "paid"
               ? "bg-emerald-600 text-white shadow-sm"
@@ -225,7 +249,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
           Paid ({paidDaysCount})
         </button>
         <button
-          onClick={() => setStatusFilter("due")}
+          onClick={() => handleFilterChange("due")}
           className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition-colors flex items-center gap-1 ${
             statusFilter === "due"
               ? "bg-rose-600 text-white shadow-sm"
@@ -237,7 +261,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
         </button>
         {rejectedDaysCount > 0 && (
           <button
-            onClick={() => setStatusFilter("rejected")}
+            onClick={() => handleFilterChange("rejected")}
             className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition-colors flex items-center gap-1 ${
               statusFilter === "rejected"
                 ? "bg-red-700 text-white shadow-sm"
@@ -257,9 +281,11 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
       ) : viewMode === "filter" ? (
         /* Filter-like Horizontal Date List View */
         <div className="space-y-3" data-testid="cal-filter-view">
-          <div className="flex gap-2 overflow-x-auto pb-2 pt-1 no-scrollbar" data-testid="date-chips-scroller">
-            {filteredDays.map((d) => {
+          <div ref={scrollerRef} className="flex gap-2 overflow-x-auto pb-2 pt-1 pr-4 no-scrollbar" data-testid="date-chips-scroller">
+            {days.map((d) => {
               const isSel = selectedDay?.date === d.date;
+              const isMatch = matchesFilter(d);
+              const isDimmed = statusFilter !== "all" && !isMatch && !isSel;
               const isPreLaunch = d.status === "pre_launch" || d.status === "before_joining";
               const isInactive = d.status === "inactive";
               const isWeekOff = !isPreLaunch && !isInactive && isDayWeekOff(d);
@@ -273,7 +299,10 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
                   key={d.date}
                   onClick={() => selectDay(d)}
                   data-testid={`date-chip-${d.date}`}
+                  data-filter-match={isMatch ? "true" : "false"}
                   className={`shrink-0 w-14 py-2 px-1 rounded-2xl flex flex-col items-center justify-between text-center transition-all ${
+                    isDimmed ? "opacity-50" : "opacity-100"
+                  } ${
                     isSel
                       ? isPaid
                         ? "bg-emerald-600 text-white ring-2 ring-emerald-700 shadow-md scale-105"

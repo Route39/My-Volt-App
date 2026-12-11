@@ -473,7 +473,7 @@ export default function DriverHome() {
         );
       })()}
 
-      <div>
+      <div className="pr-14">
         <p className="text-slate-500 text-sm">{greeting()},</p>
         <h1 className="text-2xl font-extrabold text-slate-900">{driver.name} 👋</h1>
       </div>
