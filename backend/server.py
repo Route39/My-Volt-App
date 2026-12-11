@@ -598,6 +598,23 @@ async def update_user(uid: str, body: UserIn, user=Depends(require("admin"))):
     return await db.users.find_one({"id": uid}, USER_P)
 
 
+@api.delete("/users/{uid}")
+async def delete_user(uid: str, user=Depends(require("admin"))):
+    if uid == user["id"]:
+        raise HTTPException(400, "You cannot delete your own admin account")
+    target = await db.users.find_one({"id": uid}, USER_P)
+    if not target:
+        raise HTTPException(404, "User not found")
+    if target.get("role") == "admin" and target.get("active", True):
+        other_admins = await db.users.count_documents({"id": {"$ne": uid}, "role": "admin", "active": True})
+        if other_admins == 0:
+            raise HTTPException(400, "Cannot delete the last active admin user")
+    await db.users.delete_one({"id": uid})
+    await db.user_state.delete_many({"user_id": uid})
+    await audit(user, "User deleted", "user", uid, f"{target.get('name')} · {target.get('mobile')} ({target.get('role')})", None)
+    return {"ok": True, "id": uid}
+
+
 @api.get("/settings")
 async def read_settings(user=Depends(current_user)):
     return await get_settings()
@@ -4100,11 +4117,24 @@ async def build_report(kind, report_date, driver_id, date_from, date_to, city=""
         if cq:
             dq["city"] = cq
         drivers = await db.drivers.find(dq, P).sort("name", 1).to_list(20000)
-        pend_by = {}
-        for t in await rent_txns.find({"status": "pending"}, {"_id": 0, "driver_id": 1, "amount": 1}).to_list(50000):
-            e = pend_by.setdefault(t["driver_id"], [0, 0.0])
-            e[0] += 1
-            e[1] += float(t.get("amount") or 0)
+        settings = await get_settings()
+        today_d = today_ist()
+        today_s = today_d.isoformat()
+        pend_by: dict[str, list] = {}
+        txns_by_drv: dict[str, list[dict]] = {}
+        drv_ids_list = [d["id"] for d in drivers if d.get("id")]
+        if drv_ids_list:
+            async for t in rent_txns.find(
+                {"driver_id": {"$in": drv_ids_list}, "payment_date": {"$lte": today_s}},
+                {"_id": 0, "driver_id": 1, "payment_date": 1, "amount": 1, "status": 1},
+            ):
+                did_t = t["driver_id"]
+                if t.get("status") != "rejected":
+                    txns_by_drv.setdefault(did_t, []).append(t)
+                if t.get("status") == "pending":
+                    e = pend_by.setdefault(did_t, [0, 0.0])
+                    e[0] += 1
+                    e[1] += float(t.get("amount") or 0)
         now_dt = datetime.now(IST)
         rows, n_login, n_active, n_never, n_due = [], 0, 0, 0, 0
         for d in drivers:
@@ -4127,12 +4157,9 @@ async def build_report(kind, report_date, driver_id, date_from, date_to, city=""
                     activity = "Low activity (3-7 days)"
                 else:
                     activity = "Inactive (7+ days)"
-            try:
-                acct = await _driver_account(d)
-            except Exception:
-                acct = {}
-            due_amt = float(acct.get("rent_due") or 0)
-            due_dates = acct.get("unpaid_dates") or []
+            bal = _compute_driver_balance(d, txns_by_drv.get(d["id"], []), settings, today_d)
+            due_amt = float(bal.get("app_rent_due") or 0)
+            due_dates = bal.get("app_unpaid_dates") or []
             if due_amt > 0:
                 n_due += 1
             pv = pend_by.get(d["id"], [0, 0.0])
@@ -4142,7 +4169,7 @@ async def build_report(kind, report_date, driver_id, date_from, date_to, city=""
                    "Yes" if last_dt else "No", last_dt.strftime("%d %b %Y %H:%M") if last_dt else "—",
                    days if days is not None else "—", activity,
                    d.get("app_kyc_status") or d.get("kyc_status") or "—",
-                   due_amt, ", ".join(due_dates) if due_dates else "—", pv[0], pv[1]]
+                   due_amt, ", ".join(due_dates) if due_dates else "—", pv[0], round(pv[1], 2)]
             if kind == "pending_drivers" and due_amt <= 0 and pv[0] == 0:
                 continue
             rows.append(row)
@@ -4355,6 +4382,45 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
     collection_pct = round((rental_ver_applied / exp) * 100.0, 1) if exp > 0 else 0.0
 
     pend_statuses = ("unpaid", "partial", "pending", "rejected")
+    pending_amount = round(sum(r["submitted"] for r in kpi_rows if r["status"] == "pending"), 2)
+    rental_pending_amount = round(sum(r["submitted"] for r in rental_el if r["status"] == "pending"), 2)
+    unpaid_amount = round(sum(r["outstanding"] for r in rental_el if r["status"] in ("unpaid", "partial", "rejected")), 2)
+
+    city_bk = {}
+    for r in kpi_rows:
+        cn = normalize_city_name(r.get("city") or "Other")
+        ce = city_bk.setdefault(cn, {
+            "city": cn, "total": 0, "active": 0, "inactive": 0, "payable": 0, "non_payable": 0,
+            "paid": 0, "partial": 0, "pending": 0, "unpaid": 0, "rejected": 0,
+            "expected": 0.0, "verified": 0.0, "pending_amount": 0.0, "unpaid_amount": 0.0, "outstanding": 0.0,
+        })
+        ce["total"] += 1
+        if r["status"] == "inactive":
+            ce["inactive"] += 1
+            continue
+        ce["active"] += 1
+        if r["eligible"]:
+            ce["payable"] += 1
+            if r["status"] == "verified":
+                ce["paid"] += 1
+            elif r["status"] == "partial":
+                ce["partial"] += 1
+            elif r["status"] == "pending":
+                ce["pending"] += 1
+                ce["pending_amount"] = round(ce["pending_amount"] + r["submitted"], 2)
+            elif r["status"] == "rejected":
+                ce["rejected"] += 1
+            else:
+                ce["unpaid"] += 1
+            if r["payment_type"] == "rent":
+                ce["expected"] = round(ce["expected"] + r["expected"], 2)
+                ce["verified"] = round(ce["verified"] + min(r["verified"], r["expected"]), 2)
+                ce["outstanding"] = round(ce["outstanding"] + r["outstanding"], 2)
+                if r["status"] in ("unpaid", "partial", "rejected"):
+                    ce["unpaid_amount"] = round(ce["unpaid_amount"] + r["outstanding"], 2)
+        else:
+            ce["non_payable"] += 1
+    by_city_board = sorted(city_bk.values(), key=lambda x: x["city"])
 
     kpis = {
         "total_drivers": len(kpi_rows),
@@ -4396,6 +4462,9 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
         "verified": rental_ver_applied,
         "verified_all": ver_all,
         "other_verified": other_ver,
+        "pending_amount": pending_amount,
+        "rental_pending_amount": rental_pending_amount,
+        "unpaid_amount": unpaid_amount,
         "collection_pct": collection_pct,
         "submitted": round(sum(r["submitted"] for r in kpi_rows), 2),
         "outstanding": outstanding,
@@ -4411,6 +4480,7 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
         "salary_total": len(sal_all),
         "salary_paid": sum(1 for r in sal_all if r["status"] == "verified"),
         "salary_pending": sum(1 for r in kpi_rows if r["payment_type"] == "salary" and r["eligible"] and r["status"] in pend_statuses) if (staff_id and staff_id != "all") else sum(1 for r in sal_all if r["eligible"] and r["status"] in pend_statuses),
+        "by_city": by_city_board,
     }
     rows = kpi_rows
     if status and status != "all":
@@ -4424,6 +4494,8 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
             rows = [r for r in rows if r["status"] != "inactive"]
         elif status == "pending_all":
             rows = [r for r in rows if r["status"] in pend_statuses]
+        elif status == "outstanding_rental":
+            rows = [r for r in rows if r["payment_type"] == "rent" and r["eligible"] and r["status"] in pend_statuses]
         else:
             rows = [r for r in rows if r["status"] == status]
     if sort in {k for k, _ in BOARD_COLS}:
@@ -4461,7 +4533,8 @@ async def overview_fleet(date: Optional[str] = None, start: Optional[str] = None
     if (d1 - d0).days > 92:
         raise HTTPException(400, "Date range too long (max 93 days)")
     day = d0.isoformat()
-    drivers = await db.drivers.find({"status": "Active"}, P).to_list(20000)
+    all_drivers = await db.drivers.find({}, P).to_list(20000)
+    active_drivers = [d for d in all_drivers if d.get("status") == "Active"]
     vehicles = await db.vehicles.find({}, {"_id": 0, "vehicle_id": 1, "city": 1, "rental_status": 1, "status": 1}).to_list(20000)
     settings = await get_settings()
     by_drv = {}
@@ -4469,13 +4542,14 @@ async def overview_fleet(date: Optional[str] = None, start: Optional[str] = None
         did = t.get("driver_id")
         if did:
             by_drv.setdefault((did, t.get("payment_date")), []).append(t)
-    assigned = {d["current_vehicle_id"] for d in drivers if d.get("current_vehicle_id")}
+    assigned = {d["current_vehicle_id"] for d in active_drivers if d.get("current_vehicle_id")}
     cities = {}
     def C(n):
         n = normalize_city_name(n)
         return cities.setdefault(n, {"city": n, "vehicles": 0, "rented": 0, "available": 0, "drivers": 0, "paid": 0,
-            "pending": 0, "unpaid": 0, "drivers_without_vehicle": 0, "vehicles_without_driver": 0,
-            "expected": 0.0, "verified": 0.0, "outstanding": 0.0})
+            "pending": 0, "unpaid": 0, "partial": 0, "rejected": 0, "payable": 0,
+            "drivers_without_vehicle": 0, "vehicles_without_driver": 0,
+            "expected": 0.0, "verified": 0.0, "pending_amount": 0.0, "unpaid_amount": 0.0, "outstanding": 0.0})
     for v in vehicles:
         c = C(v.get("city")); c["vehicles"] += 1
         on = v["vehicle_id"] in assigned or v.get("rental_status") == "rented"
@@ -4484,26 +4558,37 @@ async def overview_fleet(date: Optional[str] = None, start: Optional[str] = None
         elif v.get("status", "Active") == "Active":
             c["available"] += 1
         if v["vehicle_id"] not in assigned: c["vehicles_without_driver"] += 1
-    for d in drivers:
-        c = C(d.get("city")); c["drivers"] += 1
-        if not d.get("current_vehicle_id"): c["drivers_without_vehicle"] += 1
+    for d in all_drivers:
+        c = C(d.get("city"))
+        if d.get("status") == "Active":
+            c["drivers"] += 1
+            if not d.get("current_vehicle_id"): c["drivers_without_vehicle"] += 1
         dd = d0
         while dd <= d1:
             r = day_row(d, by_drv.get((d["id"], dd.isoformat()), []), dd, settings)
             if r["eligible"]:
+                c["payable"] += 1
                 if r["status"] == "verified":
                     c["paid"] += 1
                 elif r["status"] == "pending":
                     c["pending"] += 1
-                elif r["status"] in ("unpaid", "partial", "rejected"):
+                    c["pending_amount"] = round(c["pending_amount"] + r["submitted"], 2)
+                elif r["status"] == "partial":
+                    c["partial"] += 1
+                elif r["status"] == "rejected":
+                    c["rejected"] += 1
+                elif r["status"] == "unpaid":
                     c["unpaid"] += 1
                 c["expected"] = round(c["expected"] + r["expected"], 2)
                 if r["payment_type"] == "rent":
                     c["verified"] = round(c["verified"] + min(r["verified"], r["expected"]), 2)
                     c["outstanding"] = round(c["outstanding"] + r["outstanding"], 2)
+                    if r["status"] in ("unpaid", "partial", "rejected"):
+                        c["unpaid_amount"] = round(c["unpaid_amount"] + r["outstanding"], 2)
             dd += timedelta(days=1)
     rows = sorted(cities.values(), key=lambda x: x["city"])
-    tot = {k: round(sum(r[k] for r in rows), 2) if k in ("expected", "verified", "outstanding") else sum(r[k] for r in rows)
+    float_keys = ("expected", "verified", "pending_amount", "unpaid_amount", "outstanding")
+    tot = {k: round(sum(r[k] for r in rows), 2) if k in float_keys else sum(r[k] for r in rows)
            for k in rows[0] if k != "city"} if rows else {}
     return {"date": day, "start": d0.isoformat(), "end": d1.isoformat(), "days": (d1 - d0).days + 1, "totals": tot, "cities": rows}
 
@@ -4517,8 +4602,9 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
                 "rent_start_date": 1, "handover_date": 1, "joining_date": 1, "relieving_date": 1, "rejoin_date": 1,
                 "inactive_periods": 1, "rent_free_dates": 1, "week_off_dates": 1, "day_statuses": 1,
                 "adjustments": 1, "day_expected": 1, "current_vehicle_id": 1}
-    drivers = await db.drivers.find({"status": "Active"}, DRV_PROJ).to_list(20000)
-    total_drivers = await db.drivers.count_documents({})
+    all_drivers = await db.drivers.find({}, DRV_PROJ).to_list(20000)
+    drivers = [d for d in all_drivers if d.get("status") == "Active"]
+    total_drivers = len(all_drivers)
     settings = await get_settings()
     txns = await rent_txns.find({"payment_date": {"$gte": first, "$lte": today.isoformat()}},
                                       {"_id": 0, "driver_id": 1, "city": 1, "payment_date": 1, "amount": 1, "status": 1}).to_list(200000)
@@ -4530,7 +4616,7 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
     for i in range(days):
         dd = start + timedelta(days=i)
         ts = by.get(dd.isoformat(), [])
-        series.append({"date": dd.isoformat(), "expected": round(sum(expected_between(x, dd, dd, settings) for x in drivers), 2),
+        series.append({"date": dd.isoformat(), "expected": round(sum(expected_between(x, dd, dd, settings) for x in all_drivers), 2),
                        "verified": round(sums(ts, "approved"), 2), "pending": round(sums(ts, "pending"), 2)})
     mts = [t for t in txns if month_start.isoformat() <= t["payment_date"] <= today.isoformat()]
     approved_by_drv = {}
@@ -4540,7 +4626,6 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
 
     all_vehicles = await db.vehicles.find({}, {"_id": 0, "vehicle_id": 1, "city": 1, "status": 1, "rental_status": 1}).to_list(20000)
     assigned_vids = {d["current_vehicle_id"] for d in drivers if d.get("current_vehicle_id")}
-    drv_city_by_id = {d.get("id"): d.get("city") for d in drivers if d.get("city")}
     city_map = {}
 
     def _c(c):
@@ -4561,9 +4646,10 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
     m_exp = 0.0
     m_ver_rent_applied = 0.0
     m_outstanding = 0.0
-    for d in drivers:
+    for d in all_drivers:
         entry = _c(d.get("city"))
-        entry["active_drivers"] += 1
+        if d.get("status") == "Active":
+            entry["active_drivers"] += 1
         if (d.get("payment_type") or "rent") == "rent":
             drv_exp = expected_between(d, month_start, today, settings)
             drv_ver = approved_by_drv.get(d["id"], 0.0)
@@ -4804,6 +4890,120 @@ def _driver_day_due(drv, ds):
     return max(float(drv.get("daily_rent") or 0.0) - adj, 0.0)
 
 
+def _compute_driver_balance(drv: dict, txns: list[dict], settings: dict, today: Optional[date] = None) -> dict:
+    today = today or today_ist()
+    today_str = today.isoformat()
+    launch_date_str = (settings or {}).get("app_launch_date") or "2026-12-01"
+    if drv.get("status") == "Inactive":
+        return {
+            "start": today, "free": set(), "paid": {}, "today_pending_verification": False,
+            "by_date": {}, "unpaid": [], "due": 0.0, "overdue_days": 0,
+            "today_is_free": True, "today_due": 0.0, "today_paid_amt": 0.0, "today_short": 0.0, "today_paid": True,
+            "app_rent_due": 0.0, "app_unpaid_dates": [], "app_rent_by_date": {}, "is_today_free": False,
+        }
+    join = drv.get("joining_date")
+    join_free = joining_is_free_day(drv)
+    start = date.fromisoformat(rent_start(drv)) if (drv.get("rent_start_date") or drv.get("handover_date") or join) else today
+    if join_free and join:
+        start = max(start, date.fromisoformat(join) + timedelta(days=1))
+    try:
+        start = max(start, date.fromisoformat(launch_date_str))
+    except ValueError:
+        pass
+    free = _driver_free_dates(drv)
+    free_enabled = bool((settings or {}).get("free_rent_enabled"))
+    is_today_free = _is_date_in_free_rent(today_str, settings)
+    if free_enabled:
+        cur = start
+        while cur <= today:
+            cur_str = cur.isoformat()
+            if _is_date_in_free_rent(cur_str, settings):
+                free.add(cur_str)
+            cur += timedelta(days=1)
+
+    ptype = drv.get("payment_type") or "rent"
+    paid: dict[str, float] = {}
+    today_pending_verification = False
+    has_today_approved = False
+    for t in txns:
+        if t.get("status") == "rejected":
+            continue
+        paid[t["payment_date"]] = paid.get(t["payment_date"], 0.0) + float(t["amount"])
+        if t.get("payment_date") == today_str:
+            if t.get("status") == "pending":
+                today_pending_verification = True
+            elif t.get("status") == "approved":
+                has_today_approved = True
+    if has_today_approved:
+        today_pending_verification = False
+
+    unpaid, by_date, applied = [], {}, 0.0
+    d = start
+    while d <= today:
+        ds = d.isoformat()
+        if ds not in free and not _is_driver_relieved_on(drv, ds):
+            due_d = _driver_day_due(drv, ds)
+            applied += min(paid.get(ds, 0.0), due_d)
+            short = round(due_d - paid.get(ds, 0.0), 2)
+            if short > 0:
+                unpaid.append(ds)
+                by_date[ds] = short
+        d += timedelta(days=1)
+
+    lo = min(join or start.isoformat(), start.isoformat())
+    credit = round(sum(v for k, v in paid.items() if lo <= k <= today.isoformat()) - applied, 2)
+    for ds in list(unpaid):
+        if credit <= 0:
+            break
+        take = min(credit, by_date[ds])
+        by_date[ds] = round(by_date[ds] - take, 2)
+        credit = round(credit - take, 2)
+        if by_date[ds] <= 0:
+            del by_date[ds]
+            unpaid.remove(ds)
+    due = round(sum(by_date.values()), 2)
+    overdue_days = sum(1 for x in unpaid if x < today.isoformat())
+
+    if ptype == "salary":
+        today_is_free = (today_str in free) or is_today_free or (today < start)
+        today_due = 0.0
+        today_paid_amt = paid.get(today_str, 0.0)
+        today_short = 0.0
+        today_paid = today_is_free or (today_paid_amt > 0)
+        app_rent_due = 0.0
+        app_unpaid_dates = []
+        app_rent_by_date = {}
+    elif ptype == "commission":
+        today_is_free = (today_str in free) or is_today_free or (today < start)
+        today_due = 0.0 if today_is_free else _driver_day_due(drv, today_str)
+        today_paid_amt = paid.get(today_str, 0.0)
+        today_short = max(round(today_due - today_paid_amt, 2), 0.0) if not today_is_free else 0.0
+        today_paid = today_is_free or (today_paid_amt > 0)
+        app_rent_due = today_short
+        app_unpaid_dates = [today_str] if today_short > 0 else []
+        app_rent_by_date = {today_str: today_short} if today_short > 0 else {}
+    else:
+        today_is_free = (today_str in free) or is_today_free or (today < start)
+        today_due = 0.0 if today_is_free else _driver_day_due(drv, today_str)
+        today_paid_amt = paid.get(today_str, 0.0)
+        today_short = max(round(today_due - today_paid_amt, 2), 0.0) if not today_is_free else 0.0
+        today_paid = today_is_free or (today_short <= 0.0)
+        app_rent_by_date = {dd: v for dd, v in sorted(by_date.items()) if v > 0 and dd <= today_str and dd not in free}
+        if today_short > 0 and today_str not in app_rent_by_date and not today_is_free:
+            app_rent_by_date[today_str] = today_short
+        app_unpaid_dates = sorted(app_rent_by_date)
+        app_rent_due = round(sum(app_rent_by_date.values()), 2)
+
+    return {
+        "start": start, "free": free, "paid": paid, "today_pending_verification": today_pending_verification,
+        "by_date": by_date, "unpaid": unpaid, "due": due, "overdue_days": overdue_days,
+        "today_is_free": today_is_free, "today_due": today_due, "today_paid_amt": today_paid_amt,
+        "today_short": today_short, "today_paid": today_paid,
+        "app_rent_due": app_rent_due, "app_unpaid_dates": app_unpaid_dates, "app_rent_by_date": app_rent_by_date,
+        "is_today_free": is_today_free,
+    }
+
+
 async def _driver_account(drv):
     today = today_ist()
     today_str = today.isoformat()
@@ -4843,109 +5043,25 @@ async def _driver_account(drv):
             "free_rent_image_url": None,
             "free_rent_date": None,
         }
-    join = drv.get("joining_date")
-    join_free = joining_is_free_day(drv)
-    start = date.fromisoformat(rent_start(drv)) if (drv.get("rent_start_date") or drv.get("handover_date") or join) else today
-    if join_free and join:
-        start = max(start, date.fromisoformat(join) + timedelta(days=1))
-    try:
-        start = max(start, date.fromisoformat(launch_date_str))
-    except ValueError:
-        pass
-    free = _driver_free_dates(drv)
-
-    free_enabled = bool(settings.get("free_rent_enabled"))
     free_date_str = settings.get("free_rent_date") or today_str
-    free_until = bool(settings.get("free_rent_until", True))
     free_reason = settings.get("free_rent_reason") or "No Rent Day"
     free_image_url = settings.get("free_rent_image_url") or ""
-
-    is_today_free = _is_date_in_free_rent(today_str, settings)
-    if free_enabled:
-        cur = start
-        while cur <= today:
-            cur_str = cur.isoformat()
-            if _is_date_in_free_rent(cur_str, settings):
-                free.add(cur_str)
-            cur += timedelta(days=1)
-
     ptype = drv.get("payment_type") or "rent"
-
     txns = await rent_txns.find({"driver_id": drv.get("id"), "status": {"$ne": "rejected"}},
                                       {"_id": 0, "payment_date": 1, "amount": 1, "status": 1}).to_list(20000)
-    paid = {}
-    today_pending_verification = False
-    has_today_approved = False
-    for t in txns:
-        paid[t["payment_date"]] = paid.get(t["payment_date"], 0.0) + float(t["amount"])
-        if t.get("payment_date") == today_str:
-            if t.get("status") == "pending":
-                today_pending_verification = True
-            elif t.get("status") == "approved":
-                has_today_approved = True
-    if has_today_approved:
-        today_pending_verification = False
-    unpaid, by_date, applied = [], {}, 0.0
-    d = start
-    while d <= today:
-        ds = d.isoformat()
-        if ds not in free and not _is_driver_relieved_on(drv, ds):
-            due_d = _driver_day_due(drv, ds)
-            applied += min(paid.get(ds, 0.0), due_d)
-            short = round(due_d - paid.get(ds, 0.0), 2)
-            if short > 0:
-                unpaid.append(ds)
-                by_date[ds] = short
-        d += timedelta(days=1)
-
-    lo = min(join or start.isoformat(), start.isoformat())
-    credit = round(sum(v for k, v in paid.items() if lo <= k <= today.isoformat()) - applied, 2)
-    for ds in list(unpaid):
-        if credit <= 0:
-            break
-        take = min(credit, by_date[ds])
-        by_date[ds] = round(by_date[ds] - take, 2)
-        credit = round(credit - take, 2)
-        if by_date[ds] <= 0:
-            del by_date[ds]
-            unpaid.remove(ds)
-    due = round(sum(by_date.values()), 2)
-    overdue_days = sum(1 for x in unpaid if x < today.isoformat())
-
-    # Daily App Rental / Shift status:
-    # If driver is on salary basis, no vehicle daily rent is owed
-    if ptype == "salary":
-        today_is_free = (today_str in free) or is_today_free or (today < start)
-        today_due = 0.0
-        today_paid_amt = paid.get(today_str, 0.0)
-        today_short = 0.0
-        today_paid = today_is_free or (today_paid_amt > 0)
-        app_rent_due = 0.0
-        app_unpaid_dates = []
-        app_rent_by_date = {}
-    elif ptype == "commission":
-        today_is_free = (today_str in free) or is_today_free or (today < start)
-        today_due = 0.0 if today_is_free else _driver_day_due(drv, today_str)
-        today_paid_amt = paid.get(today_str, 0.0)
-        today_short = max(round(today_due - today_paid_amt, 2), 0.0) if not today_is_free else 0.0
-        today_paid = today_is_free or (today_paid_amt > 0)
-        app_rent_due = today_short
-        app_unpaid_dates = [today_str] if today_short > 0 else []
-        app_rent_by_date = {today_str: today_short} if today_short > 0 else {}
-    else:
-        today_is_free = (today_str in free) or is_today_free or (today < start)
-        today_due = 0.0 if today_is_free else _driver_day_due(drv, today_str)
-        today_paid_amt = paid.get(today_str, 0.0)
-        today_short = max(round(today_due - today_paid_amt, 2), 0.0) if not today_is_free else 0.0
-        today_paid = today_is_free or (today_short <= 0.0)
-        # Rent basis: every unpaid day from the Dec 1 launch up to today is asked together
-        # (missed yesterday + today). Days already paid / submitted (by the driver OR uploaded by
-        # staff with a UTR + screenshot) are skipped; rejected ones are asked again.
-        app_rent_by_date = {d: v for d, v in sorted(by_date.items()) if v > 0 and d <= today_str and d not in free}
-        if today_short > 0 and today_str not in app_rent_by_date and not today_is_free:
-            app_rent_by_date[today_str] = today_short
-        app_unpaid_dates = sorted(app_rent_by_date)
-        app_rent_due = round(sum(app_rent_by_date.values()), 2)
+    bal = _compute_driver_balance(drv, txns, settings, today)
+    today_pending_verification = bal["today_pending_verification"]
+    due = bal["due"]
+    unpaid = bal["unpaid"]
+    today_is_free = bal["today_is_free"]
+    today_due = bal["today_due"]
+    today_paid_amt = bal["today_paid_amt"]
+    today_short = bal["today_short"]
+    today_paid = bal["today_paid"]
+    app_rent_due = bal["app_rent_due"]
+    app_unpaid_dates = bal["app_unpaid_dates"]
+    app_rent_by_date = bal["app_rent_by_date"]
+    is_today_free = bal["is_today_free"]
 
     today_day_status = ((drv.get("day_statuses") or {}).get(today_str) or {}).get("type")
     today_is_week_off = (today_day_status == "week_off") or (today_str in (drv.get("week_off_dates") or []))

@@ -210,8 +210,8 @@ export default function PayModal({
                   }
                   const payId = resObj?.razorpay_payment_id || data?.razorpay_payment_id;
                   const ordId = resObj?.razorpay_order_id || data?.razorpay_order_id || order.order_id;
-                  const sig = resObj?.razorpay_signature || data?.razorpay_signature;
-                  if (payId && sig) {
+                  const sig = resObj?.razorpay_signature || data?.razorpay_signature || "";
+                  if (payId) {
                     const verifyData = await verifyWithRetry({
                       payment_id: order.payment_id,
                       razorpay_order_id: ordId,

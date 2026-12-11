@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Car, KeyRound, CircleCheck, UserX, CarFront } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
-import { isoDate, todayIso } from "@/lib/format";
+import { inr, isoDate, todayIso } from "@/lib/format";
 
 const Card = ({ label, value, tone, Icon, tint, onClick }) => (
   <div onClick={onClick} className="cursor-pointer transition hover:-translate-y-0.5 hover:shadow-md rounded-xl border bg-card p-4">
@@ -86,12 +86,17 @@ export default function FleetDashboard() {
           <div className="grid gap-3 sm:grid-cols-2">
             {rows.map((r) => (
               <div key={r.city} onClick={() => nav(`/drivers?city=${encodeURIComponent(r.city)}`)} className="cursor-pointer rounded-lg border p-4 transition hover:shadow-md">
-                <div className="mb-3 font-semibold uppercase">{r.city}</div>
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <span className="font-semibold uppercase">{r.city}</span>
+                  <span className="text-xs font-semibold text-muted-foreground">
+                    Exp {inr(r.expected || 0)} · Out <span className="text-red-600">{inr(r.outstanding || 0)}</span>
+                  </span>
+                </div>
                 <div className="grid grid-cols-5 gap-1">
                   <Stat v={r.vehicles} l="Vehicles" c="text-red-600" onClick={() => nav(`/vehicles?city=${encodeURIComponent(r.city)}`)} />
-                  <Stat v={r.drivers} l="Onboarded" c="" />
-                  <Stat v={r.paid} l="Paid" c="text-emerald-600" onClick={() => nav(`/history?city=${encodeURIComponent(r.city)}&date=${date}&status=approved`)} />
-                  <Stat v={r.pending} l="Pending" c="text-orange-500" onClick={() => nav(`/history?city=${encodeURIComponent(r.city)}&date=${date}&status=pending`)} />
+                  <Stat v={r.drivers} l="Active" c="" />
+                  <Stat v={r.paid} l="Paid" c="text-emerald-600" onClick={() => nav(`/board?date=${date}&city=${encodeURIComponent(r.city)}&status=verified`)} />
+                  <Stat v={r.pending} l="Pending" c="text-orange-500" onClick={() => nav(`/board?date=${date}&city=${encodeURIComponent(r.city)}&status=pending`)} />
                   <Stat v={r.unpaid} l="Not paid" c="text-red-600" onClick={() => nav(`/board?date=${date}&city=${encodeURIComponent(r.city)}&status=unpaid`)} />
                 </div>
               </div>))}

@@ -88,7 +88,7 @@ export default function CalendarPage() {
   const [showDirectory, setShowDirectory] = useState(!driverId);
   const [hydrated, setHydrated] = useState(() => hasCachedFilterState(CAL_DIR_KEY));
   const [savedDirInit] = useState(() => getCachedFilterState(CAL_DIR_KEY, DEFAULT_CAL_DIR));
-  const [boardDate, setBoardDate] = useState(() => savedDirInit.boardDate || todayIso());
+  const [boardDate, setBoardDate] = useState(() => todayIso());
   const [schemeFilter, setSchemeFilter] = useState(savedDirInit.schemeFilter);
   const [statusFilter, setStatusFilter] = useState(savedDirInit.statusFilter);
   const [cityFilter, setCityFilter] = useState(savedDirInit.cityFilter);
@@ -102,7 +102,6 @@ export default function CalendarPage() {
     fetchFilterState(CAL_DIR_KEY).then((v) => {
       if (!active) return;
       if (v) {
-        if (v.boardDate) setBoardDate(v.boardDate);
         if (v.schemeFilter) setSchemeFilter(v.schemeFilter);
         if (v.statusFilter) setStatusFilter(v.statusFilter);
         if (v.cityFilter) setCityFilter(v.cityFilter);
@@ -116,8 +115,8 @@ export default function CalendarPage() {
 
   useEffect(() => {
     if (!hydrated) return;
-    saveFilterState(CAL_DIR_KEY, { boardDate, schemeFilter, statusFilter, cityFilter, dirSearch });
-  }, [hydrated, boardDate, schemeFilter, statusFilter, cityFilter, dirSearch]);
+    saveFilterState(CAL_DIR_KEY, { schemeFilter, statusFilter, cityFilter, dirSearch });
+  }, [hydrated, schemeFilter, statusFilter, cityFilter, dirSearch]);
 
   useEffect(() => () => flushFilterState(CAL_DIR_KEY), []);
 

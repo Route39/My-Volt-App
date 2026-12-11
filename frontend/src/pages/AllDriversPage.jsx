@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { Loader2, Search, ChevronRight, FileSpreadsheet, Download, X } from "lucide-react";
+import { Loader2, Search, ChevronRight, FileSpreadsheet, Download, X, MapPin } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -16,6 +16,7 @@ const STATUSES = [
   ["all", "All statuses"],
   ["active_all", "Active drivers"],
   ["pending_all", "All Pending / Not paid"],
+  ["outstanding_rental", "Outstanding (Rental)"],
   ["verified", "Verified (Paid)"],
   ["pending", "Pending Verification"],
   ["unpaid", "Not paid"],
@@ -43,7 +44,7 @@ const Kpis = ({ k, day, status, paymentType, onToggleStatus }) => {
       <StatCard
         label="Active drivers"
         value={activeCount}
-        hint={`${k.eligible} billable${k.non_billable_active ? ` · ${k.non_billable_active} off/free` : ""} · ${k.total_drivers ?? activeCount} total`}
+        hint={`${k.eligible} payable${k.non_billable_active ? ` · ${k.non_billable_active} off/free` : ""} · ${k.total_drivers ?? activeCount} total`}
         testId="kpi-eligible"
         active={activeIsSelected}
         onClick={() => ((k.inactive_drivers || 0) > 0 ? toggle("active_all") : onToggleStatus("all"))}
@@ -52,7 +53,7 @@ const Kpis = ({ k, day, status, paymentType, onToggleStatus }) => {
         label="Paid"
         value={k.paid}
         tone="st-verified"
-        hint={`${(p.paid_pct ?? 0).toFixed(1)}%${k.partial ? ` · +${k.partial} partial` : " of billable"}`}
+        hint={`${(p.paid_pct ?? 0).toFixed(1)}%${k.partial ? ` · +${k.partial} partial` : " of payable"}`}
         testId="kpi-paid"
         active={status === "verified"}
         onClick={() => toggle("verified")}
@@ -61,7 +62,7 @@ const Kpis = ({ k, day, status, paymentType, onToggleStatus }) => {
         label="Not paid"
         value={k.unpaid}
         tone="st-unpaid"
-        hint={`${(p.unpaid_pct ?? 0).toFixed(1)}% · ${day === todayIso() ? "Not entered today" : "Not entered"}`}
+        hint={`${(p.unpaid_pct ?? 0).toFixed(1)}% · ${k.unpaid_amount ? `${inr(k.unpaid_amount)} · ` : ""}${day === todayIso() ? "Not entered today" : "Not entered"}`}
         testId="kpi-unpaid"
         active={status === "unpaid"}
         onClick={() => toggle("unpaid")}
@@ -70,7 +71,7 @@ const Kpis = ({ k, day, status, paymentType, onToggleStatus }) => {
         label="Pending"
         value={k.pending}
         tone="st-pending"
-        hint={`${(p.pending_pct ?? 0).toFixed(1)}% · Awaiting Accounts`}
+        hint={`${(p.pending_pct ?? 0).toFixed(1)}% · ${k.pending_amount ? `${inr(k.pending_amount)} ` : ""}Awaiting Accounts`}
         testId="kpi-pending"
         active={status === "pending"}
         onClick={() => toggle("pending")}
@@ -79,7 +80,7 @@ const Kpis = ({ k, day, status, paymentType, onToggleStatus }) => {
         label="Rejected"
         value={k.rejected}
         tone="st-rejected"
-        hint={`${(p.rejected_pct ?? 0).toFixed(1)}%${k.issues_total ? ` · ${k.issues_total} leave/issues` : " · Needs retry"}`}
+        hint={`${(p.rejected_pct ?? 0).toFixed(1)}% · Needs retry`}
         testId="kpi-rejected"
         active={status === "rejected"}
         onClick={() => toggle("rejected")}
@@ -112,11 +113,13 @@ const Kpis = ({ k, day, status, paymentType, onToggleStatus }) => {
             ? (k.view_pending ? `${k.view_pending} salary pending` : "Clear")
             : paymentType === "commission"
             ? (k.view_pending ? `${k.view_pending} commission pending` : "Clear")
-            : ((k.rental_pending_view ?? k.rental_pending) ? `${k.rental_pending_view ?? k.rental_pending} rental pending` : "Clear")
+            : ((k.rental_pending_view ?? k.rental_pending)
+                ? `${k.rental_pending_view ?? k.rental_pending} rental pending${k.rental_pending_amount ? ` (${inr(k.rental_pending_amount)} in review)` : ""}`
+                : "Clear")
         }
         testId="kpi-outstanding"
-        active={status === "pending_all"}
-        onClick={() => toggle("pending_all")}
+        active={status === "outstanding_rental" || status === "pending_all"}
+        onClick={() => toggle(isCollectionPlan ? "pending_all" : "outstanding_rental")}
       />
     </div>
   );
@@ -149,7 +152,7 @@ const DailyProgressReport = ({ k, day, status, onToggleStatus }) => {
           <span className="font-bold uppercase tracking-wide text-[#101820]">100% Exact Driver Progress</span>
           <span className="font-mono text-[11px] text-[#64748B]">{day}</span>
           <span className="text-[#475569]">
-            <b>{billableTotal}</b> billable · <b className="text-emerald-700">{(p.paid_pct ?? 0).toFixed(1)}% Paid</b> · <b>{(p.submitted_pct ?? 0).toFixed(1)}% Submitted</b>
+            <b>{billableTotal}</b> payable · <b className="text-emerald-700">{(p.paid_pct ?? 0).toFixed(1)}% Paid</b> · <b>{(p.submitted_pct ?? 0).toFixed(1)}% Submitted</b>
           </span>
         </div>
         <span
@@ -340,7 +343,7 @@ export default function AllDriversPage() {
   );
   const [savedInit] = useState(() => (hasUrlFilters ? null : getCachedFilterState(BOARD_FILTER_KEY, null)));
   const [hydrated, setHydrated] = useState(() => hasUrlFilters || hasCachedFilterState(BOARD_FILTER_KEY));
-  const [day, setDay] = useState(() => params.get("date") || savedInit?.day || todayIso());
+  const [day, setDay] = useState(() => params.get("date") || todayIso());
   const [f, setF] = useState(() => {
     const base = { ...DEFAULT_BOARD_FILTERS, ...(savedInit?.f || {}) };
     if (params.has("q")) base.q = params.get("q") || "";
@@ -374,7 +377,6 @@ export default function AllDriversPage() {
     fetchFilterState(BOARD_FILTER_KEY).then((v) => {
       if (!active) return;
       if (v) {
-        if (v.day && !params.has("date")) setDay(v.day);
         if (v.f) {
           setF((prev) => ({
             ...DEFAULT_BOARD_FILTERS,
@@ -409,8 +411,8 @@ export default function AllDriversPage() {
 
   useEffect(() => {
     if (!hydrated) return;
-    saveFilterState(BOARD_FILTER_KEY, { day, f, sort, page });
-  }, [hydrated, day, f, sort, page]);
+    saveFilterState(BOARD_FILTER_KEY, { f, sort, page });
+  }, [hydrated, f, sort, page]);
 
   useEffect(() => () => flushFilterState(BOARD_FILTER_KEY), []);
 
@@ -471,6 +473,56 @@ export default function AllDriversPage() {
       <PageHeader title="ALL DRIVERS" subtitle="Daily fleet rent, commission & salary collection overview." actions={<DateStepper value={day} onChange={(d) => { setDay(d); setParams((prev) => { const n = new URLSearchParams(prev); n.set("date", d); return n; }, { replace: true }); }} />} />
       {data ? <Kpis k={data.kpis} day={day} status={f.status} paymentType={f.payment_type} onToggleStatus={(s) => setF((prev) => ({ ...prev, status: s }))} /> : <div className="h-[92px]" />}
       {data && <DailyProgressReport k={data.kpis} day={day} status={f.status} onToggleStatus={(s) => setF((prev) => ({ ...prev, status: s }))} />}
+      {data?.kpis?.by_city?.length > 1 && (
+        <section className="r-card p-3" data-testid="board-city-summary">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-[#101820]">
+              <MapPin className="h-3.5 w-3.5 text-[#B91C1C]" />
+              <span>City-wise Summary · {day}</span>
+            </div>
+            {f.city !== "all" && (
+              <button
+                type="button"
+                onClick={() => setF((prev) => ({ ...prev, city: "all" }))}
+                className="text-xs font-semibold text-[#B91C1C] hover:underline"
+              >
+                Show all cities
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {data.kpis.by_city.map((c) => {
+              const selCity = normalizeCity(f.city) === normalizeCity(c.city);
+              return (
+                <button
+                  key={c.city}
+                  type="button"
+                  onClick={() => setF((prev) => ({ ...prev, city: selCity ? "all" : c.city }))}
+                  data-testid={`board-city-card-${c.city}`}
+                  className={`rounded-lg border p-2.5 text-left transition-all ${
+                    selCity ? "border-[#B91C1C] bg-[#FEF2F2]" : "border-[#E5E7EB] bg-white hover:border-slate-300"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-bold uppercase text-[#101820]">{c.city}</span>
+                    <span className="text-[11px] font-semibold text-[#64748B]">{c.payable} payable · {c.active} active</span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] font-medium">
+                    <span className="text-emerald-700">Paid {c.paid}</span>
+                    <span className="text-amber-700">Pending {c.pending}</span>
+                    <span className="text-rose-700">Not paid {c.unpaid}</span>
+                    {c.rejected > 0 && <span className="text-red-700">Rej {c.rejected}</span>}
+                  </div>
+                  <div className="mt-1 flex items-center justify-between text-[11px] text-[#475569]">
+                    <span>Exp <b>{inr(c.expected)}</b></span>
+                    <span className="text-[#B91C1C]">Out <b>{inr(c.outstanding)}</b></span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
       <section className="r-card overflow-hidden">
         <PlanTabs k={data?.kpis} paymentType={f.payment_type} onChange={(pt) => setF((prev) => ({ ...prev, payment_type: pt }))} />
         <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3">
