@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { LayoutDashboard, Users, CalendarDays, ShieldCheck, BookText, BarChart3, IdCard, Car, UserCog, Settings, LifeBuoy, Menu, PanelLeftClose, PanelLeftOpen, Zap, LogOut, Ticket } from "lucide-react";
+import { LayoutDashboard, Users, CalendarDays, ShieldCheck, BookText, BarChart3, UserCheck, IdCard, Car, UserCog, Settings, LifeBuoy, Menu, PanelLeftClose, PanelLeftOpen, Zap, LogOut, Ticket } from "lucide-react";
 import { Sheet, SheetContent, SheetTrigger, SheetTitle } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { NotificationBell } from "@/components/NotificationBell";
@@ -20,6 +20,7 @@ const SECTIONS = [
     { to: "/verification", label: "Accounts Verification", icon: ShieldCheck, roles: ["accounts", "admin"], id: "verification" },
     { to: "/history", label: "Payment Ledger", icon: BookText, roles: ALL, id: "history" },
     { to: "/reports", label: "Reports & Analytics", icon: BarChart3, roles: ["accounts", "admin"], id: "reports" },
+    { to: "/supervisor-report", label: "Supervisor Report", icon: UserCheck, roles: ["accounts", "admin"], id: "supervisor-report" },
   ] },
   { title: "Operations", items: [
     { to: "/drivers", label: "Driver Management", icon: IdCard, roles: ALL, id: "drivers" },

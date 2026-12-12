@@ -158,7 +158,6 @@ export default function OverviewPage() {
     <div className="space-y-5 fade-up ov-bg">
       <PageHeader title="Overview" subtitle={`Fleet rent collection for ${MONTHS[now.getMonth()]} ${now.getFullYear()} · only Accounts-verified payments count as collected`} />
       <FleetDashboard />
-      <MonthKpis data={data} />
       <RecentAppPayments />
       <div className="grid gap-4 w1200:grid-cols-[1fr_300px] w1440:grid-cols-[1fr_340px]">
         <section className="r-card min-w-0 p-4">

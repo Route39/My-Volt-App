@@ -310,6 +310,7 @@ class DriverIn(BaseModel):
     commission_pct: Optional[float] = None
     status: Literal["Active", "Inactive", "Suspended"] = "Active"
     rent_free_dates: List[str] = []
+    supervisor_id: Optional[str] = None
 
 
     @field_validator("name", mode="before")
@@ -892,6 +893,7 @@ async def create_driver(body: DriverCreate, user=Depends(require("staff", "accou
     data["relieving_date"] = (data.get("relieving_date") or "").strip() or None
     data["relieving_reason"] = (data.get("relieving_reason") or "").strip() or None
     data["rejoin_date"] = (data.get("rejoin_date") or "").strip() or None
+    data.update(await _supervisor_fields(data.get("supervisor_id")))
     for dk in ("joining_date", "handover_date", "rent_start_date", "relieving_date", "rejoin_date"):
         if data.get(dk):
             try:
@@ -955,6 +957,7 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
     new["relieving_date"] = (new.get("relieving_date") or "").strip() or None
     new["relieving_reason"] = (new.get("relieving_reason") or "").strip() or None
     new["rejoin_date"] = (new.get("rejoin_date") or "").strip() or None
+    new.update(await _supervisor_fields(new.get("supervisor_id")))
     for dk in ("joining_date", "handover_date", "rent_start_date", "relieving_date", "rejoin_date"):
         if new.get(dk):
             try:
@@ -1888,6 +1891,7 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
                         "name": name,
                         "mobile": mobile,
                         "city": city,
+                        
                         "joining_date": joining,
                         "handover_date": handover,
                         "rent_start_date": rent_start_dt,
@@ -4275,6 +4279,88 @@ async def xlsx_response(kind, title, cols, rows, user):
                     headers={"Content-Disposition": f'attachment; filename="myvolt_{kind}_{today_ist().isoformat()}.xlsx"'})
 
 
+async def _supervisor_fields(sid):
+    sid = (sid or "").strip() or None
+    if not sid:
+        return {"supervisor_id": None, "supervisor_name": ""}
+    u = await db.users.find_one({"id": sid}, {"_id": 0, "id": 1, "name": 1})
+    if not u:
+        raise HTTPException(400, "Selected supervisor not found")
+    return {"supervisor_id": u["id"], "supervisor_name": u.get("name") or ""}
+
+
+@api.get("/supervisor-report")
+async def supervisor_report(date_from: str = "", date_to: str = "", city: str = "", supervisor_id: str = "",
+                            pay: str = "", format: str = "json", user=Depends(require("accounts", "admin"))):
+    try:
+        d1 = date.fromisoformat(date_from) if date_from else today_ist()
+        d2 = date.fromisoformat(date_to) if date_to else d1
+    except ValueError:
+        raise HTTPException(400, "Invalid date; expected YYYY-MM-DD")
+    if d2 < d1:
+        raise HTTPException(400, "End date is before start date")
+    if (d2 - d1).days > 92:
+        raise HTTPException(400, "Please pick a range of 93 days or less")
+    settings = await get_settings()
+    q = {}
+    cq = city_query_filter(city)
+    if cq:
+        q["city"] = cq
+    if supervisor_id == "none":
+        q["supervisor_id"] = {"$in": [None, ""]}
+    elif supervisor_id:
+        q["supervisor_id"] = supervisor_id
+    drivers = await db.drivers.find(q, P).sort("driver_code", 1).to_list(5000)
+    ids = [d["id"] for d in drivers]
+    txns = await rent_txns.find({"driver_id": {"$in": ids}, "payment_date": {"$gte": d1.isoformat(), "$lte": d2.isoformat()}},
+                                P).sort("submitted_at", 1).to_list(100000)
+    by_day = {}
+    for t in txns:
+        by_day.setdefault((t["driver_id"], t["payment_date"]), []).append(t)
+    names = {u["id"]: u.get("name") or "" for u in await db.users.find({}, {"_id": 0, "id": 1, "name": 1}).to_list(2000)}
+    days = [d1 + timedelta(days=i) for i in range((d2 - d1).days + 1)]
+    rows = []
+    for drv in drivers:
+        pd = ud = nd = 0
+        pa = ua = na = 0.0
+        for d in days:
+            r = day_row(drv, by_day.get((drv["id"], d.isoformat()), []), d, settings)
+            st = r["status"]
+            if st == "verified":
+                pd += 1; pa += r["verified"]
+            elif st == "pending":
+                nd += 1; na += max(r["submitted"] - r["verified"], 0.0); pa += r["verified"]
+            elif st in ("partial", "unpaid", "rejected"):
+                ud += 1; ua += r["outstanding"]; pa += r["verified"]
+        if pd + ud + nd == 0 and drv.get("status") != "Active":
+            continue
+        if ud and (pd or nd):
+            overall = "Partly paid"
+        elif ud:
+            overall = "Unpaid"
+        elif nd:
+            overall = "Pending"
+        elif pd:
+            overall = "Paid"
+        else:
+            overall = "No rent due"
+        if pay == "paid" and overall != "Paid":
+            continue
+        if pay == "unpaid" and not ud:
+            continue
+        if pay == "pending" and not nd:
+            continue
+        sup = names.get(drv.get("supervisor_id") or "") or drv.get("supervisor_name") or "-"
+        rows.append([drv.get("driver_code") or "", drv.get("name") or "", drv.get("city") or "", sup,
+                     drv.get("status") or "", pd, round(pa, 2), ud, round(ua, 2), nd, round(na, 2), overall])
+    title = f"Supervisor Report - {d1.isoformat()}" + (f" to {d2.isoformat()}" if d2 != d1 else "")
+    cols = ["Driver ID", "Driver Name", "City", "Supervisor", "Driver Status", "Paid Days", "Paid (Rs)",
+            "Unpaid Days", "Unpaid (Rs)", "Pending Days", "Pending (Rs)", "Overall"]
+    if format == "xlsx":
+        return await xlsx_response("supervisor", title, cols, rows, user)
+    return {"title": title, "columns": cols, "rows": rows}
+
+
 # ---------- dashboards ----------
 def day_row(drv, txns, d: date, settings: Optional[dict] = None):
     ds = d.isoformat()
@@ -4287,7 +4373,9 @@ def day_row(drv, txns, d: date, settings: Optional[dict] = None):
     free = global_free or (ds in _driver_free_dates(drv))
     eligible = is_active and not relieved and started and not free
     adj = sum(float(a.get("amount") or 0.0) for a in drv.get("adjustments") or [] if a.get("date") == ds)
-    expected = round(max(float(drv.get("daily_rent") or 0.0) - adj, 0.0), 2) if (eligible and ptype == "rent") else 0.0
+    # Same rule as expected_between: a day-specific rent (day_expected) overrides daily_rent
+    day_base = float((drv.get("day_expected") or {}).get(ds, drv.get("daily_rent") or 0.0))
+    expected = round(max(day_base - adj, 0.0), 2) if (eligible and ptype == "rent") else 0.0
     act = [t for t in txns if t["status"] != "rejected"]
     verified = sum(float(t["amount"]) for t in act if t["status"] == "approved")
     waived_full = eligible and ptype == "rent" and expected <= 0 and not act and not txns
@@ -4332,6 +4420,7 @@ def day_row(drv, txns, d: date, settings: Optional[dict] = None):
         "latest_txn_id": latest_act.get("id"),
         "staff": latest_act.get("submitted_by_name"),
         "staff_id": latest_act.get("submitted_by"),
+        "supervisor_id": drv.get("supervisor_id"),
         "txn_count": len(txns),
     }
 
@@ -4385,7 +4474,27 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
     if payment_type and payment_type != "all":
         kpi_rows = [r for r in kpi_rows if r["payment_type"] == payment_type]
     if staff_id and staff_id != "all":
-        kpi_rows = [r for r in kpi_rows if r["staff_id"] == staff_id]
+        kpi_rows = [r for r in kpi_rows if r.get("supervisor_id") == staff_id]  # filter by driver's supervisor
+
+    # Apply the status filter BEFORE the KPIs so cards, city summary and table all match
+    pend_statuses = ("unpaid", "partial", "pending", "rejected")
+    rows = kpi_rows
+    if status and status != "all":
+        if status == "issues":
+            rows = [r for r in rows if r["status"] in ("week_off", "ev_issue", "other_issue")]
+        elif status == "rent_free":
+            rows = [r for r in rows if r["status"] in ("rent_free", "joining")]
+        elif status == "non_billable":
+            rows = [r for r in rows if r["status"] in ("not_started", "rent_free", "joining", "week_off", "ev_issue", "other_issue")]
+        elif status == "active_all":
+            rows = [r for r in rows if r["status"] != "inactive"]
+        elif status == "pending_all":
+            rows = [r for r in rows if r["status"] in pend_statuses]
+        elif status == "outstanding_rental":
+            rows = [r for r in rows if r["payment_type"] == "rent" and r["eligible"] and r["status"] in pend_statuses]
+        else:
+            rows = [r for r in rows if r["status"] == status]
+    kpi_rows = rows
 
     active_rows = [r for r in kpi_rows if r["status"] != "inactive"]
     el = [r for r in kpi_rows if r["eligible"]]
@@ -4514,21 +4623,6 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
         "by_city": by_city_board,
     }
     rows = kpi_rows
-    if status and status != "all":
-        if status == "issues":
-            rows = [r for r in rows if r["status"] in ("week_off", "ev_issue", "other_issue")]
-        elif status == "rent_free":
-            rows = [r for r in rows if r["status"] in ("rent_free", "joining")]
-        elif status == "non_billable":
-            rows = [r for r in rows if r["status"] in ("not_started", "rent_free", "joining", "week_off", "ev_issue", "other_issue")]
-        elif status == "active_all":
-            rows = [r for r in rows if r["status"] != "inactive"]
-        elif status == "pending_all":
-            rows = [r for r in rows if r["status"] in pend_statuses]
-        elif status == "outstanding_rental":
-            rows = [r for r in rows if r["payment_type"] == "rent" and r["eligible"] and r["status"] in pend_statuses]
-        else:
-            rows = [r for r in rows if r["status"] == status]
     if sort in {k for k, _ in BOARD_COLS}:
         rows.sort(key=lambda r: (r.get(sort) is None, str(r.get(sort)).lower() if isinstance(r.get(sort), str) else (r.get(sort) or 0)),
                   reverse=dir == "desc")
@@ -4650,6 +4744,8 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
         series.append({"date": dd.isoformat(), "expected": round(sum(expected_between(x, dd, dd, settings) for x in all_drivers), 2),
                        "verified": round(sums(ts, "approved"), 2), "pending": round(sums(ts, "pending"), 2)})
     mts = [t for t in txns if month_start.isoformat() <= t["payment_date"] <= today.isoformat()]
+    _act_ids = {d["id"] for d in drivers}
+    mts_act = [t for t in mts if t.get("driver_id") in _act_ids]
     approved_by_drv = {}
     for t in mts:
         if t.get("status") == "approved" and t.get("driver_id"):
@@ -4710,8 +4806,8 @@ async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user
 
     by_city = sorted(city_map.values(), key=lambda x: x["city"])
     return {"series": series, "month": {"expected": m_exp, "verified": m_ver_rent_applied, "verified_all": m_ver_all,
-                                         "pending": round(sums(mts, "pending"), 2),
-                                         "pending_count": sum(1 for t in mts if t.get("status") == "pending"),
+                                         "pending": round(sums(mts_act, "pending"), 2),
+                                         "pending_count": sum(1 for t in mts_act if t.get("status") == "pending"),
                                          "outstanding": m_outstanding, "collection_pct": m_pct},
             "counts": {"active_drivers": len(drivers), "total_drivers": total_drivers,
                        "vehicles": len(all_vehicles),

@@ -15,6 +15,7 @@ import AllDriversPage from "@/pages/AllDriversPage";
 import SettingsPage from "@/pages/SettingsPage";
 import HelpPage from "@/pages/HelpPage";
 import ReportsPage from "@/pages/ReportsPage";
+import SupervisorReportPage from "@/pages/SupervisorReportPage";
 import DriversPage from "@/pages/DriversPage";
 import StaffPage from "@/pages/StaffPage";
 import VehiclesPage from "@/pages/VehiclesPage";
@@ -71,6 +72,7 @@ const AdminShell = () => {
         <Route path="/transactions/:id" element={<TransactionDetailPage />} />
         <Route path="/history" element={<HistoryPage />} />
         <Route path="/reports" element={<Guard roles={["accounts", "admin"]}><ReportsPage /></Guard>} />
+        <Route path="/supervisor-report" element={<Guard roles={["accounts", "admin"]}><SupervisorReportPage /></Guard>} />
         <Route path="/drivers" element={<Guard roles={ALL}><DriversPage /></Guard>} />
         <Route path="/vehicles" element={<Guard roles={ALL}><VehiclesPage /></Guard>} />
         <Route path="/tickets" element={<Guard roles={ALL}><TicketsPage /></Guard>} />

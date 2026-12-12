@@ -3,6 +3,7 @@ import { Car, KeyRound, CircleCheck, UserX, CarFront } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
 import { inr, isoDate, todayIso } from "@/lib/format";
+import { StatCard, Progress } from "@/components/kit";
 
 const Card = ({ label, value, tone, Icon, tint, onClick }) => (
   <div onClick={onClick} className="cursor-pointer transition hover:-translate-y-0.5 hover:shadow-md rounded-xl border bg-card p-4">
@@ -65,6 +66,19 @@ export default function FleetDashboard() {
         <Card label="Drivers without vehicle" value={t.drivers_without_vehicle} tone="text-orange-500" Icon={UserX} onClick={() => go("/drivers", "vehicle=none")} tint="bg-orange-50 text-orange-500" />
         <Card label="Vehicles without driver" value={t.vehicles_without_driver} tone="text-orange-500" Icon={CarFront} onClick={() => go("/vehicles", "driver=none")} tint="bg-orange-50 text-orange-500" />
       </div>
+      {(() => {
+        const per = date === endDate ? date : `${date} → ${endDate}`;
+        const scope = `${city === "All" ? "All cities" : city} · ${per}`;
+        const cp = t.expected ? Math.min(100, ((t.verified || 0) / t.expected) * 100) : 0;
+        return (
+          <div className="grid grid-cols-1 gap-3 w375:grid-cols-2 lg:grid-cols-4">
+            <StatCard label="Rent expected" value={inr(t.expected || 0)} hint={scope} testId="fd-expected" />
+            <StatCard label="Verified collection" value={inr(t.verified || 0)} tone="st-verified" hint={`${cp.toFixed(1)}% of expected`} testId="fd-verified"><Progress value={cp} /></StatCard>
+            <StatCard label="Pending verification" value={inr(t.pending_amount || 0)} tone="st-pending" hint={`${t.pending || 0} drivers waiting`} testId="fd-pending" />
+            <StatCard label="Outstanding rent" value={inr(t.outstanding || 0)} tone="st-rejected" hint="Expected minus verified" testId="fd-outstanding" />
+          </div>
+        );
+      })()}
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-xl border bg-card p-5">
           <div className="mb-3 font-semibold">Fleet Status</div>

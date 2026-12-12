@@ -13,7 +13,7 @@ import { loadDriverCodes } from "@/lib/driverCodes";
 import { VehicleSelect, useVehicles, invalidateVehiclesCache } from "@/components/Vehicles";
 import { fmtDate, fmtDateTime, inr, todayIso, FLEET_CITIES, normalizeCity } from "@/lib/format";
 
-const EMPTY = { name: "", mobile: "", city: "Bangalore", joining_date: "", handover_date: "", rent_start_date: "", relieving_date: "", relieving_reason: "", rejoin_date: "", payment_type: "rent", daily_rent: "", salary: "", commission_pct: "50", driver_code: "", status: "Active", current_vehicle_id: "" };
+const EMPTY = { name: "", mobile: "", city: "Bangalore", joining_date: "", handover_date: "", rent_start_date: "", relieving_date: "", relieving_reason: "", rejoin_date: "", payment_type: "rent", daily_rent: "", salary: "", commission_pct: "50", driver_code: "", status: "Active", current_vehicle_id: "", supervisor_id: "" };
 
 const F = ({ label, children }) => <div className="space-y-1"><Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{label}</Label>{children}</div>;
 
@@ -27,6 +27,9 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showRejoin, setShowRejoin] = useState(false);
+  const [staff, setStaff] = useState([]);
+  useEffect(() => { if (open) api.get("/users/staff").then(({ data }) => setStaff(data || [])).catch(() => setStaff([])); }, [open]);
+
   const [showRelievingDetails, setShowRelievingDetails] = useState(false);
   const initKeyRef = useRef("");
 
@@ -57,7 +60,7 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
             commission_pct: driver.commission_pct !== undefined && driver.commission_pct !== null ? String(driver.commission_pct) : "50",
             driver_code: driver.driver_code || "",
             status: driver.status || "Active",
-            current_vehicle_id: driver.current_vehicle_id || "",
+            current_vehicle_id: driver.current_vehicle_id || "", supervisor_id: driver.supervisor_id || "",
           }
         : { ...EMPTY, joining_date: today, handover_date: today, rent_start_date: today, payment_type: "rent", daily_rent: "850", current_vehicle_id: "" }
     );
@@ -154,7 +157,7 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
       salary: f.payment_type === "salary" ? (Number(f.salary) || 0) : null,
       commission_pct: f.payment_type === "commission" ? (Number(f.commission_pct) || 50) : null,
       status: f.status || "Active",
-      current_vehicle_id: f.current_vehicle_id || null,
+      current_vehicle_id: f.current_vehicle_id || null, supervisor_id: f.supervisor_id || null,
     };
     ["id", "summary", "adjustments", "created_at", "current_vehicle", "assignments", "vehicle_no", "package"].forEach((k) => delete body[k]);
     if (driver) {
@@ -365,6 +368,15 @@ export const DriverFormDialog = ({ open, onOpenChange, driver, onSaved }) => {
               <p className="text-[11px] text-muted-foreground leading-tight">
                 No rent charged from relieving date onwards.
               </p>
+            </F>
+            <F label="SUPERVISOR">
+              <Select value={f.supervisor_id || "none"} onValueChange={(val) => setF((prev) => ({ ...prev, supervisor_id: val === "none" ? "" : val }))}>
+                <SelectTrigger data-testid="driver-form-supervisor"><SelectValue placeholder="Select supervisor" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No supervisor</SelectItem>
+                  {staff.map((st) => (<SelectItem key={st.id} value={st.id}>{st.name}</SelectItem>))}
+                </SelectContent>
+              </Select>
             </F>
             {(showRelievingDetails || f.status === "Inactive" || Boolean(f.relieving_date) || Boolean(f.relieving_reason)) && (
               <div className="sm:col-span-2 space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
