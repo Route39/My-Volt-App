@@ -1544,7 +1544,7 @@ async def import_template(mode: str = "drivers_and_vehicles", user=Depends(requi
         ws.title = "Drivers Template"
         cols = ["DRIVER ID", "DRIVER NAME", "PHONE NUMBER", "CITY", "JOINING DATE", "RENT"]
         ws.append(cols)
-        ws.append(["R39D-TUP001", "varshini", "7904800475", "Tiruppur", "2026-10-03", 850])
+        ws.append(["R39D-TUP001", "varshini", "9000000001", "Tiruppur", "2026-10-03", 850])
         fname = "myvolt_drivers_template.xlsx"
     elif mode == "vehicles":
         ws.title = "Vehicles Template"
@@ -1556,7 +1556,7 @@ async def import_template(mode: str = "drivers_and_vehicles", user=Depends(requi
         ws.title = "Import Template"
         cols = ["Driver", "ID", "Phone", "Vehicle", "City", "Joining Date", "VIN", "Rental Ends", "Daily Rent (₹)", "Status"]
         ws.append(cols)
-        ws.append(["varshini", "R39D-TUP001", "7904800475", "TUP001 - hjjhjjhj", "Tiruppur", "2026-10-03", "MBX0007EF2B260000", "2026-11-25", 800, "Active"])
+        ws.append(["varshini", "R39D-TUP001", "9000000001", "TUP001 - hjjhjjhj", "Tiruppur", "2026-10-03", "MBX0007EF2B260000", "2026-11-25", 800, "Active"])
         ws.append(["Not Assigned", "", "", "141 - KA51AJ2624", "Bangalore", "", "MBX0007EF2B266083", "(blank)", 850, "available"])
         fname = "myvolt_import_template.xlsx"
     for c in ws[1]:
