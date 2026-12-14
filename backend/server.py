@@ -4667,7 +4667,8 @@ async def overview_fleet(date: Optional[str] = None, start: Optional[str] = None
         did = t.get("driver_id")
         if did:
             by_drv.setdefault((did, t.get("payment_date")), []).append(t)
-    assigned = {d["current_vehicle_id"] for d in active_drivers if d.get("current_vehicle_id")}
+    holders = await db.drivers.find({"current_vehicle_id": {"$ne": None}}, {"_id": 0, "current_vehicle_id": 1}).to_list(20000)
+    assigned = {d["current_vehicle_id"] for d in holders if d.get("current_vehicle_id")}
     cities = {}
     def C(n):
         n = normalize_city_name(n)
@@ -4677,12 +4678,12 @@ async def overview_fleet(date: Optional[str] = None, start: Optional[str] = None
             "expected": 0.0, "verified": 0.0, "pending_amount": 0.0, "unpaid_amount": 0.0, "outstanding": 0.0})
     for v in vehicles:
         c = C(v.get("city")); c["vehicles"] += 1
-        on = v["vehicle_id"] in assigned or v.get("rental_status") == "rented"
+        on = v["vehicle_id"] in assigned
         if on:
             c["rented"] += 1
         elif v.get("status", "Active") == "Active":
             c["available"] += 1
-        if v["vehicle_id"] not in assigned: c["vehicles_without_driver"] += 1
+        if not on: c["vehicles_without_driver"] += 1
     for d in all_drivers:
         c = C(d.get("city"))
         if d.get("status") == "Active":
