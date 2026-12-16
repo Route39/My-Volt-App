@@ -107,12 +107,12 @@ export const MonthlySheetDialog = ({
       };
       if (scope === "driver") params.driver_id = driver.id;
       else params.city = city;
-      if (scope === "city" && dateFrom) params.date_from = dateFrom;
-      if (scope === "city" && dateTo) params.date_to = dateTo;
+      if (dateFrom) params.date_from = dateFrom;
+      if (dateTo) params.date_to = dateTo;
 
       const r = await api.get("/calendar-sheet/export", { params, responseType: "blob" });
       const tag = scope === "driver" ? (driver.driver_code || driver.id) : (city === "all" ? "all_cities" : city);
-      downloadBlob(r.data, `myvolt_rent_${tag}_${month}.xlsx`.toLowerCase());
+      downloadBlob(r.data, `myvolt_rent_${tag}_${dateFrom && dateTo ? `${dateFrom}_to_${dateTo}` : month}.xlsx`.toLowerCase());
       toast.success("Monthly rent Excel downloaded — fill ACTION/UTR and upload back here");
     } catch (e) {
       toast.error(errMsg(e));
@@ -168,8 +168,8 @@ export const MonthlySheetDialog = ({
       };
       if (scope === "driver") params.driver_id = driver.id;
       else params.city = city;
-      if (scope === "city" && dateFrom) params.date_from = dateFrom;
-      if (scope === "city" && dateTo) params.date_to = dateTo;
+      if (dateFrom) params.date_from = dateFrom;
+      if (dateTo) params.date_to = dateTo;
       const { data } = await api.get("/calendar-sheet/preview-rows", { params });
       clearTimeout(debounceRef.current);
       reqSeqRef.current += 1;
@@ -395,7 +395,7 @@ export const MonthlySheetDialog = ({
               </Select>
             </div>
 
-            {scope === "city" && (
+            {(scope === "city" || scope === "driver") && (
               <>
                 <div className="space-y-1">
                   <Label htmlFor="ms-date-from" className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">From date (optional)</Label>

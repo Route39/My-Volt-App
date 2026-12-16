@@ -8,7 +8,7 @@ NOT an ERP. Explicitly EXCLUDES trips, passengers, fares, ride dispatch, trip re
 ## Architecture
 - Frontend: React 19 + Tailwind + shadcn/ui + recharts + framer/CSS animations. Dark "obsidian" command-center theme (Outfit + IBM Plex Sans).
 - Backend: FastAPI (single server.py) + Motor/MongoDB. All routes under /api.
-- Auth: JWT (httpOnly cookie `access_token` 12h) + bcrypt; Bearer fallback via localStorage `mv_token`. Brute-force lockout (5 fails → 429).
+- Auth: DB sessions (`sessions` collection) + httpOnly cookie `r39_session` (7 days) + bcrypt. Nothing stored in browser storage.
 - Multi-tenant: every doc scoped by `organization_id` (route39-org). City-level scoping for city_manager.
 - Collections: users, vehicles, drivers, driver_vehicle_assignments, rental_plans, rentals, rental_payments, vehicle_handovers, vehicle_returns, service_requests, vehicle_services, locations, documents, incidents, notifications, audit_logs, vehicle_transfers, login_attempts.
 

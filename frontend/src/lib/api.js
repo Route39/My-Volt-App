@@ -1,11 +1,11 @@
 import axios from "axios";
 
 export const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
-export const USER_KEY = "r39_user";
-export const TOKEN_KEY = "r39_token";
+// Staff login uses a secure httpOnly cookie + DB session (nothing saved in the browser).
 
 export const api = axios.create({
   baseURL: API,
+  withCredentials: true,
   headers: {
     "Cache-Control": "no-cache",
     Pragma: "no-cache",
@@ -25,19 +25,11 @@ export const clearImageCache = () => {
   imageCache.clear();
 };
 
-api.interceptors.request.use((cfg) => {
-  const token = localStorage.getItem(TOKEN_KEY);
-  if (token) cfg.headers["Authorization"] = `Bearer ${token}`;
-  return cfg;
-});
-
 api.interceptors.response.use(
   (res) => res,
   (err) => {
     const url = err?.config?.url || "";
     if (err?.response?.status === 401 && !url.includes("/auth/login")) {
-      localStorage.removeItem(TOKEN_KEY);
-      localStorage.removeItem(USER_KEY);
       clearImageCache();
       window.dispatchEvent(new Event("r39:unauthorized"));
     }

@@ -462,7 +462,7 @@ export default function AllDriversPage() {
     setExporting(true);
     try {
       const r = await api.get("/board", { params: { ...params_, format: "xlsx" }, responseType: "blob" });
-      downloadBlob(r.data, `all_drivers_${day}.xlsx`);
+      downloadBlob(r.data, `all_drivers_${rFrom && rTo ? `${rFrom}_to_${rTo}` : day}.xlsx`);
     } catch (e) {
       toast.error(errMsg(e));
     } finally {

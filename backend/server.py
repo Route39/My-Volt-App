@@ -134,7 +134,7 @@ async def _catch_all_errors(request, call_next):
         return JSONResponse(status_code=500, content={"detail": "Something went wrong on the server. Please try again."})
 api = APIRouter(prefix="/api")
 P = {"_id": 0}
-USER_P = {"_id": 0, "password_hash": 0}
+USER_P = {"_id": 0, "password_hash": 0, "sessions": 0}
 JWT_SECRET = os.environ.get("JWT_SECRET", "").strip()
 if not JWT_SECRET or JWT_SECRET == "route39-myvolt-jwt-secret-key-2026":
     raise RuntimeError("JWT_SECRET missing or insecure in backend/.env")
@@ -184,17 +184,40 @@ def inr(v):
 
 
 # ---------- auth (JWT bearer only) ----------
-async def current_user(authorization: Optional[str] = Header(None)):
-    if not authorization or not authorization.lower().startswith("bearer "):
+SESSION_COOKIE = "r39_session"
+SESSION_DAYS = 7
+COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "1") != "0"
+
+
+def _sid_hash(sid: str) -> str:
+    return hashlib.sha256(sid.encode("utf-8")).hexdigest()
+
+
+async def create_session(user: dict) -> str:
+    sid = secrets.token_urlsafe(32)
+    rec = {"sid_hash": _sid_hash(sid), "created_at": now_iso(), "revoked": False,
+           "expires_at": (datetime.now(timezone.utc) + timedelta(days=SESSION_DAYS)).isoformat()}
+    # Stored inside the user's own record (users.sessions) - keeps the last 10 logins
+    await db.users.update_one({"id": user["id"]}, {"$push": {"sessions": {"$each": [rec], "$slice": -10}}})
+    return sid
+
+
+def set_session_cookie(response: Response, sid: str):
+    response.set_cookie(SESSION_COOKIE, sid, httponly=True, secure=COOKIE_SECURE, samesite="lax",
+                        max_age=SESSION_DAYS * 86400, path="/")
+
+
+async def current_user(request: Request, authorization: Optional[str] = Header(None)):
+    sid = request.cookies.get(SESSION_COOKIE)
+    if sid:
+        su = await db.users.find_one({"sessions": {"$elemMatch": {"sid_hash": _sid_hash(sid), "revoked": False}}},
+                                     {"_id": 0, "id": 1, "sessions.$": 1})
+        sess = ((su or {}).get("sessions") or [None])[0]
+        if not sess or (sess.get("expires_at") or "") < now_iso():
+            raise HTTPException(401, "Session expired. Please sign in again.")
+        uid = su.get("id")
+    else:
         raise HTTPException(401, "Sign in to continue")
-    token = authorization.split(" ", 1)[1].strip()
-    try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
-    except Exception:
-        raise HTTPException(401, "Invalid or expired session. Please sign in again.")
-    if payload.get("type") == "driver_access" or payload.get("role") == "driver":
-        raise HTTPException(401, "Invalid session token for staff portal")
-    uid = payload.get("sub")
     if not uid:
         raise HTTPException(401, "Sign in to continue")
     u = await db.users.find_one({"id": uid, "active": True}, USER_P)
@@ -468,7 +491,7 @@ def clean_user_mobile(raw: str) -> str:
 
 
 @api.post("/auth/login")
-async def login(body: LoginIn):
+async def login(body: LoginIn, response: Response):
     raw_mobile = (body.mobile or body.phone or "").strip()
     if raw_mobile:
         mob = importer.clean_mobile(raw_mobile)
@@ -489,12 +512,18 @@ async def login(body: LoginIn):
     if not verify_password(body.password, u["password_hash"]):
         raise HTTPException(401, "Incorrect password. Please try again or ask your Admin to reset your password.")
     await audit(u, "User signed in", "user", u["id"], None, u.get("mobile") or u.get("email") or u["id"])
-    clean_user = {k: v for k, v in u.items() if k != "password_hash"}
-    return {"token": create_token(u), "user": clean_user}
+    clean_user = {k: v for k, v in u.items() if k not in ("password_hash", "sessions")}
+    set_session_cookie(response, await create_session(u))
+    return {"user": clean_user}
 
 
 @api.post("/auth/logout")
-async def logout(user=Depends(current_user)):
+async def logout(request: Request, response: Response, user=Depends(current_user)):
+    sid = request.cookies.get(SESSION_COOKIE)
+    if sid:
+        await db.users.update_one({"sessions.sid_hash": _sid_hash(sid)},
+                                  {"$set": {"sessions.$.revoked": True, "sessions.$.revoked_at": now_iso()}})
+    response.delete_cookie(SESSION_COOKIE, path="/")
     await audit(user, "User signed out", "user", user["id"], None, user.get("mobile") or user.get("email") or user["id"])
     return {"ok": True}
 
@@ -744,8 +773,20 @@ class _RentTxnView:
 
 rent_txns = _RentTxnView()
 
+def _plan_on(drv, ds: str) -> str:
+    cur = drv.get("payment_type") or "rent"
+    hist = sorted(drv.get("plan_history") or [], key=lambda h: h.get("from") or "")
+    if not hist:
+        return cur
+    plan = hist[0].get("prev") or cur
+    for h in hist:
+        if (h.get("from") or "") <= ds:
+            plan = h.get("plan") or plan
+    return plan
+
+
 def expected_between(drv, start: date, end: date, settings: Optional[dict] = None) -> float:
-    if (drv.get("payment_type") or "rent") != "rent":
+    if (drv.get("payment_type") or "rent") != "rent" and not drv.get("plan_history"):
         return 0.0
     if drv.get("status") == "Suspended":
         return 0.0
@@ -772,7 +813,10 @@ def expected_between(drv, start: date, end: date, settings: Optional[dict] = Non
         d = (s + timedelta(days=i)).isoformat()
         if d in free or _is_driver_relieved_on(drv, d) or (settings and _is_date_in_free_rent(d, settings)):
             continue
-        day_base = float(over[d]) if d in over else daily_rate
+        if _plan_on(drv, d) != "rent":
+            day_base = float(over.get(d, 0.0))
+        else:
+            day_base = float(over[d]) if d in over else daily_rate
         total += max(day_base - adj_by_date.get(d, 0.0), 0.0)
     return round(total, 2)
 
@@ -1058,6 +1102,14 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
             new["rejoin_date"] = None
 
     new["inactive_periods"] = inactive_periods
+
+    old_pt = old.get("payment_type") or "rent"
+    new_pt = new.get("payment_type") or old_pt
+    if new_pt != old_pt:
+        plan_from = rejoin_dt_val if (is_rejoining and rejoin_dt_val) else today_ist().isoformat()
+        hist = list(old.get("plan_history") or [])
+        hist.append({"from": plan_from, "plan": new_pt, "prev": old_pt, "at": now_iso(), "by": user.get("name")})
+        new["plan_history"] = hist
 
     # Clear stale custom package label so live daily_rent / scheme is always reflected in Driver App
     new["app_package_name"] = None
@@ -2801,8 +2853,9 @@ async def _load_calendar_sheet_context(scope: str, driver_id: Optional[str], cit
 
     d_ids = [d.get("id") for d in drivers]
     ym_prefix = f"{year:04d}-{month:02d}"
+    pd_q = {"$gte": date_from, "$lte": date_to} if (date_from and date_to) else {"$regex": f"^{ym_prefix}"}
     txns = await rent_txns.find(
-        {"driver_id": {"$in": d_ids}, "payment_date": {"$regex": f"^{ym_prefix}"}},
+        {"driver_id": {"$in": d_ids}, "payment_date": pd_q},
         P,
     ).sort("submitted_at", 1).to_list(200000)
     by_dd: dict[tuple[str, str], list[dict]] = {}
@@ -2829,6 +2882,8 @@ async def export_calendar_sheet(
     drivers, by_dd, settings, label, fname_part, ym_prefix = await _load_calendar_sheet_context(
         scope, driver_id, city, year, month, date_from, date_to
     )
+    if date_from and date_to:
+        ym_prefix = f"{date_from}_to_{date_to}"
     vf: dict[str, Any] = {"status": {"$ne": "Inactive"}}
     if scope == "driver" and drivers and drivers[0].get("city"):
         cq = city_query_filter(drivers[0]["city"])
@@ -2860,6 +2915,15 @@ async def export_calendar_sheet(
         vehicles=vehicles,
         is_relieved_fn=_is_driver_relieved_on,
     )
+    import io as _io
+    from openpyxl import load_workbook as _load_wb
+    _wb = _load_wb(_io.BytesIO(xlsx_bytes))
+    if "Rent Entries" in _wb.sheetnames:
+        for _n in [n for n in _wb.sheetnames if n != "Rent Entries"]:
+            del _wb[_n]
+    _buf = _io.BytesIO()
+    _wb.save(_buf)
+    xlsx_bytes = _buf.getvalue()
     await audit(user, "Monthly rent sheet exported", "report", fname_part, None, title)
     fname = f"myvolt_rent_{fname_part}_{ym_prefix}.xlsx".lower()
     return Response(
@@ -3375,7 +3439,7 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
         if not is_legacy and (not body.earnings or body.earnings <= 0):
             raise HTTPException(400, "Enter today's earnings" if ptype == "commission" else "Enter today's total collection")
         if body.earnings and body.earnings > 0:
-            due = round(body.earnings * (0.5 if ptype == "commission" else 1.0), 2)
+            due = round(body.earnings * ((float(drv.get("commission_pct") or 50) / 100) if ptype == "commission" else 1.0), 2)
     count = await db.transactions.count_documents({})
     ts_now = now_iso()
     uk = _active_utr_key(utr)
@@ -3699,9 +3763,11 @@ async def apply_edit(t, body: TxnEdit, user, label):
         if t.get("earnings") is not None or t.get("due_amount") is not None:
             changes["earnings"] = None
             changes["due_amount"] = None
+            await db.drivers.update_one({"id": t["driver_id"]}, {"$unset": {f"day_expected.{t['payment_date']}": ""}})
     elif body.earnings is not None and body.earnings != t.get("earnings"):
         changes["earnings"] = body.earnings
-        due = round(body.earnings * (0.5 if eff_ptype == "commission" else 1.0), 2)
+        _pct = float(((await db.drivers.find_one({"id": t["driver_id"]}, {"_id": 0, "commission_pct": 1})) or {}).get("commission_pct") or 50)
+        due = round(body.earnings * ((_pct / 100) if eff_ptype == "commission" else 1.0), 2)
         changes["due_amount"] = due
         eff_date = changes.get("payment_date") or t["payment_date"]
         await db.drivers.update_one({"id": t["driver_id"]}, {"$set": {f"day_expected.{eff_date}": due}})
@@ -4069,7 +4135,7 @@ async def attendance_list(day: str = Query("", alias="date"), city: str = "", us
         rec = (d.get("attendance") or {}).get(ds) or {}
         items.append({"driver_id": d["id"], "name": d.get("name"), "driver_code": d.get("driver_code"), "city": d.get("city"),
                       "mobile": d.get("mobile"), "supervisor_name": d.get("supervisor_name") or "",
-                      "status": _att_status(d, ds), "marked_by_name": rec.get("by_name"), "marked_at": rec.get("at")})
+                      "status": "half_day" if rec.get("half") else _att_status(d, ds), "half_amount": rec.get("half_amount"), "marked_by_name": rec.get("by_name"), "marked_at": rec.get("at")})
     counts = {}
     for it in items:
         counts[it["status"]] = counts.get(it["status"], 0) + 1
@@ -4090,13 +4156,35 @@ async def attendance_mark(body: dict, user=Depends(require("staff", "accounts", 
         raise HTTPException(400, "Future dates cannot be marked")
     if dd < today - timedelta(days=62):
         raise HTTPException(400, "Only the last 2 months can be marked")
-    if status not in ("present", "absent", "clear"):
-        raise HTTPException(400, "Status must be present, absent or clear")
+    if status not in ("present", "absent", "half_day", "clear"):
+        raise HTTPException(400, "Status must be present, half_day, absent or clear")
     if not ids:
         raise HTTPException(400, "Select at least one driver")
     q = {"id": {"$in": ids}}
     if user["role"] == "staff":
         q["supervisor_id"] = user["id"]
+    # Undo any earlier half-day rent on this date before applying the new mark
+    await db.drivers.update_many({**q, f"attendance.{ds}.half": True}, {"$unset": {f"day_expected.{ds}": ""}})
+    if status == "half_day":
+        try:
+            half_amt = float(body["amount"]) if body.get("amount") not in (None, "") else None
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Enter a valid half-day amount")
+        if half_amt is not None and half_amt <= 0:
+            raise HTTPException(400, "Half-day amount must be more than 0")
+        n = 0
+        async for d in db.drivers.find(q, {"_id": 0, "id": 1, "daily_rent": 1, "payment_type": 1}):
+            rec = {"status": "present", "half": True, "by": user["id"], "by_name": user.get("name"), "at": now_iso()}
+            st = {}
+            if (d.get("payment_type") or "rent") == "rent" and d.get("daily_rent"):
+                full = float(d["daily_rent"])
+                amt = round(min(half_amt if half_amt is not None else full / 2, full), 2)
+                st[f"day_expected.{ds}"] = amt
+                rec["half_amount"] = amt
+            st[f"attendance.{ds}"] = rec
+            await db.drivers.update_one({"id": d["id"]}, {"$set": st})
+            n += 1
+        return {"ok": True, "updated": n, "matched": n}
     if status == "clear":
         upd = {"$unset": {f"attendance.{ds}": ""}}
     else:
@@ -4561,6 +4649,8 @@ async def board(day: str = Query("", alias="date"), date_from: str = "", date_to
                 payment_type: str = "", active: str = "all", sort: str = "name", dir: str = "asc",
                 page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=2000), format: str = "json",
                 user=Depends(current_user)):
+    if date_from and date_from == date_to:
+        day = date_from
     try:
         d = date.fromisoformat(day) if day else today_ist()
     except ValueError:
@@ -4575,6 +4665,7 @@ async def board(day: str = Query("", alias="date"), date_from: str = "", date_to
         f["status"] = {"$ne": "Active"}
     drivers = await db.drivers.find(f, P).to_list(20000)
     settings = await get_settings()
+    rng_label = None
     if date_from and date_to and date_from != date_to:
         try:
             d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
@@ -4590,6 +4681,7 @@ async def board(day: str = Query("", alias="date"), date_from: str = "", date_to
             byd.setdefault(t["payment_date"], {}).setdefault(t["driver_id"], []).append(t)
         all_rows = [range_row(x, byd, days, settings) for x in drivers]
         d = d2
+        rng_label = f"{d1.isoformat()} to {d2.isoformat()}"
     else:
         by = {}
         async for t in rent_txns.find({"payment_date": d.isoformat()}, P).sort("submitted_at", 1):
@@ -4765,7 +4857,7 @@ async def board(day: str = Query("", alias="date"), date_from: str = "", date_to
         }
         return await xlsx_response(
             "all_drivers",
-            f"All Drivers – {d.isoformat()}",
+            f"All Drivers – {rng_label or d.isoformat()}",
             [c for _, c in BOARD_COLS],
             [[status_labels.get(r.get(k), r.get(k)) if k == "status" else r.get(k) for k, _ in BOARD_COLS] for r in rows],
             user,
@@ -5139,6 +5231,18 @@ async def driver_logout(request: _Request, response: Response):
 
 # ---------- driver app: rent account (computed from MyVolt rent rules) ----------
 def _driver_day_due(drv, ds):
+    base = _driver_day_due_base(drv, ds)
+    if base <= 0:
+        return base
+    rec = (drv.get("attendance") or {}).get(ds) or {}
+    if rec.get("half"):
+        half = (drv.get("day_expected") or {}).get(ds)
+        if half is not None:
+            return min(base, float(half))
+    return base
+
+
+def _driver_day_due_base(drv, ds):
     if _is_driver_relieved_on(drv, ds):
         return 0.0
     if joining_is_free_day(drv):
@@ -6297,6 +6401,7 @@ async def _finalize_driver_payment(
             exact_utr = gateway_txn_id
         rzp_sub_method = None
         rzp_vpa = None
+        rzp_captured = (rzp_client is None) and str(gateway_txn_id or "").startswith("SBX-")
         if rzp_client and gateway_txn_id and str(gateway_txn_id).startswith("pay_"):
             try:
                 rzp_payment = await asyncio.to_thread(rzp_client.payment.fetch, gateway_txn_id)
@@ -6306,6 +6411,7 @@ async def _finalize_driver_payment(
                     exact_utr = str(cand).strip().upper()
                 rzp_sub_method = (rzp_payment or {}).get("method")
                 rzp_vpa = (rzp_payment or {}).get("vpa")
+                rzp_captured = str((rzp_payment or {}).get("status") or "").lower() == "captured"
             except Exception as exc:
                 logger.info("Razorpay payment.fetch skipped/fallback for %s: %s", gateway_txn_id, exc)
 
@@ -6447,7 +6553,7 @@ async def _finalize_driver_payment(
                 "earnings": order.get("earnings"),
                 "platform_screenshots": platform_screenshots,
                 "is_split": bool(prior),
-                "status": "pending",
+                "status": "approved" if rzp_captured else "pending",
                 "source": "driver_app",
                 "app_payment_id": order["id"],
                 "razorpay_payment_id": gateway_txn_id,
@@ -6458,9 +6564,9 @@ async def _finalize_driver_payment(
                 "submitted_by": DRIVER_APP_USER["id"],
                 "submitted_by_name": DRIVER_APP_USER["name"],
                 "submitted_at": paid_at,
-                "verified_by": None,
-                "verified_by_name": None,
-                "verified_at": None,
+                "verified_by": RAZORPAY_VERIFIER["id"] if rzp_captured else None,
+                "verified_by_name": RAZORPAY_VERIFIER["name"] if rzp_captured else None,
+                "verified_at": paid_at if rzp_captured else None,
                 "rejection_reason": None,
                 "rejection_history": [],
                 "corrections": [],
@@ -6490,13 +6596,15 @@ async def _finalize_driver_payment(
                 continue
             created_ids.append(txn_id)
             new_created_ids.append((txn_id, d, amt, fid))
+            if order_ptype in ("commission", "salary"):
+                await db.drivers.update_one({"id": drv["id"], f"day_expected.{d}": {"$exists": False}}, {"$set": {f"day_expected.{d}": amt}})
             await audit(
                 DRIVER_APP_USER,
-                "Payment submitted via Driver App (Pending Accounts)",
+                "Payment via Driver App (Auto-verified: Razorpay captured)" if rzp_captured else "Payment submitted via Driver App (Pending Accounts)",
                 "transaction",
                 txn_id,
                 None,
-                f"{inr(amt)} · UTR {utr_val} · {gateway_txn_id} · {method_label} · driver app ({txn['payment_type']}) · pending accounts verification",
+                f"{inr(amt)} · UTR {utr_val} · {gateway_txn_id} · {method_label} · driver app ({txn['payment_type']}) · " + ("auto-verified (Razorpay captured)" if rzp_captured else "pending accounts verification"),
                 drv["id"],
             )
             total += amt
@@ -6740,13 +6848,14 @@ async def driver_payments_verify(body: DriverVerifyIn, drv=Depends(current_app_d
             f"Duplicate UTR {res.get('utr') or ''} — already recorded in another payment",
         )
 
+    auto_ok = bool(await db.transactions.find_one({"app_payment_id": order["id"], "status": "approved"}, {"_id": 1}))
     return {
         "ok": True,
         "already": res.get("already", False),
         "status": "paid",
-        "txn_status": "pending",
-        "pending_verification": True,
-        "payment_status": "submitted",
+        "txn_status": "approved" if auto_ok else "pending",
+        "pending_verification": not auto_ok,
+        "payment_status": "paid" if auto_ok else "submitted",
         "transaction_id": res["transaction_id"],
         "utr": res.get("utr") or res["transaction_id"],
         "razorpay_payment_id": res.get("razorpay_payment_id") or res["transaction_id"],

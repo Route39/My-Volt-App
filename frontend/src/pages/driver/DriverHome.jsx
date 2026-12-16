@@ -225,11 +225,14 @@ export default function DriverHome() {
         : Number(sel.daily_rate || driver?.daily_rent || 0))
     : barSingleAmount;
   const pendingTotal = Number(account?.rent_due || 0);
-  const showPendingTotal = (driver?.payment_type || "rent") === "rent" && unpaidDates.length > 1 && pendingTotal > 0 && (!sel || sel.date === account?.today_date || unpaidDates.includes(sel.date));
+  const showPendingTotal = false;
+  const pendingInfo = (driver?.payment_type || "rent") === "rent" && unpaidDates.length > 0 && pendingTotal > 0
+    ? ` · Total pending ${inr(pendingTotal)} (${unpaidDates.length} day${unpaidDates.length > 1 ? "s" : ""})`
+    : "";
   const stickyDate = sel?.date || payTargetDate;
   const stickyDateLabel = showPendingTotal
     ? `${unpaidDates.length} days pending · ${fmtShortDay(unpaidDates[0])} to ${fmtShortDay(unpaidDates[unpaidDates.length - 1])}`
-    : (fmtWeekdayDate(payTargetDate, true) || (todaySingleAmount > 0 ? "Today's Daily Rent" : "Pending Rent"));
+    : (fmtWeekdayDate(payTargetDate, true) || (todaySingleAmount > 0 ? "Today's Daily Rent" : "Pending Rent")) + pendingInfo;
 
   const pkgName = (driver?.package_name || rental?.package_name || "").toLowerCase();
   const limit_km = driver?.package_limit_km || 0;

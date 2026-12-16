@@ -6,7 +6,7 @@ const LOCK_KEY = "pkg_unlocked_until";
 const LOCK_DURATION_MS = 10 * 60 * 1000; // 10 minutes
 
 function getUnlockedUntil() {
-  // Use memory-only storage (no localStorage per user rules)
+  // Use memory-only storage (nothing saved in the browser)
   return window.__pkgUnlockedUntil || null;
 }
 function setUnlockedUntil(ts) {

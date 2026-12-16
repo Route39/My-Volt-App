@@ -7,12 +7,13 @@ import { PageHeader, EmptyState } from "@/components/kit";
 
 const META = {
   present:  { label: "Present",    cls: "bg-green-50 text-green-700 ring-green-200",    dot: "bg-green-500" },
+  half_day: { label: "Half Day",   cls: "bg-amber-50 text-amber-700 ring-amber-200",    dot: "bg-amber-500" },
   absent:   { label: "Absent",     cls: "bg-red-50 text-red-700 ring-red-200",          dot: "bg-red-500" },
   week_off: { label: "Week Off",   cls: "bg-purple-50 text-purple-700 ring-purple-200", dot: "bg-purple-500" },
   unmarked: { label: "Not marked", cls: "bg-slate-50 text-slate-600 ring-slate-200",    dot: "bg-slate-400" },
 };
-const KEYS = ["present", "absent", "week_off", "unmarked"];
-const FILTERS = [["all", "All"], ["unmarked", "Not marked"], ["present", "Present"], ["absent", "Absent"], ["week_off", "Week Off"]];
+const KEYS = ["present", "half_day", "absent", "week_off", "unmarked"];
+const FILTERS = [["all", "All"], ["unmarked", "Not marked"], ["present", "Present"], ["half_day", "Half Day"], ["absent", "Absent"], ["week_off", "Week Off"]];
 const MAX_DAYS = 31;
 
 const shift = (s, n) => { const d = new Date(s + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
@@ -41,6 +42,7 @@ export default function AttendancePage() {
   const [filter, setFilter] = useState("all");
   const [sel, setSel] = useState(new Set());
   const [busy, setBusy] = useState(null);
+  const [half, setHalf] = useState(null);
 
   const presets = [
     ["Today", today, today],
@@ -63,7 +65,7 @@ export default function AttendancePage() {
       .then((lists) => {
         const map = {};
         lists.forEach((items) => items.forEach((i) => {
-          if (!map[i.driver_id]) map[i.driver_id] = { ...i, present: 0, absent: 0, week_off: 0, unmarked: 0 };
+          if (!map[i.driver_id]) map[i.driver_id] = { ...i, present: 0, half_day: 0, absent: 0, week_off: 0, unmarked: 0 };
           map[i.driver_id][KEYS.includes(i.status) ? i.status : "unmarked"] += 1;
         }));
         const rows = Object.values(map), counts = {};
@@ -83,11 +85,11 @@ export default function AttendancePage() {
   const toggle = (id) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const toggleAll = () => setSel(allSel ? new Set() : new Set(shown.map((i) => i.driver_id)));
 
-  const mark = async (ids, status) => {
+  const mark = async (ids, status, extra = {}) => {
     if (!ids.length) { toast.error("Select drivers first"); return; }
     setBusy(status + (ids.length === 1 ? ids[0] : ""));
     try {
-      const r = await api.post("/attendance", { date: day, driver_ids: ids, status });
+      const r = await api.post("/attendance", { date: day, driver_ids: ids, status, ...extra });
       toast.success(`${r.data.matched} driver(s) marked ${status === "clear" ? "cleared" : status}`);
       load();
     } catch (e) {
@@ -167,6 +169,7 @@ export default function AttendancePage() {
           <span className="px-1 font-semibold">{sel.size} selected</span>
           <button disabled={!!busy} onClick={() => mark([...sel], "present")} className="inline-flex items-center gap-1 rounded-lg bg-green-600 px-3 py-1.5 font-semibold text-white shadow-sm hover:bg-green-700 disabled:opacity-50"><Check className="h-4 w-4" />Mark Present</button>
           <button disabled={!!busy} onClick={() => mark([...sel], "absent")} className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1.5 font-semibold text-white shadow-sm hover:bg-red-700 disabled:opacity-50"><X className="h-4 w-4" />Mark Absent</button>
+          <button disabled={!!busy} onClick={() => { if (!sel.size) { toast.error("Select drivers first"); return; } setHalf({ ids: [...sel], amount: "" }); }} className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-3 py-1.5 font-semibold text-white shadow-sm hover:bg-amber-600 disabled:opacity-50">½ Mark Half Day</button>
           <button disabled={!!busy} onClick={() => mark([...sel], "clear")} className="inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-50"><Eraser className="h-4 w-4" />Clear</button>
         </div>
       )}
@@ -198,7 +201,7 @@ export default function AttendancePage() {
                   return (
                     <tr key={i.driver_id} className="hover:bg-slate-50">
                       <td className="px-4 py-3">{driver}</td><td className={th}>{i.city}</td><td className={`${th} text-slate-500`}>{i.supervisor_name || "-"}</td>
-                      <td className={`${th} text-center font-semibold text-green-700`}>{i.present}</td>
+                      <td className={`${th} text-center font-semibold text-green-700`}>{i.present}{i.half_day ? ` +${i.half_day}½` : ""}</td>
                       <td className={`${th} text-center font-semibold text-red-700`}>{i.absent}</td>
                       <td className={`${th} text-center font-semibold text-purple-700`}>{i.week_off}</td>
                       <td className={`${th} text-center text-slate-500`}>{i.unmarked}</td>
@@ -216,7 +219,7 @@ export default function AttendancePage() {
                     <td className={th}>{i.city}</td>
                     <td className={`${th} text-slate-500`}>{i.supervisor_name || "-"}</td>
                     <td className={th}>
-                      <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ${m.cls}`}><span className={`h-1.5 w-1.5 rounded-full ${m.dot}`} />{m.label}</span>
+                      <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ${m.cls}`}><span className={`h-1.5 w-1.5 rounded-full ${m.dot}`} />{m.label}{i.half_amount ? ` · ₹${i.half_amount}` : ""}</span>
                       {i.marked_by_name && <div className="mt-1 text-[11px] text-slate-400">by {i.marked_by_name}</div>}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right">
@@ -224,6 +227,8 @@ export default function AttendancePage() {
                         <div className="inline-flex overflow-hidden rounded-lg border shadow-sm">
                           <button disabled={!!busy || i.status === "present"} onClick={() => mark([i.driver_id], "present")}
                             className={`px-3 py-1.5 text-xs font-semibold ${i.status === "present" ? "bg-green-600 text-white" : "bg-white text-green-700 hover:bg-green-50"}`}>P</button>
+                          <button disabled={!!busy || i.status === "half_day"} onClick={() => setHalf({ ids: [i.driver_id], amount: "" })}
+                            className={`border-l px-3 py-1.5 text-xs font-semibold ${i.status === "half_day" ? "bg-amber-500 text-white" : "bg-white text-amber-700 hover:bg-amber-50"}`}>H</button>
                           <button disabled={!!busy || i.status === "absent"} onClick={() => mark([i.driver_id], "absent")}
                             className={`border-l px-3 py-1.5 text-xs font-semibold ${i.status === "absent" ? "bg-red-600 text-white" : "bg-white text-red-700 hover:bg-red-50"}`}>A</button>
                         </div>
@@ -234,6 +239,30 @@ export default function AttendancePage() {
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {half && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4" onClick={() => setHalf(null)}>
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <div className="text-lg font-bold text-slate-900">Mark Half Day</div>
+            <div className="mt-1 text-sm text-slate-500">{half.ids.length} driver(s) · {day}. Enter the rent for this half day.</div>
+            <input autoFocus type="number" min="1" step="1" value={half.amount}
+              onChange={(e) => setHalf({ ...half, amount: e.target.value })}
+              placeholder="Amount ₹ (empty = half of daily rent)"
+              className="mt-4 h-11 w-full rounded-xl border px-3 text-sm outline-none focus:ring-2 focus:ring-amber-200" />
+            <div className="mt-4 flex justify-end gap-2">
+              <button onClick={() => setHalf(null)} className="rounded-lg border px-4 py-2 text-sm text-slate-600 hover:bg-slate-50">Cancel</button>
+              <button disabled={!!busy}
+                onClick={async () => {
+                  const a = half.amount === "" ? undefined : Number(half.amount);
+                  if (a !== undefined && !(a > 0)) { toast.error("Enter a valid amount"); return; }
+                  await mark(half.ids, "half_day", a !== undefined ? { amount: a } : {});
+                  setHalf(null);
+                }}
+                className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-600 disabled:opacity-50">Save Half Day</button>
+            </div>
+          </div>
         </div>
       )}
     </div>
