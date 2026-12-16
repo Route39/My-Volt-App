@@ -152,7 +152,7 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
     if (submitting || uploading || scanning) return;
     setError("");
     const utrClean = form.utr.trim().replace(/[^A-Za-z0-9]/g, "");
-    if (!isLegacyMonth && (utrClean.length < 12 || utrClean.length > 17)) {
+    if (!isLegacyMonth && (form.method !== "Cash" || utrClean.length > 0) && (utrClean.length < 12 || utrClean.length > 17)) {
       setError("UTR must be 12 to 17 letters/digits (e.g. MBX0007EF2B267298)");
       return;
     }
@@ -239,7 +239,7 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
   const showActionTabs = mode === "new";
   const weekOffFull = !isLegacyMonth && weekOffsUsed >= weekOffLimit;
   const showPaymentForm = !showActionTabs || action === "payment" || action === "vehicle_issue" || (action === "ev_issue" && evReplacement === true);
-  const utrCheck = useUtrCheck(form.utr, { excludeId: txn?.id || null, enabled: open && showPaymentForm && !isLegacyMonth });
+  const utrCheck = useUtrCheck(form.utr, { excludeId: txn?.id || null, enabled: open && showPaymentForm && !isLegacyMonth && form.method !== "Cash" });
   const dialogTitle = !showActionTabs
     ? TITLES[mode]
     : action === "week_off"
@@ -489,9 +489,9 @@ export const PaymentDialog = ({ open, onOpenChange, mode = "new", driver, date, 
           <div className="space-y-1.5">
             <Label htmlFor="utr">
               UTR / Transaction ref.
-              {isLegacyMonth && <span className="font-normal text-muted-foreground"> (optional)</span>}
+              {(isLegacyMonth || form.method === "Cash") && <span className="font-normal text-muted-foreground"> (optional)</span>}
             </Label>
-            <Input id="utr" required={!isLegacyMonth} value={form.utr} maxLength={17} onChange={(e) => setForm((f) => ({ ...f, utr: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 17) }))} placeholder={isLegacyMonth ? "Optional (leave empty if unavailable)" : "e.g. 432198765012"} className="h-11 font-mono" data-testid="payment-utr-input" />
+            <Input id="utr" required={!isLegacyMonth && form.method !== "Cash"} value={form.utr} maxLength={17} onChange={(e) => setForm((f) => ({ ...f, utr: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 17) }))} placeholder={isLegacyMonth ? "Optional (leave empty if unavailable)" : "e.g. 432198765012"} className="h-11 font-mono" data-testid="payment-utr-input" />
             {(!isLegacyMonth || form.utr.trim().length > 0) && (
               <UtrStatusLine utr={form.utr} status={utrCheck} testId="payment-utr-status" />
             )}

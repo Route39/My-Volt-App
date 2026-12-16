@@ -3369,6 +3369,10 @@ async def get_txn_or_404(tid):
 async def validate_payment(method, utr, file_id, exclude_id=None, exclude_group_id=None):
     utr = (utr or "").strip().upper()
     utr_k = _utr_key(utr)
+    if (method or "").strip().lower() == "cash" and not utr_k:
+        if file_id and not await db.files.find_one({"id": file_id, "is_deleted": False}):
+            raise HTTPException(400, "Screenshot not found, please upload again")
+        return ""
     if not (12 <= len(utr_k) <= 17):
         raise HTTPException(400, "UTR must be 12 to 17 letters/digits (e.g. MBX0007EF2B267298)")
     dup = await find_duplicate_utr(utr, exclude_id=exclude_id, exclude_group_id=exclude_group_id)
@@ -3610,7 +3614,7 @@ async def approve_txn(tid: str, user=Depends(require("accounts", "admin"))):
         raise HTTPException(403, "You cannot approve a payment you entered yourself")
     if user["id"] == t.get("amount_modified_by"):
         raise HTTPException(403, "You cannot approve a payment where you changed the payment amount")
-    if len(_utr_key(t.get("utr"))) < 6:
+    if (t.get("method") or "").strip().lower() != "cash" and len(_utr_key(t.get("utr"))) < 6:
         raise HTTPException(400, "Cannot approve: valid UTR / transaction reference (min 6 alphanumeric characters) is required")
     gid = t.get("group_id")
     dup = await find_duplicate_utr(t["utr"], exclude_id=tid, exclude_group_id=gid)
