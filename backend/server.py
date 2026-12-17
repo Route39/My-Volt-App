@@ -718,7 +718,12 @@ def _is_driver_relieved_on(drv, ds: str) -> bool:
 ATTENDANCE_START = "2026-12-17"  # from this date, a day is Absent unless a supervisor marks Present
 
 
+ATTENDANCE_ENABLED = False  # attendance-based rent turned off for now (set True to enable again)
+
+
 def _absent_dates(drv) -> set:
+    if not ATTENDANCE_ENABLED:
+        return set()
     att = drv.get("attendance") or {}
     out = {k for k, v in att.items() if k >= ATTENDANCE_START and (v or {}).get("status") == "absent"}
     try:
@@ -734,6 +739,8 @@ def _absent_dates(drv) -> set:
 
 
 def _attendance_unmarked(drv, ds) -> bool:
+    if not ATTENDANCE_ENABLED:
+        return False
     if ds < ATTENDANCE_START or ds > today_ist().isoformat():
         return False
     if ((drv.get("attendance") or {}).get(ds) or {}).get("status"):
@@ -3491,7 +3498,7 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
     return txn
 
 
-def _collapse_grouped_txns(docs: list[dict]) -> list[dict]:
+def _collapse_grouped_txns(docs: list[dict], in_range_only: bool = False) -> list[dict]:
     """Collapse multi-day combined transactions sharing group_id+status into ONE single payment row showing total amount and all dates."""
     if not docs:
         return []
@@ -3524,6 +3531,11 @@ def _collapse_grouped_txns(docs: list[dict]) -> list[dict]:
         merged["group_txn_ids"] = [m["id"] for m in sorted(members, key=lambda x: (x.get("payment_date") or "", x.get("id") or ""))]
         if dates:
             merged["payment_date"] = dates[-1]
+        if in_range_only:
+            member_dates = sorted({m.get("payment_date") for m in members if m.get("payment_date")})
+            merged["amount"] = sum_amt
+            if member_dates:
+                merged["payment_date"] = member_dates[-1]
         if not merged.get("file_id"):
             merged["file_id"] = next((m.get("file_id") for m in members if m.get("file_id")), None)
         out.append(merged)
@@ -3588,7 +3600,7 @@ async def list_txns(status: Optional[str] = None, driver_id: Optional[str] = Non
     sort_key = sort if sort in {"submitted_at", "payment_date", "amount", "driver_name", "status", "verified_at"} else "submitted_at"
     cur = db.transactions.find(f, P).sort([(sort_key, 1 if dir == "asc" else -1), ("id", -1)])
     raw_docs = await cur.to_list(50000)
-    docs = _collapse_grouped_txns(raw_docs) if grouped else raw_docs
+    docs = _collapse_grouped_txns(raw_docs, in_range_only=bool(payment_date or month or date_from or date_to)) if grouped else raw_docs
     if grouped and sort_key in ("amount", "payment_date"):
         docs.sort(key=lambda x: (x.get(sort_key) or 0) if sort_key == "amount" else (x.get(sort_key) or ""), reverse=(dir != "asc"))
     if format == "xlsx":
@@ -4303,7 +4315,7 @@ async def build_report(kind, report_date, driver_id, date_from, date_to, city=""
         txns = await rent_txns.find({**base, "status": st}, P).sort(sort).to_list(10000)
         title = {"pending": "Pending Accounts Verification", "verified": "Verified Payments", "rejected": "Rejected Payments"}[kind]
         extra = [("rejection_reason", "Rejection Reason")] if kind == "rejected" else []
-        return title, *txn_rows(_collapse_grouped_txns(txns), extra)
+        return title, *txn_rows(_collapse_grouped_txns(txns, in_range_only=bool(rng)), extra)
     if kind == "driver_history":
         if not driver_id:
             raise HTTPException(400, "Select a driver")
