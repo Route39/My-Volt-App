@@ -2,11 +2,12 @@ import DateRangeFilter, { inRange } from "@/components/DateRangeFilter";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { Plus, CalendarDays, Pencil, SlidersHorizontal, ArrowLeftRight, FileUp, FileSpreadsheet, Download, Loader2, MapPin, Trash2, X } from "lucide-react";
+import { Plus, CalendarDays, Pencil, SlidersHorizontal, ArrowLeftRight, FileUp, FileSpreadsheet, Download, Loader2, MapPin, Trash2, X, UserX, UserCheck, History } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { DriverFormDialog, AdjustmentsDialog } from "@/components/DriverDialogs";
+import { InactiveRejoinDialog, InactivePeriodsDialog } from "@/components/DriverStatusDialogs";
 import { VehicleAssignDialog } from "@/components/Vehicles";
 import { ImportDialog } from "@/components/ImportDialog";
 import { MonthlySheetDialog } from "@/components/MonthlySheetDialog";
@@ -34,6 +35,8 @@ export default function DriversPage() {
   const [dr, setDr] = useState({ from: "", to: "" });
   const [edit, setEdit] = useState(undefined);
   const [adj, setAdj] = useState(null);
+  const [statusDlg, setStatusDlg] = useState(null);
+  const [periodsDrv, setPeriodsDrv] = useState(null);
   const [veh, setVeh] = useState(null);
   const [toDelete, setToDelete] = useState(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -404,6 +407,18 @@ export default function DriversPage() {
                     <Button size="icon" variant="ghost" className="h-8 w-8" title="Adjustments" onClick={(e) => { e.stopPropagation(); setAdj(d); }} data-testid={`driver-adjust-${d.id}`}>
                       <SlidersHorizontal className="h-4 w-4" />
                     </Button>
+                    {d.status === "Inactive" ? (
+                      <Button size="icon" variant="ghost" className="h-8 w-8 text-emerald-700" title="Rejoin" onClick={(e) => { e.stopPropagation(); setStatusDlg({ driver: d, mode: "rejoin" }); }} data-testid={`driver-rejoin-${d.id}`}>
+                        <UserCheck className="h-4 w-4" />
+                      </Button>
+                    ) : (
+                      <Button size="icon" variant="ghost" className="h-8 w-8 text-[#B91C1C]" title="Mark Inactive" onClick={(e) => { e.stopPropagation(); setStatusDlg({ driver: d, mode: "inactive" }); }} data-testid={`driver-inactive-${d.id}`}>
+                        <UserX className="h-4 w-4" />
+                      </Button>
+                    )}
+                    <Button size="icon" variant="ghost" className="h-8 w-8" title="Inactive periods" onClick={(e) => { e.stopPropagation(); setPeriodsDrv(d); }} data-testid={`driver-periods-${d.id}`}>
+                      <History className="h-4 w-4" />
+                    </Button>
                     <Button size="icon" variant="ghost" className="h-8 w-8" title="Edit" onClick={(e) => { e.stopPropagation(); setEdit(d); }} data-testid={`driver-edit-${d.id}`}>
                       <Pencil className="h-4 w-4" />
                     </Button>
@@ -426,6 +441,8 @@ export default function DriversPage() {
         <Pager page={paged.page} pageSize={paged.size} total={paged.total} onPage={paged.setPage} testId="drivers-pager" />
       </div>
       <DriverFormDialog open={edit !== undefined} onOpenChange={(o) => !o && setEdit(undefined)} driver={edit} onSaved={load} />
+      <InactiveRejoinDialog open={!!statusDlg} onOpenChange={(o) => !o && setStatusDlg(null)} driver={statusDlg?.driver} mode={statusDlg?.mode} onSaved={load} />
+      <InactivePeriodsDialog open={!!periodsDrv} onOpenChange={(o) => !o && setPeriodsDrv(null)} driver={periodsDrv} onSaved={load} />
       <AdjustmentsDialog open={!!adj} onOpenChange={(o) => !o && setAdj(null)} driver={adj} onSaved={load} />
       <VehicleAssignDialog open={!!veh} onOpenChange={(o) => !o && setVeh(null)} driver={veh} onSaved={load} />
       <ImportDialog open={importOpen} onOpenChange={setImportOpen} defaultMode="drivers" onImported={load} />

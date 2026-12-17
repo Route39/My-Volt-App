@@ -326,6 +326,7 @@ class DriverIn(BaseModel):
     rent_start_date: Optional[str] = None
     relieving_date: Optional[str] = None
     relieving_reason: Optional[str] = None
+    rejoin_reason: Optional[str] = None
     rejoin_date: Optional[str] = None
     daily_rent: Optional[float] = 0.0
     payment_type: Literal["rent", "commission", "salary"] = "rent"
@@ -1037,6 +1038,7 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
     new["relieving_date"] = (new.get("relieving_date") or "").strip() or None
     new["relieving_reason"] = (new.get("relieving_reason") or "").strip() or None
     new["rejoin_date"] = (new.get("rejoin_date") or "").strip() or None
+    new["rejoin_reason"] = (new.get("rejoin_reason") or "").strip() or None
     new.update(await _supervisor_fields(new.get("supervisor_id")))
     for dk in ("joining_date", "handover_date", "rent_start_date", "relieving_date", "rejoin_date"):
         if new.get(dk):
@@ -1066,6 +1068,7 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
                     "relieving_date": rel_prev,
                     "relieving_reason": old.get("relieving_reason") or new.get("relieving_reason") or "",
                     "rejoin_date": rejoin_dt_val,
+                    "rejoin_reason": new.get("rejoin_reason") or "",
                     "rejoined_at": now_iso(),
                 }
                 if not any(p.get("relieving_date") == rel_prev and p.get("rejoin_date") == rejoin_dt_val for p in inactive_periods):
@@ -1081,6 +1084,7 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
             inactive_periods[-1] = {
                 **inactive_periods[-1],
                 "rejoin_date": rejoin_dt_val,
+                "rejoin_reason": new.get("rejoin_reason") or "",
                 "rejoined_at": now_iso(),
             }
     elif activating_from_inactive:
@@ -1092,6 +1096,7 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
                 "relieving_date": rel_prev,
                 "relieving_reason": old.get("relieving_reason") or new.get("relieving_reason") or "",
                 "rejoin_date": eff_rejoin,
+                "rejoin_reason": new.get("rejoin_reason") or "",
                 "rejoined_at": now_iso(),
             }
             if not any(p.get("relieving_date") == rel_prev and p.get("rejoin_date") == eff_rejoin for p in inactive_periods):
@@ -1174,6 +1179,43 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
         await assign_vehicle(drv_now, target_vid, user, "Updated from Driver Profile")
     await renumber_driver_codes()
     return await get_driver(did, user)
+
+
+class InactivePeriodIn(BaseModel):
+    relieving_date: str
+    relieving_reason: Optional[str] = ""
+    rejoin_date: str
+    rejoin_reason: Optional[str] = ""
+
+
+class InactivePeriodsBody(BaseModel):
+    periods: list[InactivePeriodIn]
+
+
+@api.put("/drivers/{did}/inactive-periods")
+async def update_inactive_periods(did: str, body: InactivePeriodsBody, user=Depends(require("staff", "accounts", "admin"))):
+    await get_driver_or_404(did)
+    who = (user.get("name") or user.get("email")) if isinstance(user, dict) else None
+    out, prev_end = [], None
+    for x in sorted(body.periods, key=lambda q: q.relieving_date):
+        r0, r1 = x.relieving_date.strip(), x.rejoin_date.strip()
+        for v in (r0, r1):
+            try:
+                date.fromisoformat(v)
+            except ValueError:
+                raise HTTPException(400, f"Invalid date {v}; expected YYYY-MM-DD")
+        if r1 < r0:
+            raise HTTPException(400, f"Rejoin date {r1} is before inactive date {r0}")
+        if len((x.relieving_reason or "").strip()) < 2 or len((x.rejoin_reason or "").strip()) < 2:
+            raise HTTPException(400, "Inactive reason and rejoin reason are required")
+        if prev_end and r0 < prev_end:
+            raise HTTPException(400, f"Inactive period starting {r0} overlaps the previous one")
+        prev_end = r1
+        out.append({"relieving_date": r0, "relieving_reason": (x.relieving_reason or "").strip(),
+                    "rejoin_date": r1, "rejoin_reason": (x.rejoin_reason or "").strip(),
+                    "edited_at": now_iso(), "edited_by": who})
+    await db.drivers.update_one({"id": did}, {"$set": {"inactive_periods": out}})
+    return {"ok": True, "inactive_periods": out}
 
 
 @api.delete("/drivers/{did}")
@@ -8547,6 +8589,132 @@ async def create_combined_txn(body: _CombinedTxnIn, user=Depends(require("staff"
                 f"{inr(body.amount)} · {n} days ({dates[0]} to {dates[-1]}) · UTR {utr} · {body.method} · {gid}", drv.get("id"))
     return {"group_id": gid, "transactions": out}
 # =================== end Combined days rent ===================
+
+
+# =================== Driver inactive / rejoin periods ===================
+class InactiveActionIn(BaseModel):
+    date: str
+    reason: str = Field(min_length=2)
+
+
+class InactivePeriodIn(BaseModel):
+    relieving_date: str
+    relieving_reason: str = Field(min_length=2)
+    rejoin_date: str
+    rejoin_reason: Optional[str] = ""
+
+
+def _ip_date(v, label):
+    v = (v or "").strip()
+    try:
+        date.fromisoformat(v)
+    except ValueError:
+        raise HTTPException(400, f"Invalid {label}; expected YYYY-MM-DD")
+    return v
+
+
+def _ip_validate(drv, periods):
+    sp = sorted(periods, key=lambda p: p.get("relieving_date") or "")
+    join = drv.get("joining_date") or ""
+    for p in sp:
+        if p["rejoin_date"] <= p["relieving_date"]:
+            raise HTTPException(400, f"Rejoin date must be after inactive date ({p['relieving_date']})")
+        if join and p["relieving_date"] < join:
+            raise HTTPException(400, f"Inactive date cannot be before joining date ({join})")
+    for a, b in zip(sp, sp[1:]):
+        if b["relieving_date"] < a["rejoin_date"]:
+            raise HTTPException(400, f"Periods overlap: {a['relieving_date']} to {a['rejoin_date']} and {b['relieving_date']} to {b['rejoin_date']}")
+    cur = (drv.get("relieving_date") or "").strip()
+    if drv.get("status") == "Inactive" and cur and sp and sp[-1]["rejoin_date"] > cur:
+        raise HTTPException(400, f"A past period cannot end after the current inactive date ({cur})")
+    return sp
+
+
+async def _ip_save(drv, periods, user, note):
+    upd = {"inactive_periods": periods}
+    if drv.get("status") != "Inactive":
+        last = periods[-1] if periods else {}
+        upd.update({"rejoin_date": last.get("rejoin_date"), "rejoin_reason": last.get("rejoin_reason"),
+                    "last_relieving_date": last.get("relieving_date"), "last_relieving_reason": last.get("relieving_reason")})
+    await db.drivers.update_one({"id": drv["id"]}, {"$set": upd})
+    await audit(user, "Driver inactive period updated", "driver", drv["id"], None, note, drv["id"])
+    return await get_driver(drv["id"], user)
+
+
+@api.post("/drivers/{did}/mark-inactive")
+async def driver_mark_inactive(did: str, body: InactiveActionIn, user=Depends(require("staff", "accounts", "admin"))):
+    drv = await get_driver_or_404(did)
+    if drv.get("status") == "Inactive":
+        raise HTTPException(400, "Driver is already inactive")
+    ds = _ip_date(body.date, "inactive date")
+    if drv.get("joining_date") and ds < drv["joining_date"]:
+        raise HTTPException(400, f"Inactive date cannot be before joining date ({drv['joining_date']})")
+    if any(ds < (p.get("rejoin_date") or "") for p in (drv.get("inactive_periods") or [])):
+        raise HTTPException(400, "Inactive date overlaps an earlier inactive period")
+    reason = body.reason.strip()
+    await db.drivers.update_one({"id": did}, {"$set": {"status": "Inactive", "relieving_date": ds, "relieving_reason": reason,
+                                                       "inactive_since": now_iso(), "rejoin_date": None, "rejoin_reason": None}})
+    await audit(user, "Driver marked inactive", "driver", did, None, f"From {ds} · {reason}", did)
+    return await get_driver(did, user)
+
+
+@api.post("/drivers/{did}/rejoin")
+async def driver_rejoin(did: str, body: InactiveActionIn, user=Depends(require("staff", "accounts", "admin"))):
+    drv = await get_driver_or_404(did)
+    if drv.get("status") != "Inactive":
+        raise HTTPException(400, "Only inactive drivers can rejoin")
+    ds = _ip_date(body.date, "rejoin date")
+    rel = (drv.get("relieving_date") or "").strip() or (drv.get("inactive_since") or "")[:10] or today_ist().isoformat()
+    if ds <= rel:
+        raise HTTPException(400, f"Rejoin date must be after the inactive date ({rel})")
+    reason = body.reason.strip()
+    periods = list(drv.get("inactive_periods") or [])
+    periods.append({"relieving_date": rel, "relieving_reason": drv.get("relieving_reason") or "", "rejoin_date": ds,
+                    "rejoin_reason": reason, "rejoined_at": now_iso(), "by": user.get("name")})
+    periods = sorted(periods, key=lambda p: p.get("relieving_date") or "")
+    await db.drivers.update_one({"id": did}, {"$set": {"status": "Active", "inactive_periods": periods, "relieving_date": None,
+        "relieving_reason": None, "last_relieving_date": rel, "last_relieving_reason": drv.get("relieving_reason"),
+        "rejoin_date": ds, "rejoin_reason": reason}})
+    await audit(user, "Driver rejoined", "driver", did, None, f"Rejoined {ds} (inactive {rel}) · {reason}", did)
+    return await get_driver(did, user)
+
+
+def _ip_from_body(body, user, base=None):
+    return {**(base or {}), "relieving_date": _ip_date(body.relieving_date, "inactive date"),
+            "relieving_reason": body.relieving_reason.strip(), "rejoin_date": _ip_date(body.rejoin_date, "rejoin date"),
+            "rejoin_reason": (body.rejoin_reason or "").strip(), "edited_at": now_iso(), "edited_by": user.get("name")}
+
+
+@api.post("/drivers/{did}/inactive-periods")
+async def driver_add_period(did: str, body: InactivePeriodIn, user=Depends(require("staff", "accounts", "admin"))):
+    drv = await get_driver_or_404(did)
+    p = _ip_from_body(body, user)
+    periods = _ip_validate(drv, list(drv.get("inactive_periods") or []) + [p])
+    return await _ip_save(drv, periods, user, f"Added {p['relieving_date']} to {p['rejoin_date']} · {p['relieving_reason']}")
+
+
+@api.put("/drivers/{did}/inactive-periods/{idx}")
+async def driver_edit_period(did: str, idx: int, body: InactivePeriodIn, user=Depends(require("staff", "accounts", "admin"))):
+    drv = await get_driver_or_404(did)
+    periods = list(drv.get("inactive_periods") or [])
+    if idx < 0 or idx >= len(periods):
+        raise HTTPException(404, "Period not found")
+    old = periods[idx]
+    periods[idx] = _ip_from_body(body, user, old)
+    periods = _ip_validate(drv, periods)
+    return await _ip_save(drv, periods, user, f"Edited {old.get('relieving_date')} to {old.get('rejoin_date')} -> {body.relieving_date} to {body.rejoin_date}")
+
+
+@api.delete("/drivers/{did}/inactive-periods/{idx}")
+async def driver_delete_period(did: str, idx: int, user=Depends(require("staff", "accounts", "admin"))):
+    drv = await get_driver_or_404(did)
+    periods = list(drv.get("inactive_periods") or [])
+    if idx < 0 or idx >= len(periods):
+        raise HTTPException(404, "Period not found")
+    old = periods.pop(idx)
+    return await _ip_save(drv, periods, user, f"Deleted {old.get('relieving_date')} to {old.get('rejoin_date')}")
+# =================== end Driver inactive / rejoin periods ===================
+
 
 
 app.include_router(api)
