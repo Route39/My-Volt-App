@@ -92,10 +92,6 @@ function DriverShell() {
   // Redirect any legacy /driver/kyc links to Home
   if (loc.pathname.startsWith("/driver/kyc")) return <Navigate to="/driver" replace />;
 
-  // Inactive account: render dedicated screen directly without mounting Home/Calendar queries
-  if (isInactiveAccount) {
-    return <InactiveAccountScreen driver={data?.driver} message={data?.inactive_message} />;
-  }
 
   return (
     <div className="h-[100dvh] w-full bg-slate-100 flex flex-col items-center overflow-hidden" onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>

@@ -1,5 +1,6 @@
 import { ArrowLeftRight, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DriverStatusActions } from "@/components/DriverStatusActions";
 import { fmtDate, inr } from "@/lib/format";
 
 const Field = ({ label, value, mono, testId }) => (
@@ -22,6 +23,7 @@ export const DriverCard = ({ driver, onChangeVehicle, onEdit }) => (
         <span className={`${statusCls[driver.status] || "st-none"} st-pill rounded-full px-2 py-0.5 text-[11px] font-medium`} data-testid="driver-card-status">
           {driver.status}
         </span>
+        {onEdit && <DriverStatusActions driver={driver} />}
         {onEdit && (
           <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={onEdit} data-testid="driver-card-edit-button">
             <Pencil className="mr-1 h-3 w-3" />Edit
