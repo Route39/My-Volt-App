@@ -715,12 +715,12 @@ def _is_driver_relieved_on(drv, ds: str) -> bool:
     return False
 
 
-ATTENDANCE_START = "2026-12-15"  # from this date, a day is Absent unless a supervisor marks Present
+ATTENDANCE_START = "2026-12-17"  # from this date, a day is Absent unless a supervisor marks Present
 
 
 def _absent_dates(drv) -> set:
     att = drv.get("attendance") or {}
-    out = {k for k, v in att.items() if (v or {}).get("status") == "absent"}
+    out = {k for k, v in att.items() if k >= ATTENDANCE_START and (v or {}).get("status") == "absent"}
     try:
         d, today = date.fromisoformat(ATTENDANCE_START), today_ist()
         while d <= today:
@@ -731,6 +731,16 @@ def _absent_dates(drv) -> set:
     except Exception:
         pass
     return out
+
+
+def _attendance_unmarked(drv, ds) -> bool:
+    if ds < ATTENDANCE_START or ds > today_ist().isoformat():
+        return False
+    if ((drv.get("attendance") or {}).get(ds) or {}).get("status"):
+        return False
+    if ds in (drv.get("week_off_dates") or []) or ds in (drv.get("rent_free_dates") or []):
+        return False
+    return ((drv.get("day_statuses") or {}).get(ds) or {}).get("type") is None
 
 
 def _driver_free_dates(drv) -> set:
@@ -4128,8 +4138,6 @@ def _att_status(drv, ds):
 async def attendance_list(day: str = Query("", alias="date"), city: str = "", user=Depends(require("staff", "accounts", "admin"))):
     ds = day or today_ist().isoformat()
     q = {"status": {"$ne": "Inactive"}}
-    if user["role"] == "staff":
-        q["supervisor_id"] = user["id"]
     if city:
         q["city"] = city
     proj = {"_id": 0, "id": 1, "name": 1, "driver_code": 1, "city": 1, "mobile": 1, "supervisor_name": 1, "attendance": 1, "day_statuses": 1}
@@ -4165,8 +4173,6 @@ async def attendance_mark(body: dict, user=Depends(require("staff", "accounts", 
     if not ids:
         raise HTTPException(400, "Select at least one driver")
     q = {"id": {"$in": ids}}
-    if user["role"] == "staff":
-        q["supervisor_id"] = user["id"]
     # Undo any earlier half-day rent on this date before applying the new mark
     await db.drivers.update_many({**q, f"attendance.{ds}.half": True}, {"$unset": {f"day_expected.{ds}": ""}})
     if status == "half_day":
@@ -5477,6 +5483,7 @@ async def _driver_account(drv):
         "historical_rent_due": due,
         "historical_unpaid_dates": unpaid,
         "is_free_today": today_is_free,
+        "today_attendance_pending": _attendance_unmarked(drv, today_str),
         "free_rent_active": is_today_free,
         "free_rent_reason": free_reason if is_today_free else None,
         "free_rent_image_url": free_image_url if is_today_free else None,
@@ -7927,7 +7934,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             status_label = "Partial Paid"
         elif is_global_free or (ds in free) or is_week_off or is_adj_waived:
             status = "rent_free"
-            status_label = "Week-off (No Need to Pay)" if is_week_off else "Absent (No Rent)" if ds in _absent_dates(drv) else ("No Rent (Waived)" if (is_adj_waived and not is_global_free and ds not in free) else "No Rent (Free Day)")
+            status_label = "Week-off (No Need to Pay)" if is_week_off else "Attendance Not Marked Yet" if (not is_global_free and _attendance_unmarked(drv, ds)) else "Absent (No Rent)" if ds in _absent_dates(drv) else ("No Rent (Waived)" if (is_adj_waived and not is_global_free and ds not in free) else "No Rent (Free Day)")
         elif not active and rejected:
             status = "rejected"
             status_label = "Payment Rejected"
@@ -7981,6 +7988,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             "status_label": status_label,
             "payment_type": pt,
             "commission_pct": float(drv.get("commission_pct") or 50.0) if pt == "commission" else None,
+            "attendance_pending": bool(status == "rent_free" and not is_global_free and _attendance_unmarked(drv, ds)),
             "is_free": (False if status in ("paid", "verified", "pending", "partial") else (is_before_joining or is_joining_free or is_relieved or is_global_free or is_pre_launch_past or (ds in free) or is_week_off or is_adj_waived)),
             "is_week_off": (False if status in ("paid", "verified", "pending", "partial") else is_week_off),
             "is_paid": bool(is_paid_day),
@@ -8621,6 +8629,49 @@ async def run_seed():
         logger.error("ID migration failed: %s", e)
 
 
+async def auto_verify_captured_razorpay(limit: int = 3000) -> int:
+    """Auto-approve pending app payments whose Razorpay payment status is captured."""
+    if not rzp_client:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+    q = {
+        "status": "pending",
+        "razorpay_payment_id": {"$regex": "^pay_"},
+        "duplicate_utr_flag": {"$ne": True},
+        "$or": [{"rzp_checked_at": {"$exists": False}}, {"rzp_checked_at": {"$lt": cutoff}}],
+    }
+    docs = await db.transactions.find(q, {"_id": 0, "id": 1, "razorpay_payment_id": 1, "driver_id": 1}).to_list(limit)
+    if not docs:
+        return 0
+    sem = asyncio.Semaphore(5)
+
+    async def _fetch(pid):
+        async with sem:
+            try:
+                pay = await asyncio.to_thread(rzp_client.payment.fetch, pid)
+                return pid, str((pay or {}).get("status") or "").lower()
+            except Exception as exc:
+                logger.info("Razorpay status check failed for %s: %s", pid, exc)
+                return pid, ""
+
+    statuses = dict(await asyncio.gather(*(_fetch(x) for x in {d["razorpay_payment_id"] for d in docs})))
+    n = 0
+    for d in docs:
+        now = now_iso()
+        if statuses.get(d["razorpay_payment_id"]) == "captured":
+            res = await db.transactions.update_one(
+                {"id": d["id"], "status": "pending"},
+                {"$set": {"status": "approved", "verified_by": RAZORPAY_VERIFIER["id"],
+                          "verified_by_name": RAZORPAY_VERIFIER["name"], "verified_at": now, "rzp_checked_at": now}},
+            )
+            if res.modified_count:
+                n += 1
+                await audit(RAZORPAY_VERIFIER, "Transaction auto-verified (Razorpay captured)", "transaction", d["id"], "pending", "approved", d.get("driver_id"))
+        else:
+            await db.transactions.update_one({"id": d["id"]}, {"$set": {"rzp_checked_at": now}})
+    return n
+
+
 async def periodic_razorpay_reconcile():
     await asyncio.sleep(15)
     first_run = True
@@ -8635,6 +8686,9 @@ async def periodic_razorpay_reconcile():
                 lookback_days=45 if first_run else 14,
                 max_pages=10 if first_run else 3,
             )
+            r3 = await auto_verify_captured_razorpay()
+            if r3:
+                logger.info("Auto-verified %s captured Razorpay payment(s)", r3)
             first_run = False
             tot = r0.get("reconciled", 0) + r1.get("reconciled", 0) + r2.get("reconciled", 0)
             if tot:

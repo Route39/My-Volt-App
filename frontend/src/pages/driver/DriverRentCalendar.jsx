@@ -289,7 +289,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
               const isPreLaunch = d.status === "pre_launch" || d.status === "before_joining";
               const isInactive = d.status === "inactive";
               const isWeekOff = !isPreLaunch && !isInactive && isDayWeekOff(d);
-              const isFree = !isPreLaunch && !isInactive && (isWeekOff || d.status === "rent_free" || d.is_free);
+              const isFree = !isPreLaunch && !isInactive && (isWeekOff || ((d.status === "rent_free" || d.is_free) && !d.attendance_pending));
               const isPaid = isDayPaid(d);
               const isDue = d.status === "due";
               const isRejected = d.status === "rejected";
@@ -371,7 +371,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
               const isBeforeJoining = d.status === "before_joining" || d.status === "pre_launch";
               const isInactive = d.status === "inactive";
               const isWeekOff = !isBeforeJoining && !isInactive && isDayWeekOff(d);
-              const isFree = !isBeforeJoining && !isInactive && (isWeekOff || d.status === "rent_free" || d.is_free);
+              const isFree = !isBeforeJoining && !isInactive && (isWeekOff || ((d.status === "rent_free" || d.is_free) && !d.attendance_pending));
               const isPaid = isDayPaid(d);
               const isDue = d.status === "due";
               const isRejected = d.status === "rejected";
@@ -495,7 +495,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
                 </span>
               ) : selectedDay.is_free ? (
                 <span className="text-purple-700 font-extrabold">
-                  {isDayWeekOff(selectedDay) ? "₹0 (Week-off)" : "₹0 (No Rent)"}
+                  {isDayWeekOff(selectedDay) ? "₹0 (Week-off)" : selectedDay.attendance_pending ? "Attendance not marked yet" : "₹0 (No Rent)"}
                 </span>
               ) : (
                 inr(selectedDay.daily_rate ?? 0)
@@ -532,7 +532,7 @@ export default function DriverRentCalendar({ onPayDay = null, onUploadRejectedPr
               <div className="rounded-xl bg-purple-100/70 border border-purple-200 p-2.5 space-y-1">
                 <div className="text-xs font-bold text-purple-900 flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-purple-700" />
-                  {selectedDay.reason || "No Rent Day — ₹0 Due"}
+                  {selectedDay.attendance_pending ? "Attendance not marked yet — rent will show once you are marked Present" : (selectedDay.reason || "No Rent Day — ₹0 Due")}
                 </div>
               </div>
             )

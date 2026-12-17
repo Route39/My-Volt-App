@@ -536,7 +536,7 @@ export default function DriverHome() {
             isTodayFree ? (
               <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/30 border border-emerald-300/60 text-emerald-100 rounded-full text-xs font-bold shadow-sm" data-testid="free-rent-status-pill">
                 <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
-                <span>Today: No Rent Required (₹0)</span>
+                <span>{account?.today_attendance_pending ? "Today: Attendance not marked yet" : "Today: No Rent Required (₹0)"}</span>
               </div>
             ) : account?.today_pending_verification ? (
               <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-500/30 border border-amber-300/60 text-amber-100 rounded-full text-xs font-bold shadow-sm" data-testid="pending-verification-pill">
@@ -558,7 +558,7 @@ export default function DriverHome() {
             isTodayFree ? (
               <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/30 border border-emerald-300/60 text-emerald-100 rounded-full text-xs font-bold shadow-sm" data-testid="free-rent-status-pill">
                 <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
-                <span>Today: No Rent Required (₹0)</span>
+                <span>{account?.today_attendance_pending ? "Today: Attendance not marked yet" : "Today: No Rent Required (₹0)"}</span>
               </div>
             ) : account?.today_pending_verification ? (
               <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-500/30 border border-amber-300/60 text-amber-100 rounded-full text-xs font-bold shadow-sm" data-testid="pending-verification-pill">
@@ -579,7 +579,7 @@ export default function DriverHome() {
           ) : isTodayFree ? (
             <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/30 border border-emerald-300/60 text-emerald-100 rounded-full text-xs font-bold shadow-sm" data-testid="free-rent-status-pill">
               <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
-              <span>Today: No Rent Required (₹0)</span>
+              <span>{account?.today_attendance_pending ? "Today: Attendance not marked yet" : "Today: No Rent Required (₹0)"}</span>
             </div>
           ) : account?.today_pending_verification ? (
             <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-amber-500/30 border border-amber-300/60 text-amber-100 rounded-full text-xs font-bold shadow-sm" data-testid="pending-verification-pill">
