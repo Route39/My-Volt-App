@@ -474,8 +474,9 @@ export default function PayModal({
                   <div className="space-y-2" data-testid="commission-platform-uploads">
                     <div className="flex items-center justify-between">
                       <label className="text-xs font-bold text-slate-700">Ride Screenshots</label>
-                      <span className="text-[11px] font-medium text-slate-400">Optional</span>
+                      <span className="text-[11px] font-semibold text-red-600">Required *</span>
                     </div>
+                    <p className="text-[11px] text-slate-500">Upload the screenshot of the app you drove (Rapido / Ola / Uber)</p>
                     <div className="grid grid-cols-3 gap-2.5">
                       {PLATFORMS.map((p) => {
                         const sel = platformFiles[p.key];
@@ -540,7 +541,7 @@ export default function PayModal({
 
             <button
               onClick={pay}
-              disabled={phase === "processing" || payDisabled || !(payableAmount > 0) || (askNextDate && !nextDate)}
+              disabled={phase === "processing" || payDisabled || !(payableAmount > 0) || (askNextDate && !nextDate) || (showPlatformUploads && !Object.values(platformFiles).some(Boolean))}
               data-testid="pay-now-btn"
               className="mt-5 w-full h-12 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
             >
