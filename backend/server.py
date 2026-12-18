@@ -686,8 +686,27 @@ def _is_driver_relieved_on(drv, ds: str) -> bool:
     return False
 
 
+ATTENDANCE_START = "2026-12-15"  # from this date, a day is Absent unless a supervisor marks Present
+
+
+def _absent_dates(drv) -> set:
+    att = drv.get("attendance") or {}
+    out = {k for k, v in att.items() if (v or {}).get("status") == "absent"}
+    try:
+        d, today = date.fromisoformat(ATTENDANCE_START), today_ist()
+        while d <= today:
+            ds = d.isoformat()
+            if (att.get(ds) or {}).get("status") != "present":
+                out.add(ds)
+            d += timedelta(days=1)
+    except Exception:
+        pass
+    return out
+
+
 def _driver_free_dates(drv) -> set:
     free = set(drv.get("rent_free_dates") or [])
+    free.update(_absent_dates(drv))
     free.update(drv.get("week_off_dates") or [])
     for k, v in (drv.get("day_statuses") or {}).items():
         if isinstance(v, dict) and v.get("no_ride"):
@@ -4023,6 +4042,67 @@ async def recent_app_payments(limit: int = Query(20, ge=1, le=100), user=Depends
         "today_count": len(today_units),
         "today_amount": round(sum(float(t.get("amount") or 0) for t in today_txns), 2),
     }
+
+
+# ---------- supervisor attendance ----------
+def _att_status(drv, ds):
+    rec = (drv.get("attendance") or {}).get(ds) or {}
+    if rec.get("status"):
+        return rec["status"]
+    if ((drv.get("day_statuses") or {}).get(ds) or {}).get("type") == "week_off":
+        return "week_off"
+    return "present" if ds < ATTENDANCE_START else "unmarked"
+
+
+@api.get("/attendance")
+async def attendance_list(day: str = Query("", alias="date"), city: str = "", user=Depends(require("staff", "accounts", "admin"))):
+    ds = day or today_ist().isoformat()
+    q = {"status": {"$ne": "Inactive"}}
+    if user["role"] == "staff":
+        q["supervisor_id"] = user["id"]
+    if city:
+        q["city"] = city
+    proj = {"_id": 0, "id": 1, "name": 1, "driver_code": 1, "city": 1, "mobile": 1, "supervisor_name": 1, "attendance": 1, "day_statuses": 1}
+    drivers = await db.drivers.find(q, proj).sort("name", 1).to_list(5000)
+    items = []
+    for d in drivers:
+        rec = (d.get("attendance") or {}).get(ds) or {}
+        items.append({"driver_id": d["id"], "name": d.get("name"), "driver_code": d.get("driver_code"), "city": d.get("city"),
+                      "mobile": d.get("mobile"), "supervisor_name": d.get("supervisor_name") or "",
+                      "status": _att_status(d, ds), "marked_by_name": rec.get("by_name"), "marked_at": rec.get("at")})
+    counts = {}
+    for it in items:
+        counts[it["status"]] = counts.get(it["status"], 0) + 1
+    return {"date": ds, "start": ATTENDANCE_START, "items": items, "counts": counts}
+
+
+@api.post("/attendance")
+async def attendance_mark(body: dict, user=Depends(require("staff", "accounts", "admin"))):
+    ds = body.get("date") or ""
+    status = body.get("status")
+    ids = list({x for x in (body.get("driver_ids") or []) if x})
+    try:
+        dd = date.fromisoformat(ds)
+    except ValueError:
+        raise HTTPException(400, "Invalid date")
+    today = today_ist()
+    if dd > today:
+        raise HTTPException(400, "Future dates cannot be marked")
+    if dd < today - timedelta(days=62):
+        raise HTTPException(400, "Only the last 2 months can be marked")
+    if status not in ("present", "absent", "clear"):
+        raise HTTPException(400, "Status must be present, absent or clear")
+    if not ids:
+        raise HTTPException(400, "Select at least one driver")
+    q = {"id": {"$in": ids}}
+    if user["role"] == "staff":
+        q["supervisor_id"] = user["id"]
+    if status == "clear":
+        upd = {"$unset": {f"attendance.{ds}": ""}}
+    else:
+        upd = {"$set": {f"attendance.{ds}": {"status": status, "by": user["id"], "by_name": user.get("name"), "at": now_iso()}}}
+    res = await db.drivers.update_many(q, upd)
+    return {"ok": True, "updated": res.modified_count, "matched": res.matched_count}
 
 
 # ---------- notifications ----------
@@ -7489,9 +7569,11 @@ async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
     acct = await _driver_account(full)
     if any(d < today_iso for d in (acct.get("unpaid_dates") or [])):
         raise HTTPException(400, "Please pay your pending rent first, then apply for week-off.")
+    pending_reqs = await db.week_off_requests.find({"driver_id": drv["id"], "status": "pending"}, P).to_list(100)
     new_dates = []
     for mon in sorted({d[:7] for d in dates}):
         used = {k for k, v in day_statuses.items() if k.startswith(mon) and v.get("type") == "week_off"}
+        used |= {x for r in pending_reqs for x in r.get("dates", []) if x.startswith(mon)}
         add = [d for d in dates if d[:7] == mon and d not in used]
         if len(used) + len(add) > 3:
             raise HTTPException(400, f"Week off limit reached for {mon}: maximum 3 per month ({len(used)} already used).")
@@ -7506,24 +7588,75 @@ async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
         if await db.transactions.find_one({"driver_id": drv["id"], "payment_date": d, "status": {"$ne": "rejected"}}):
             raise HTTPException(400, f"A payment is already recorded for {d}")
     now = now_iso()
-    for d in new_dates:
+    doc = {
+        "id": f"wo_{uuid.uuid4().hex[:12]}",
+        "driver_id": drv["id"], "driver_name": full.get("name"), "driver_code": full.get("driver_code"),
+        "city": full.get("city"), "month": new_dates[0][:7],
+        "dates": new_dates, "status": "pending", "auto_marked": False, "created_at": now,
+    }
+    await db.week_off_requests.insert_one(doc)
+    doc.pop("_id", None)
+    admins = await db.users.find({"role": {"$in": ["admin", "accounts", "staff"]}, "is_active": True}, {"_id": 0, "id": 1}).to_list(100)
+    if admins:
+        pretty = ", ".join(date.fromisoformat(d).strftime("%d %b") for d in new_dates)
+        await db.notifications.insert_many([{
+            "id": str(uuid.uuid4()), "user_id": a["id"], "type": "week_off_request",
+            "week_off_request_id": doc["id"], "driver_id": drv["id"], "read": False, "created_at": now,
+            "message": f"Week-off request from {full.get('name') or 'Driver'} ({full.get('driver_code') or ''}): {pretty}",
+        } for a in admins])
+    return {"ok": True, "request": doc}
+
+
+@api.get("/week-off-requests")
+async def list_week_off_requests(status: str = "pending", user=Depends(require("staff", "accounts", "admin"))):
+    q = {} if status == "all" else {"status": status}
+    items = await db.week_off_requests.find(q, P).sort("created_at", -1).to_list(500)
+    return {"items": items}
+
+
+@api.post("/week-off-requests/{rid}/approve")
+async def approve_week_off_request(rid: str, user=Depends(require("staff", "accounts", "admin"))):
+    r = await db.week_off_requests.find_one({"id": rid}, P)
+    if not r or r.get("status") != "pending":
+        raise HTTPException(400, "Request not found or already processed")
+    drv = await db.drivers.find_one({"id": r["driver_id"]}, P)
+    if not drv:
+        raise HTTPException(404, "Driver not found")
+    ds_all = drv.get("day_statuses") or {}
+    now = now_iso()
+    ok, skipped = [], []
+    for d in r.get("dates", []):
+        if d in ds_all or await db.transactions.find_one({"driver_id": drv["id"], "payment_date": d, "status": {"$ne": "rejected"}}):
+            skipped.append(d)
+            continue
         entry = {
             "type": "week_off", "replacement_given": None, "replacement_vehicle_id": None,
             "reason": "Week Off (applied by driver)", "no_ride": True,
-            "marked_by": drv["id"], "marked_by_name": full.get("name") or "Driver", "marked_at": now,
+            "marked_by": drv["id"], "marked_by_name": drv.get("name") or "Driver", "marked_at": now,
+            "approved_by": user["id"], "approved_by_name": user.get("name"),
         }
         await db.drivers.update_one({"id": drv["id"]}, {
             "$set": {f"day_statuses.{d}": entry},
             "$addToSet": {"rent_free_dates": d, "week_off_dates": d},
         })
-    doc = {
-        "id": f"wo_{uuid.uuid4().hex[:12]}",
-        "driver_id": drv["id"], "month": new_dates[0][:7],
-        "dates": new_dates, "status": "approved", "auto_marked": True, "created_at": now,
-    }
-    await db.week_off_requests.insert_one(doc)
-    doc.pop("_id", None)
-    return {"ok": True, "request": doc}
+        ok.append(d)
+    await db.week_off_requests.update_one({"id": rid}, {"$set": {
+        "status": "approved" if ok else "rejected", "dates": ok or r.get("dates", []), "skipped_dates": skipped,
+        "reviewed_by": user["id"], "reviewed_by_name": user.get("name"), "reviewed_at": now}})
+    await db.notifications.update_many({"week_off_request_id": rid}, {"$set": {"read": True}})
+    return {"ok": True, "approved": ok, "skipped": skipped}
+
+
+@api.post("/week-off-requests/{rid}/reject")
+async def reject_week_off_request(rid: str, body: dict = None, user=Depends(require("staff", "accounts", "admin"))):
+    r = await db.week_off_requests.find_one({"id": rid}, P)
+    if not r or r.get("status") != "pending":
+        raise HTTPException(400, "Request not found or already processed")
+    await db.week_off_requests.update_one({"id": rid}, {"$set": {
+        "status": "rejected", "reject_reason": (body or {}).get("reason") or "",
+        "reviewed_by": user["id"], "reviewed_by_name": user.get("name"), "reviewed_at": now_iso()}})
+    await db.notifications.update_many({"week_off_request_id": rid}, {"$set": {"read": True}})
+    return {"ok": True}
 
 
 @api.post("/driver/week-off/cancel")
@@ -7681,7 +7814,7 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             status_label = "Partial Paid"
         elif is_global_free or (ds in free) or is_week_off or is_adj_waived:
             status = "rent_free"
-            status_label = "Week-off (No Need to Pay)" if is_week_off else ("No Rent (Waived)" if (is_adj_waived and not is_global_free and ds not in free) else "No Rent (Free Day)")
+            status_label = "Week-off (No Need to Pay)" if is_week_off else "Absent (No Rent)" if ds in _absent_dates(drv) else ("No Rent (Waived)" if (is_adj_waived and not is_global_free and ds not in free) else "No Rent (Free Day)")
         elif not active and rejected:
             status = "rejected"
             status_label = "Payment Rejected"

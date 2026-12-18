@@ -33,7 +33,9 @@ export const NotificationBell = () => {
     await api.post(`/notifications/${n.id}/read`);
     setOpen(false);
     load();
-    if (n.type === "driver_payment_received" && n.txn_id) {
+    if (n.type === "week_off_request") {
+      nav("/week-off-requests");
+    } else if (n.type === "driver_payment_received" && n.txn_id) {
       nav(`/transactions/${n.txn_id}`);
     } else if (n.driver_id && n.payment_date) {
       nav(`/calendar?driver=${n.driver_id}&month=${n.payment_date.slice(0, 7)}`);
