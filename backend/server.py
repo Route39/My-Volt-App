@@ -6005,6 +6005,9 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
                 raise HTTPException(400, f"Uploaded {plat.title()} screenshot not found, please upload again")
             clean_platform_shots[plat] = fid_str
 
+    if body.kind in ("commission", "salary") and not clean_platform_shots:
+        raise HTTPException(400, "Ride screenshot required (Rapido / Ola / Uber)")
+
     if body.payment_date:
         try:
             pd_obj = date.fromisoformat(body.payment_date)
