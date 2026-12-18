@@ -224,8 +224,12 @@ export default function DriverHome() {
         ? Math.max(0, Number(sel.daily_rate || driver?.daily_rent || 0) - Number(sel.amount || 0))
         : Number(sel.daily_rate || driver?.daily_rent || 0))
     : barSingleAmount;
+  const pendingTotal = Number(account?.rent_due || 0);
+  const showPendingTotal = (driver?.payment_type || "rent") === "rent" && unpaidDates.length > 1 && pendingTotal > 0 && (!sel || sel.date === account?.today_date || unpaidDates.includes(sel.date));
   const stickyDate = sel?.date || payTargetDate;
-  const stickyDateLabel = fmtWeekdayDate(payTargetDate, true) || (todaySingleAmount > 0 ? "Today's Daily Rent" : "Pending Rent");
+  const stickyDateLabel = showPendingTotal
+    ? `${unpaidDates.length} days pending · ${fmtShortDay(unpaidDates[0])} to ${fmtShortDay(unpaidDates[unpaidDates.length - 1])}`
+    : (fmtWeekdayDate(payTargetDate, true) || (todaySingleAmount > 0 ? "Today's Daily Rent" : "Pending Rent"));
 
   const pkgName = (driver?.package_name || rental?.package_name || "").toLowerCase();
   const limit_km = driver?.package_limit_km || 0;
@@ -893,7 +897,7 @@ export default function DriverHome() {
             ) : (
               <>
                 <div className="text-2xl font-bold text-red-600 leading-none mb-1" data-testid="home-sticky-rent-amount">
-                  {inr(payTargetAmount)}
+                  {inr(showPendingTotal ? pendingTotal : payTargetAmount)}
                 </div>
                 <div className="text-xs text-slate-700 font-semibold" data-testid="home-sticky-rent-label">
                   {stickyDateLabel}
@@ -904,6 +908,7 @@ export default function DriverHome() {
           <button
             data-testid="home-pay-btn"
             onClick={() => {
+              if (showPendingTotal) { setPayDay(null); setPay("outstanding"); return; }
               setPayDay({ date: payTargetDate, daily_rate: payTargetAmount, payment_type: driver?.payment_type || "rent" });
               setPay("daily");
             }}

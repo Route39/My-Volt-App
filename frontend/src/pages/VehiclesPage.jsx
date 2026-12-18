@@ -1,3 +1,4 @@
+import DateRangeFilter, { inRange } from "@/components/DateRangeFilter";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -270,6 +271,7 @@ export default function VehiclesPage() {
   const [savedInit] = useState(() => (hasUrlFilters ? null : getCachedFilterState(VEHICLES_FILTER_KEY, null)));
   const [q, setQ] = useState(() => savedInit?.q || "");
   const [rows, setRows] = useState([]);
+  const [dr, setDr] = useState({ from: "", to: "" });
   const [edit, setEdit] = useState(undefined);
   const [assign, setAssign] = useState(null);
   const [details, setDetails] = useState(null);
@@ -324,9 +326,9 @@ export default function VehiclesPage() {
         const statusOk = status === "all" || v.status === status || displayStatus === status;
         const cityOk = city === "all" || normalizeCity(v.city) === normalizeCity(city);
         const assignOk = assignment === "all" || (assignment === "assigned" ? !!v.current_driver : !v.current_driver);
-        return statusOk && cityOk && assignOk;
+        return statusOk && cityOk && assignOk && inRange(v.created_at, dr.from, dr.to);
       }),
-    [rows, status, city, assignment]
+    [rows, status, city, assignment, dr.from, dr.to]
   );
   const sorted = useMemo(() => {
     const list = [...filtered];
@@ -349,7 +351,7 @@ export default function VehiclesPage() {
     return list;
   }, [filtered, sort.key, sort.dir]);
 
-  const paged = usePaged(sorted, 25, [q, status, city, assignment, sort.key, sort.dir]);
+  const paged = usePaged(sorted, 25, [q, status, city, assignment, sort.key, sort.dir, dr.from, dr.to]);
 
   const cityStats = useMemo(() => {
     const map = {};
@@ -450,6 +452,7 @@ export default function VehiclesPage() {
       <div className="r-card overflow-hidden">
         <div className="flex flex-wrap items-center gap-2 border-b p-3">
           <Input placeholder="Search Vehicle ID, Number, VIN, City…" value={q} onChange={(e) => setQ(e.target.value)} className="h-9 w-full sm:max-w-sm" data-testid="vehicles-search" />
+          <DateRangeFilter from={dr.from} to={dr.to} onChange={setDr} testId="vehicles-range" />
           <Select value={city} onValueChange={setCity}>
             <SelectTrigger className="h-9 w-full w425:w-[calc(50%-4px)] sm:w-[160px]" data-testid="vehicles-filter-city">
               <SelectValue />

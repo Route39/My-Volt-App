@@ -1,3 +1,4 @@
+import DateRangeFilter from "@/components/DateRangeFilter";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { CalendarSearch, FileSpreadsheet, ChevronRight, RefreshCw, Search, UserX, Users, X } from "lucide-react";
@@ -89,6 +90,7 @@ export default function CalendarPage() {
   const [hydrated, setHydrated] = useState(() => hasCachedFilterState(CAL_DIR_KEY));
   const [savedDirInit] = useState(() => getCachedFilterState(CAL_DIR_KEY, DEFAULT_CAL_DIR));
   const [boardDate, setBoardDate] = useState(() => todayIso());
+  const [cr, setCr] = useState({ from: "", to: "" });
   const [schemeFilter, setSchemeFilter] = useState(savedDirInit.schemeFilter);
   const [statusFilter, setStatusFilter] = useState(savedDirInit.statusFilter);
   const [cityFilter, setCityFilter] = useState(savedDirInit.cityFilter);
@@ -130,14 +132,14 @@ export default function CalendarPage() {
     const reqId = ++boardReqRef.current;
     setBoardLoading(true);
     try {
-      const r = await api.get("/board", { params: { date: boardDate, page_size: 2000 } });
+      const r = await api.get("/board", { params: { date: boardDate, ...(cr.from && cr.to ? { date_from: cr.from, date_to: cr.to } : {}), page_size: 2000 } });
       if (reqId === boardReqRef.current) setBoard(r.data);
     } catch {
       // non-fatal
     } finally {
       if (reqId === boardReqRef.current) setBoardLoading(false);
     }
-  }, [boardDate]);
+  }, [boardDate, cr.from, cr.to]);
 
   const load = useCallback(async ({ silent = false } = {}) => {
     if (!driverId) return setCal(null);
@@ -442,7 +444,7 @@ export default function CalendarPage() {
               })}
             </div>
             <div className="flex flex-wrap items-center gap-3">
-              <DateStepper value={boardDate} onChange={setBoardDate} />
+              <DateRangeFilter from={cr.from} to={cr.to} onChange={setCr} testId="cal-range" /><DateStepper value={boardDate} onChange={(d) => { setBoardDate(d); setCr({ from: "", to: "" }); }} />
               <span className="text-xs font-medium text-[#64748B]">
                 Showing {filteredDirRows.length} driver{filteredDirRows.length !== 1 ? "s" : ""} · Click any row to open calendar
               </span>
@@ -522,7 +524,7 @@ export default function CalendarPage() {
                   <th>Plan</th>
                   <th>Vehicle</th>
                   <th>City</th>
-                  <th>{isTodayBoard ? "Today Status" : `Status (${boardDate})`}</th>
+                  <th>{cr.from && cr.to ? `Status (${cr.from} → ${cr.to})` : isTodayBoard ? "Today Status" : `Status (${boardDate})`}</th>
                   <th className="num">{isTodayBoard ? "Paid Today" : "Paid"}</th>
                   <th className="num">Due</th>
                   <th>UTR</th>

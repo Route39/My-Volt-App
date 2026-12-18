@@ -1,3 +1,4 @@
+import DateRangeFilter, { inRange } from "@/components/DateRangeFilter";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Plus, Pencil, Eye, EyeOff, Trash2 } from "lucide-react";
@@ -100,6 +101,7 @@ const UserDialog = ({ open, onOpenChange, user, onSaved }) => {
 export default function StaffPage() {
   const { user: curUser } = useUser();
   const [rows, setRows] = useState([]);
+  const [dr, setDr] = useState({ from: "", to: "" });
   const [edit, setEdit] = useState(undefined);
   const [toDelete, setToDelete] = useState(null);
   const load = useCallback(() => api.get("/users").then((r) => setRows(r.data)), []);
@@ -110,11 +112,12 @@ export default function StaffPage() {
   const activeCount = rows.filter((u) => u.active).length;
   const inactiveCount = rows.length - activeCount;
   const filtered = rows.filter((u) =>
+    inRange(u.created_at, dr.from, dr.to) &&
     (role === "all" || u.role === role) &&
     (statusFilter === "all" || (statusFilter === "active" ? u.active : !u.active)) &&
     `${u.name} ${u.mobile || ""} ${u.email || ""}`.toLowerCase().includes(q.toLowerCase())
   );
-  const paged = usePaged(filtered, 25, [role, statusFilter, q]);
+  const paged = usePaged(filtered, 25, [role, statusFilter, q, dr.from, dr.to]);
   const confirmDelete = async () => {
     if (!toDelete) return;
     try {
@@ -133,6 +136,7 @@ export default function StaffPage() {
       <div className="r-card overflow-hidden">
       <div className="flex flex-wrap items-center gap-2 border-b p-3">
         <Input placeholder="Search name or mobile number" value={q} onChange={(e) => setQ(e.target.value)} className="h-9 w-full sm:max-w-xs" data-testid="users-search" />
+        <DateRangeFilter from={dr.from} to={dr.to} onChange={setDr} testId="users-range" />
         <Select value={role} onValueChange={setRole}><SelectTrigger className="h-9 w-full w425:w-[150px]" data-testid="users-filter-role"><SelectValue /></SelectTrigger>
           <SelectContent><SelectItem value="all">All roles</SelectItem>{Object.entries(ROLE_LABEL).map(([k, v]) => <SelectItem key={k} value={k}>{v}</SelectItem>)}</SelectContent></Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}><SelectTrigger className="h-9 w-full w425:w-[150px]" data-testid="users-filter-status"><SelectValue /></SelectTrigger>

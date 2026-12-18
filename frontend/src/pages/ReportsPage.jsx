@@ -38,7 +38,7 @@ const ReportBuilder = () => {
   const [driver, setDriver] = useState(null);
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(false);
-  const params = { ...(kind === "daily" ? { date: p.date } : { date_from: p.date_from, date_to: p.date_to }), driver_id: driver?.id, city: p.city === "all" ? "" : p.city };
+  const params = { ...(kind === "daily" && !p.date_from && !p.date_to ? { date: p.date } : { date_from: p.date_from, date_to: p.date_to }), driver_id: driver?.id, city: p.city === "all" ? "" : p.city };
   const ready = kind !== "driver_history" || driver;
 
   useEffect(() => {
@@ -73,9 +73,7 @@ const ReportBuilder = () => {
       </div>
       <div className="r-card min-w-0 space-y-3 p-3 sm:p-4">
         <div className="flex flex-wrap items-end gap-3">
-          {NO_DATE_REPORTS.includes(kind) ? null : kind === "daily" ? (
-            <div className="space-y-1"><Label className="text-xs">Date</Label><DateField value={p.date} onChange={(v) => v && setP({ ...p, date: v })} testId="report-date" /></div>
-          ) : (
+          {NO_DATE_REPORTS.includes(kind) ? null : (
             <>
               <div className="space-y-1"><Label className="text-xs">From</Label><DateField value={p.date_from} onChange={(v) => setP({ ...p, date_from: v })} testId="report-date-from" /></div>
               <div className="space-y-1"><Label className="text-xs">To</Label><DateField value={p.date_to} onChange={(v) => setP({ ...p, date_to: v })} testId="report-date-to" /></div>

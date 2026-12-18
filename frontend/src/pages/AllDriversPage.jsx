@@ -1,3 +1,4 @@
+import DateRangeFilter from "@/components/DateRangeFilter";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -429,7 +430,8 @@ export default function AllDriversPage() {
     };
   }, []);
 
-  const params_ = { date: day, ...Object.fromEntries(Object.entries(f).filter(([, v]) => v && v !== "all")), sort: sort.key, dir: sort.dir };
+  const rFrom = params.get("from") || "", rTo = params.get("to") || "";
+  const params_ = { date: day, ...(rFrom && rTo ? { date_from: rFrom, date_to: rTo } : {}), ...Object.fromEntries(Object.entries(f).filter(([, v]) => v && v !== "all")), sort: sort.key, dir: sort.dir };
   const key = JSON.stringify({ ...params_, page, refreshKey });
   useEffect(() => {
     if (!hydrated) return;
@@ -445,7 +447,7 @@ export default function AllDriversPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydrated, key]);
 
-  const hasFilters = !!(f.q || f.city !== "all" || f.status !== "all" || f.payment_type !== "all" || f.staff_id !== "all" || f.active !== "all" || day !== todayIso());
+  const hasFilters = !!(f.q || f.city !== "all" || f.status !== "all" || f.payment_type !== "all" || f.staff_id !== "all" || f.active !== "all" || day !== todayIso() || !!rFrom || !!rTo);
   const clearFilters = () => {
     const tdy = todayIso();
     prevFilterSigRef.current = JSON.stringify({ f: DEFAULT_BOARD_FILTERS, day: tdy, sort });
@@ -470,7 +472,7 @@ export default function AllDriversPage() {
 
   return (
     <div className="space-y-4 fade-up">
-      <PageHeader title="ALL DRIVERS" subtitle="Daily fleet rent, commission & salary collection overview." actions={<DateStepper value={day} onChange={(d) => { setDay(d); setParams((prev) => { const n = new URLSearchParams(prev); n.set("date", d); return n; }, { replace: true }); }} />} />
+      <PageHeader title="ALL DRIVERS" subtitle="Daily fleet rent, commission & salary collection overview." actions={<div className="flex flex-wrap items-center gap-2"><DateRangeFilter from={rFrom} to={rTo} testId="board-range" onChange={({ from, to }) => setParams((prev) => { const n = new URLSearchParams(prev); if (from) n.set("from", from); else n.delete("from"); if (to) n.set("to", to); else n.delete("to"); return n; }, { replace: true })} /><DateStepper value={day} onChange={(d) => { setDay(d); setParams((prev) => { const n = new URLSearchParams(prev); n.set("date", d); n.delete("from"); n.delete("to"); return n; }, { replace: true }); }} /></div>} />
       {data ? <Kpis k={data.kpis} day={day} status={f.status} paymentType={f.payment_type} onToggleStatus={(s) => setF((prev) => ({ ...prev, status: s }))} /> : <div className="h-[92px]" />}
       {data && <DailyProgressReport k={data.kpis} day={day} status={f.status} onToggleStatus={(s) => setF((prev) => ({ ...prev, status: s }))} />}
       {data?.kpis?.by_city?.length > 1 && (

@@ -1,3 +1,4 @@
+import DateRangeFilter, { inRange } from "@/components/DateRangeFilter";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Search, Loader2, ArrowLeft, Send, Paperclip, Mic, Trash2, FileText, Download, Phone, X, Ticket, RefreshCw, MapPin } from "lucide-react";
@@ -108,6 +109,7 @@ function useRecorder(onDone, onError) {
 export default function TicketsPage() {
   const [status, setStatus] = useState("all");
   const [q, setQ] = useState("");
+  const [dr, setDr] = useState({ from: "", to: "" });
   const [data, setData] = useState(null);
   const [selId, setSelId] = useState(null);
   const [sel, setSel] = useState(null);
@@ -226,13 +228,14 @@ export default function TicketsPage() {
               <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search ticket no, driver, phone, subject…"
                 className="w-full h-10 pl-9 pr-3 rounded-xl bg-slate-50 border border-slate-200 text-sm outline-none focus:ring-2 focus:ring-red-200" />
             </div>
+            <div className="mt-2"><DateRangeFilter from={dr.from} to={dr.to} onChange={setDr} testId="tickets-range" /></div>
           </div>
           <div className="flex-1 overflow-y-auto">
             {data === null && <div className="flex justify-center py-10"><Loader2 className="w-6 h-6 animate-spin text-red-500" /></div>}
-            {data?.tickets?.length === 0 && (
+            {data && (data.tickets || []).filter((t) => inRange(t.created_at, dr.from, dr.to)).length === 0 && (
               <div className="text-center py-12 px-6 text-slate-500"><Ticket className="w-10 h-10 mx-auto mb-2 text-slate-300" />No tickets here</div>
             )}
-            {data?.tickets?.map((t) => (
+            {(data?.tickets || []).filter((t) => inRange(t.created_at, dr.from, dr.to)).map((t) => (
               <button key={t.id} onClick={() => setSelId(t.id)}
                 className={`w-full text-left px-4 py-3 border-b border-slate-100 border-l-4 ${sMeta(t.status).border} hover:bg-slate-50 ${selId === t.id ? "bg-red-50/60" : ""}`}>
                 <div className="flex items-center justify-between gap-2">

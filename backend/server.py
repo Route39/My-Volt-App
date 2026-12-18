@@ -4113,6 +4113,9 @@ async def build_report(kind, report_date, driver_id, date_from, date_to, city=""
     if cq:
         base["city"] = cq
     sort = [("payment_date", -1), ("submitted_at", -1)]
+    if kind == "daily" and rng:
+        txns = await rent_txns.find(base, P).sort([("payment_date", 1), ("submitted_at", 1)]).to_list(20000)
+        return f"Daily Rent Collection – {date_from or '…'} to {date_to or '…'}", *txn_rows(txns)
     if kind == "daily":
         d = report_date or today_ist().isoformat()
         txns = await rent_txns.find({**base, "payment_date": d}, P).sort("submitted_at", 1).to_list(5000)
@@ -4442,8 +4445,39 @@ BOARD_COLS = [("name", "Driver"), ("driver_code", "Driver ID"), ("mobile", "Mobi
               ("verified", "Verified (₹)"), ("outstanding", "Outstanding (₹)"), ("status", "Status"), ("staff", "Staff")]
 
 
+def range_row(drv, byd, days, settings):
+    rs = [day_row(drv, byd.get(x.isoformat(), {}).get(drv["id"], []), x, settings) for x in days]
+    el = [r for r in rs if r["eligible"]]
+    row = dict(rs[-1])
+    row["eligible"] = bool(el)
+    row["expected"] = round(sum(r["expected"] for r in el), 2)
+    row["verified"] = round(sum(r["verified"] for r in rs), 2)
+    row["submitted"] = round(sum(r["submitted"] for r in rs), 2)
+    row["outstanding"] = round(sum(r["outstanding"] for r in el), 2)
+    row["txn_count"] = sum(r["txn_count"] for r in rs)
+    if all(r["status"] == "inactive" for r in rs):
+        row["status"] = "inactive"
+    elif el:
+        est = [r["status"] for r in el]
+        if "pending" in est:
+            row["status"] = "pending"
+        elif row["payment_type"] == "rent" and row["outstanding"] <= 0.01:
+            row["status"] = "verified"
+        elif row["payment_type"] != "rent" and all(x == "verified" for x in est):
+            row["status"] = "verified"
+        elif row["verified"] > 0:
+            row["status"] = "partial"
+        elif "rejected" in est:
+            row["status"] = "rejected"
+        else:
+            row["status"] = "unpaid"
+    else:
+        row["status"] = next((r["status"] for r in reversed(rs) if r["status"] != "inactive"), row["status"])
+    return row
+
+
 @api.get("/board")
-async def board(day: str = Query("", alias="date"), q: str = "", city: str = "", status: str = "", staff_id: str = "",
+async def board(day: str = Query("", alias="date"), date_from: str = "", date_to: str = "", q: str = "", city: str = "", status: str = "", staff_id: str = "",
                 payment_type: str = "", active: str = "all", sort: str = "name", dir: str = "asc",
                 page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=2000), format: str = "json",
                 user=Depends(current_user)):
@@ -4461,10 +4495,26 @@ async def board(day: str = Query("", alias="date"), q: str = "", city: str = "",
         f["status"] = {"$ne": "Active"}
     drivers = await db.drivers.find(f, P).to_list(20000)
     settings = await get_settings()
-    by = {}
-    async for t in rent_txns.find({"payment_date": d.isoformat()}, P).sort("submitted_at", 1):
-        by.setdefault(t["driver_id"], []).append(t)
-    all_rows = [day_row(x, by.get(x["id"], []), d, settings) for x in drivers]
+    if date_from and date_to and date_from != date_to:
+        try:
+            d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
+        except ValueError:
+            raise HTTPException(400, "Invalid date")
+        if d2 < d1:
+            d1, d2 = d2, d1
+        if (d2 - d1).days > 92:
+            raise HTTPException(400, "Date range too long (max 93 days)")
+        days = [d1 + timedelta(days=k) for k in range((d2 - d1).days + 1)]
+        byd = {}
+        async for t in rent_txns.find({"payment_date": {"$gte": d1.isoformat(), "$lte": d2.isoformat()}}, P).sort("submitted_at", 1):
+            byd.setdefault(t["payment_date"], {}).setdefault(t["driver_id"], []).append(t)
+        all_rows = [range_row(x, byd, days, settings) for x in drivers]
+        d = d2
+    else:
+        by = {}
+        async for t in rent_txns.find({"payment_date": d.isoformat()}, P).sort("submitted_at", 1):
+            by.setdefault(t["driver_id"], []).append(t)
+        all_rows = [day_row(x, by.get(x["id"], []), d, settings) for x in drivers]
 
     rental_all = [r for r in all_rows if r["payment_type"] == "rent"]
     comm_all = [r for r in all_rows if r["payment_type"] == "commission"]
@@ -4720,9 +4770,20 @@ async def overview_fleet(date: Optional[str] = None, start: Optional[str] = None
 
 
 @api.get("/overview")
-async def overview(days: int = Query(14, ge=7, le=60), user=Depends(current_user)):
+async def overview(days: int = Query(14, ge=7, le=60), date_from: str = "", date_to: str = "", user=Depends(current_user)):
     today = today_ist()
     start, month_start = today - timedelta(days=days - 1), today.replace(day=1)
+    if date_from and date_to:
+        try:
+            d1, d2 = date.fromisoformat(date_from), date.fromisoformat(date_to)
+        except ValueError:
+            raise HTTPException(400, "Invalid date")
+        if d2 < d1:
+            d1, d2 = d2, d1
+        if (d2 - d1).days > 92:
+            raise HTTPException(400, "Date range too long (max 93 days)")
+        today, start, month_start = d2, d1, d1
+        days = (d2 - d1).days + 1
     first = min(start, month_start).isoformat()
     DRV_PROJ = {"_id": 0, "id": 1, "name": 1, "city": 1, "status": 1, "payment_type": 1, "daily_rent": 1,
                 "rent_start_date": 1, "handover_date": 1, "joining_date": 1, "relieving_date": 1, "rejoin_date": 1,
