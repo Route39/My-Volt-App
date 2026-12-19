@@ -4209,6 +4209,10 @@ async def attendance_list(day: str = Query("", alias="date"), city: str = "", us
     q = {"status": {"$ne": "Inactive"}}
     if city:
         q["city"] = city
+    if user["role"] == "staff":  # Fleet In-charge: only own drivers
+        import re as _re
+        uname = (user.get("name") or "").strip()
+        q["supervisor_name"] = {"$regex": f"^{_re.escape(uname)}$", "$options": "i"}
     proj = {"_id": 0, "id": 1, "name": 1, "driver_code": 1, "city": 1, "mobile": 1, "supervisor_name": 1, "attendance": 1, "day_statuses": 1}
     drivers = await db.drivers.find(q, proj).sort("name", 1).to_list(5000)
     items = []
@@ -4224,7 +4228,7 @@ async def attendance_list(day: str = Query("", alias="date"), city: str = "", us
 
 
 @api.post("/attendance")
-async def attendance_mark(body: dict, user=Depends(require("staff", "accounts", "admin"))):
+async def attendance_mark(body: dict, user=Depends(require("staff", "admin"))):
     ds = body.get("date") or ""
     status = body.get("status")
     ids = list({x for x in (body.get("driver_ids") or []) if x})
@@ -4241,6 +4245,13 @@ async def attendance_mark(body: dict, user=Depends(require("staff", "accounts", 
         raise HTTPException(400, "Status must be present, half_day, absent or clear")
     if not ids:
         raise HTTPException(400, "Select at least one driver")
+    if user["role"] == "staff":  # Fleet In-charge: only own drivers
+        import re as _re
+        uname = (user.get("name") or "").strip()
+        mine = await db.drivers.find({"id": {"$in": ids}, "supervisor_name": {"$regex": f"^{_re.escape(uname)}$", "$options": "i"}}, {"_id": 0, "id": 1}).to_list(5000)
+        ids = [m["id"] for m in mine]
+        if not ids:
+            raise HTTPException(403, "You can mark attendance only for drivers assigned to you")
     q = {"id": {"$in": ids}}
     # Undo any earlier half-day rent on this date before applying the new mark
     await db.drivers.update_many({**q, f"attendance.{ds}.half": True}, {"$unset": {f"day_expected.{ds}": ""}})
@@ -7825,9 +7836,9 @@ async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
     admins = []
     sup_name = (full.get("supervisor_name") or "").strip()
     if sup_name:
-        admins = await db.users.find({"name": sup_name, "is_active": True}, {"_id": 0, "id": 1}).to_list(20)
+        admins = await db.users.find({"name": sup_name, "$or": [{"active": True}, {"is_active": True}]}, {"_id": 0, "id": 1}).to_list(20)
     if not admins:  # in-charge user not matched, fall back to office users
-        admins = await db.users.find({"role": {"$in": ["admin", "accounts", "staff"]}, "is_active": True}, {"_id": 0, "id": 1}).to_list(100)
+        admins = await db.users.find({"role": {"$in": ["admin", "accounts", "staff"]}, "$or": [{"active": True}, {"is_active": True}]}, {"_id": 0, "id": 1}).to_list(100)
     if admins:
         pretty = ", ".join(date.fromisoformat(d).strftime("%d %b") for d in new_dates)
         await db.notifications.insert_many([{
