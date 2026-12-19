@@ -726,20 +726,13 @@ def _absent_dates(drv) -> set:
     if not ATTENDANCE_ENABLED:
         return set()
     att = drv.get("attendance") or {}
-    out = {k for k, v in att.items() if k >= ATTENDANCE_START and (v or {}).get("status") == "absent"}
-    try:
-        d, today = date.fromisoformat(ATTENDANCE_START), today_ist()
-        while d <= today:
-            ds = d.isoformat()
-            if (att.get(ds) or {}).get("status") != "present":
-                out.add(ds)
-            d += timedelta(days=1)
-    except Exception:
-        pass
-    return out
+    # Default = Present. Only explicitly marked Absent days are rent-free.
+    return {k for k, v in att.items() if k >= ATTENDANCE_START and (v or {}).get("status") == "absent"}
 
 
 def _attendance_unmarked(drv, ds) -> bool:
+    # Default = Present, so nothing is "unmarked" any more.
+    return False
     if not ATTENDANCE_ENABLED:
         return False
     if ds < ATTENDANCE_START or ds > today_ist().isoformat():
@@ -4200,7 +4193,7 @@ def _att_status(drv, ds):
         return rec["status"]
     if ((drv.get("day_statuses") or {}).get(ds) or {}).get("type") == "week_off":
         return "week_off"
-    return "present" if ds < ATTENDANCE_START else "unmarked"
+    return "present"  # default = Present
 
 
 @api.get("/attendance")
@@ -7851,10 +7844,26 @@ async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
 
 @api.get("/week-off-requests")
 async def list_week_off_requests(status: str = "pending", user=Depends(require("staff", "accounts", "admin"))):
-    q = {} if status == "all" else {"status": status}
-    items = await db.week_off_requests.find(q, P).sort("created_at", -1).to_list(500)
     from datetime import datetime as _dt, timezone as _tz
     now_dt = _dt.now(_tz.utc)
+    # Auto-reject requests not decided within 12 hours
+    for _r in await db.week_off_requests.find({"status": "pending"}, P).to_list(1000):
+        try:
+            _dl = _r.get("decision_deadline")
+            if not _dl:
+                _dl = (_dt.fromisoformat(_r["created_at"]) + timedelta(hours=12)).isoformat()
+            _dlt = _dt.fromisoformat(_dl)
+            if _dlt.tzinfo is None:
+                _dlt = _dlt.replace(tzinfo=_tz.utc)
+            if now_dt > _dlt:
+                await db.week_off_requests.update_one({"id": _r["id"], "status": "pending"}, {"$set": {
+                    "status": "rejected", "reject_reason": "Not decided within 12 hours (auto-rejected)",
+                    "reviewed_by": None, "reviewed_by_name": "System", "reviewed_at": now_iso(), "auto_rejected": True}})
+                await db.notifications.update_many({"week_off_request_id": _r["id"]}, {"$set": {"read": True}})
+        except (ValueError, TypeError, KeyError):
+            pass
+    q = {} if status == "all" else {"status": status}
+    items = await db.week_off_requests.find(q, P).sort("created_at", -1).to_list(500)
     for it in items:
         dl = it.get("decision_deadline")
         try:
