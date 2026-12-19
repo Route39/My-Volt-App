@@ -7785,6 +7785,24 @@ async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
         new_dates += add
     if not new_dates:
         raise HTTPException(400, "Selected date(s) are already marked as week off")
+    # 10-working-day rule: at least 10 days of work between two week-offs
+    chain = sorted(
+        {k for k, v in day_statuses.items() if v.get("type") == "week_off"}
+        | {x for r in pending_reqs for x in r.get("dates", [])}
+    )
+    joined = str(full.get("joining_date") or "")[:10]
+    for d in sorted(new_dates):
+        dd = date.fromisoformat(d)
+        for p_ in chain:
+            if abs((dd - date.fromisoformat(p_)).days) < 11:
+                raise HTTPException(400, f"A week-off needs 10 working days after the previous one. {d} is too close to your week-off on {p_}.")
+        if joined:
+            try:
+                if (dd - date.fromisoformat(joined)).days < 10:
+                    raise HTTPException(400, "You can apply for a week-off only after completing 10 days of work.")
+            except ValueError:
+                pass
+        chain.append(d)
     if today_iso in new_dates and (full.get("last_odometer_date") == today_iso or full.get("active_trip_id")):
         raise HTTPException(400, "You have already started or recorded a trip today, so today cannot be marked as a week-off.")
     for d in new_dates:
@@ -7793,21 +7811,29 @@ async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
         if await db.transactions.find_one({"driver_id": drv["id"], "payment_date": d, "status": {"$ne": "rejected"}}):
             raise HTTPException(400, f"A payment is already recorded for {d}")
     now = now_iso()
+    from datetime import datetime as _dt, timezone as _tz
+    deadline = (_dt.now(_tz.utc) + timedelta(hours=12)).isoformat()
     doc = {
         "id": f"wo_{uuid.uuid4().hex[:12]}",
         "driver_id": drv["id"], "driver_name": full.get("name"), "driver_code": full.get("driver_code"),
         "city": full.get("city"), "month": new_dates[0][:7],
         "dates": new_dates, "status": "pending", "auto_marked": False, "created_at": now,
+        "decision_deadline": deadline,
     }
     await db.week_off_requests.insert_one(doc)
     doc.pop("_id", None)
-    admins = await db.users.find({"role": {"$in": ["admin", "accounts", "staff"]}, "is_active": True}, {"_id": 0, "id": 1}).to_list(100)
+    admins = []
+    sup_name = (full.get("supervisor_name") or "").strip()
+    if sup_name:
+        admins = await db.users.find({"name": sup_name, "is_active": True}, {"_id": 0, "id": 1}).to_list(20)
+    if not admins:  # in-charge user not matched, fall back to office users
+        admins = await db.users.find({"role": {"$in": ["admin", "accounts", "staff"]}, "is_active": True}, {"_id": 0, "id": 1}).to_list(100)
     if admins:
         pretty = ", ".join(date.fromisoformat(d).strftime("%d %b") for d in new_dates)
         await db.notifications.insert_many([{
             "id": str(uuid.uuid4()), "user_id": a["id"], "type": "week_off_request",
             "week_off_request_id": doc["id"], "driver_id": drv["id"], "read": False, "created_at": now,
-            "message": f"Week-off request from {full.get('name') or 'Driver'} ({full.get('driver_code') or ''}): {pretty}",
+            "message": f"Week-off request from {full.get('name') or 'Driver'} ({full.get('driver_code') or ''}): {pretty}. Please approve or reject within 12 hours.",
         } for a in admins])
     return {"ok": True, "request": doc}
 
@@ -7816,6 +7842,14 @@ async def driver_apply_week_off(body: dict, drv=Depends(current_app_driver)):
 async def list_week_off_requests(status: str = "pending", user=Depends(require("staff", "accounts", "admin"))):
     q = {} if status == "all" else {"status": status}
     items = await db.week_off_requests.find(q, P).sort("created_at", -1).to_list(500)
+    from datetime import datetime as _dt, timezone as _tz
+    now_dt = _dt.now(_tz.utc)
+    for it in items:
+        dl = it.get("decision_deadline")
+        try:
+            it["overdue"] = bool(it.get("status") == "pending" and dl and now_dt > _dt.fromisoformat(dl))
+        except ValueError:
+            it["overdue"] = False
     return {"items": items}
 
 
