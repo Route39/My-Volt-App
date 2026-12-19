@@ -1402,11 +1402,11 @@ async def assign_vehicle(drv, vehicle_id, user, reason):
                                              {"$set": {"end_at": ts, "ended_by_name": user["name"]}})
     if veh:
         await db.vehicle_assignments.insert_one({
-            "id": str(uuid.uuid4()), "driver_id": drv.get("id"), "vehicle_id": veh["vehicle_id"], "reg_no": veh["reg_no"],
+            "id": str(uuid.uuid4()), "driver_id": drv.get("id"), "vehicle_id": veh.get("vehicle_id"), "reg_no": veh.get("reg_no", ""),
             "prev_vehicle_id": prev, "start_at": ts, "end_at": None, "changed_by": user["id"],
             "changed_by_name": user["name"], "reason": reason.strip()})
     await db.drivers.update_one({"id": drv.get("id")}, {"$set": {"current_vehicle_id": vehicle_id,
-                                                         "vehicle_no": veh["reg_no"] if veh else ""}})
+                                                         "vehicle_no": veh.get("reg_no", "") if veh else ""}})
     await audit(user, "Vehicle assignment changed", "driver", drv.get("id"), prev or "none",
                 f"{vehicle_id or 'none'}{' · ' + reason.strip() if reason.strip() else ''}", drv.get("id"))
 
@@ -1797,7 +1797,7 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
         nonlocal assignments_created
         if not target_veh or target_veh.get("status") == "Inactive":
             return False
-        vid_ = target_veh["vehicle_id"]
+        vid_ = target_veh.get("vehicle_id")
         if target_drv.get("current_vehicle_id") == vid_:
             return False
         other = holder_by_vid.get(vid_)
@@ -1815,11 +1815,11 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
             last_batch_assign_by_drv[did_]["end_at"] = ts
 
         target_drv["current_vehicle_id"] = vid_
-        target_drv["vehicle_no"] = target_veh["reg_no"]
+        target_drv["vehicle_no"] = target_veh.get("reg_no", "")
         holder_by_vid[vid_] = target_drv
         if did_ not in new_drivers_by_id:
             drv_patch_by_id.setdefault(did_, {}).update(
-                {"current_vehicle_id": vid_, "vehicle_no": target_veh["reg_no"]}
+                {"current_vehicle_id": vid_, "vehicle_no": target_veh.get("reg_no", "")}
             )
         target_veh["rental_status"] = "rented"
         if vid_ not in new_vehicles_by_id:
@@ -1829,7 +1829,7 @@ async def import_commit(body: ImportCommitIn, user=Depends(require("staff", "acc
             "id": str(uuid.uuid4()),
             "driver_id": did_,
             "vehicle_id": vid_,
-            "reg_no": target_veh["reg_no"],
+            "reg_no": target_veh.get("reg_no", ""),
             "prev_vehicle_id": prev_vid,
             "start_at": ts,
             "end_at": None,
@@ -2155,10 +2155,10 @@ async def migrate_ids():
             if d.get("vehicle_no"):
                 veh = await db.vehicles.find_one({"reg_key": reg_key(d["vehicle_no"])}, P)
                 veh = veh or await insert_vehicle(d["vehicle_no"], d["city"])
-                vid = veh["vehicle_id"]
+                vid = veh.get("vehicle_id")
                 start = d.get("handover_date") or d["joining_date"]
                 await db.vehicle_assignments.insert_one({
-                    "id": str(uuid.uuid4()), "driver_id": d.get("id"), "vehicle_id": vid, "reg_no": veh["reg_no"],
+                    "id": str(uuid.uuid4()), "driver_id": d.get("id"), "vehicle_id": vid, "reg_no": veh.get("reg_no", ""),
                     "prev_vehicle_id": None, "start_at": f"{start}T00:00:00+05:30", "end_at": None, "changed_by": None,
                     "changed_by_name": "System migration", "reason": "Migrated from existing driver record"})
             await db.drivers.update_one({"id": d.get("id")}, {"$set": {"current_vehicle_id": vid}})
@@ -3146,8 +3146,8 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
                 "driver_id": drv.get("id"),
                 "driver_name": drv.get("name"),
                 "driver_code": drv.get("driver_code"),
-                "vehicle_id": veh["vehicle_id"] if veh else None,
-                "vehicle_no": veh["reg_no"] if veh else (drv.get("vehicle_no") or ""),
+                "vehicle_id": veh.get("vehicle_id") if veh else None,
+                "vehicle_no": veh.get("reg_no", "") if veh else (drv.get("vehicle_no") or ""),
                 "city": drv.get("city"),
                 "payment_date": ds,
                 "amount": float(r["amount"]),
@@ -3194,7 +3194,7 @@ async def commit_calendar_sheet(body: CalendarSheetCommitIn, user=Depends(requir
                 entry = {
                     "type": "ev_issue",
                     "replacement_given": True,
-                    "replacement_vehicle_id": veh["vehicle_id"] if veh else None,
+                    "replacement_vehicle_id": veh.get("vehicle_id") if veh else None,
                     "reason": txn["remarks"],
                     "no_ride": False,
                     "marked_by": user["id"],
@@ -3517,8 +3517,8 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
     txn = {
         "id": f"TXN-{100001 + count + uuid.uuid4().int % 1000}", "driver_id": drv.get("id"), "driver_name": drv.get("name"),
         "driver_code": drv.get("driver_code"),
-        "vehicle_id": veh["vehicle_id"] if veh else None,
-        "vehicle_no": veh["reg_no"] if veh else (drv.get("vehicle_no") or ""),
+        "vehicle_id": veh.get("vehicle_id") if veh else None,
+        "vehicle_no": veh.get("reg_no", "") if veh else (drv.get("vehicle_no") or ""),
         "city": drv["city"], "payment_date": body.payment_date,
         "amount": body.amount, "utr": utr,
         **({"utr_key": uk} if uk else {}),
@@ -3796,7 +3796,7 @@ async def apply_edit(t, body: TxnEdit, user, label):
         veh = await db.vehicles.find_one({"vehicle_id": body.vehicle_id}, P)
         if not veh:
             raise HTTPException(400, f"Vehicle {body.vehicle_id} not found")
-        changes.update({"vehicle_id": veh["vehicle_id"], "vehicle_no": veh["reg_no"]})
+        changes.update({"vehicle_id": veh.get("vehicle_id"), "vehicle_no": veh.get("reg_no", "")})
         await audit(user, f"Vehicle ID changed{label}", "transaction", t["id"],
                     f"{t.get('vehicle_id') or 'not recorded'} ({t.get('vehicle_no')})", f"{veh['vehicle_id']} ({veh['reg_no']})", t["driver_id"])
     if body.payment_date and body.payment_date != t.get("payment_date"):
@@ -5915,8 +5915,8 @@ async def driver_submit_reject_proof(
         "driver_id": drv.get("id"),
         "driver_name": drv.get("name"),
         "driver_code": drv.get("driver_code"),
-        "vehicle_id": veh["vehicle_id"] if veh else None,
-        "vehicle_no": veh["reg_no"] if veh else drv.get("vehicle_no"),
+        "vehicle_id": veh.get("vehicle_id") if veh else None,
+        "vehicle_no": veh.get("reg_no", "") if veh else drv.get("vehicle_no"),
         "city": drv.get("city"),
         "payment_date": pd_str,
         "amount": final_amount,
@@ -6638,8 +6638,8 @@ async def _finalize_driver_payment(
                 "driver_id": drv["id"],
                 "driver_name": drv_name,
                 "driver_code": drv.get("driver_code"),
-                "vehicle_id": veh["vehicle_id"] if veh else None,
-                "vehicle_no": veh["reg_no"] if veh else drv.get("vehicle_no"),
+                "vehicle_id": veh.get("vehicle_id") if veh else None,
+                "vehicle_no": veh.get("reg_no", "") if veh else drv.get("vehicle_no"),
                 "city": drv_city,
                 "payment_date": d,
                 "amount": amt,
@@ -8663,7 +8663,7 @@ async def create_combined_txn(body: _CombinedTxnIn, user=Depends(require("staff"
             tid = f"TXN-{uuid.uuid4().hex[:6].upper()}"
         rows.append({
             "id": tid, "driver_id": drv.get("id"), "driver_name": drv.get("name"),
-            "driver_code": drv.get("driver_code"), "vehicle_id": veh["vehicle_id"], "vehicle_no": veh.get("reg_no") or "",
+            "driver_code": drv.get("driver_code"), "vehicle_id": veh.get("vehicle_id"), "vehicle_no": veh.get("reg_no") or "",
             "city": drv.get("city"), "payment_date": d, "amount": amt, "utr": utr,
             **({"utr_key": uk} if (uk and is_primary) else {}),
             "group_primary": is_primary,
