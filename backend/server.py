@@ -4197,12 +4197,12 @@ def _att_status(drv, ds):
 
 
 @api.get("/attendance")
-async def attendance_list(day: str = Query("", alias="date"), city: str = "", user=Depends(require("staff", "accounts", "admin"))):
+async def attendance_list(day: str = Query("", alias="date"), city: str = "", mine: bool = False, user=Depends(require("staff", "accounts", "admin"))):
     ds = day or today_ist().isoformat()
     q = {"status": {"$ne": "Inactive"}}
     if city:
         q["city"] = city
-    if user["role"] == "staff":  # Fleet In-charge: only own drivers
+    if mine and user["role"] == "staff":  # optional "my drivers only" filter; default = all drivers
         import re as _re
         uname = (user.get("name") or "").strip()
         q["supervisor_name"] = {"$regex": f"^{_re.escape(uname)}$", "$options": "i"}
@@ -4238,13 +4238,6 @@ async def attendance_mark(body: dict, user=Depends(require("staff", "admin"))):
         raise HTTPException(400, "Status must be present, half_day, absent or clear")
     if not ids:
         raise HTTPException(400, "Select at least one driver")
-    if user["role"] == "staff":  # Fleet In-charge: only own drivers
-        import re as _re
-        uname = (user.get("name") or "").strip()
-        mine = await db.drivers.find({"id": {"$in": ids}, "supervisor_name": {"$regex": f"^{_re.escape(uname)}$", "$options": "i"}}, {"_id": 0, "id": 1}).to_list(5000)
-        ids = [m["id"] for m in mine]
-        if not ids:
-            raise HTTPException(403, "You can mark attendance only for drivers assigned to you")
     q = {"id": {"$in": ids}}
     # Undo any earlier half-day rent on this date before applying the new mark
     await db.drivers.update_many({**q, f"attendance.{ds}.half": True}, {"$unset": {f"day_expected.{ds}": ""}})

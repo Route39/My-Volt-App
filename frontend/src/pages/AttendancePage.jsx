@@ -176,7 +176,7 @@ export default function AttendancePage() {
       {data === null ? (
         <div className="flex justify-center py-16"><Loader2 className="h-6 w-6 animate-spin text-slate-400" /></div>
       ) : shown.length === 0 ? (
-        <EmptyState title={future ? "Future dates cannot be marked" : "No drivers"} hint="Supervisors only see drivers assigned to them." />
+        <EmptyState title={future ? "Future dates cannot be marked" : "No drivers"} hint="No active drivers found. Try another city or date." />
       ) : (
         <div className="overflow-x-auto rounded-2xl border bg-white shadow-sm">
           <table className="w-full text-sm">
