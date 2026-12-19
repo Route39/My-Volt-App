@@ -41,7 +41,7 @@ const Kpis = ({ k, day, status, paymentType, onToggleStatus }) => {
   const activeCount = k.active_drivers ?? k.eligible ?? 0;
   const activeIsSelected = (k.inactive_drivers || 0) > 0 ? status === "active_all" : status === "all";
   return (
-    <div className="grid grid-cols-1 gap-3 w375:grid-cols-2 md:grid-cols-4 w1600:grid-cols-8" data-testid="board-kpis">
+    <div className="grid grid-cols-1 gap-3 w375:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 w1600:grid-cols-9" data-testid="board-kpis">
       <StatCard
         label="Active drivers"
         value={activeCount}
@@ -76,6 +76,15 @@ const Kpis = ({ k, day, status, paymentType, onToggleStatus }) => {
         testId="kpi-pending"
         active={status === "pending"}
         onClick={() => toggle("pending")}
+      />
+      <StatCard
+        label="Partial"
+        value={k.partial || 0}
+        tone="st-pending"
+        hint={`${(p.partial_pct ?? 0).toFixed(1)}% · ${k.partial_amount ? `${inr(k.partial_amount)} paid · ` : ""}Part paid`}
+        testId="kpi-partial"
+        active={status === "partial"}
+        onClick={() => toggle("partial")}
       />
       <StatCard
         label="Rejected"
@@ -181,7 +190,7 @@ const DailyProgressReport = ({ k, day, status, onToggleStatus }) => {
 
       <div className="flex flex-wrap items-center gap-1.5">
         {segments
-          .filter(([key, , count]) => count > 0 || (key !== "partial" && key !== "non_billable"))
+          .filter(([key, , count]) => count > 0 || key !== "non_billable")
           .map(([key, label, count, segPct, dotCls, pillCls]) => {
             const isActive = status === key;
             return (

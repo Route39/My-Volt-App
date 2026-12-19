@@ -14,12 +14,12 @@ const statusCls = { Active: "st-verified", Suspended: "st-rejected", Inactive: "
 
 export const DriverCard = ({ driver, onChangeVehicle, onEdit }) => (
   <section data-testid="driver-info-card" className="r-card p-4 fade-up">
-    <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0">
-        <h2 data-testid="driver-card-name" className="truncate text-lg font-semibold tracking-tight">{driver.name}</h2>
+    <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+      <div className="min-w-0 max-w-full">
+        <h2 data-testid="driver-card-name" className="break-words text-lg font-semibold tracking-tight">{driver.name}</h2>
         <div className="font-mono text-xs font-semibold text-[var(--r39-green-text)]" data-testid="driver-card-code">{driver.driver_code}</div>
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
         <span className={`${statusCls[driver.status] || "st-none"} st-pill rounded-full px-2 py-0.5 text-[11px] font-medium`} data-testid="driver-card-status">
           {driver.status}
         </span>

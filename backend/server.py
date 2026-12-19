@@ -719,7 +719,7 @@ def _is_driver_relieved_on(drv, ds: str) -> bool:
 ATTENDANCE_START = "2026-12-17"  # from this date, a day is Absent unless a supervisor marks Present
 
 
-ATTENDANCE_ENABLED = False  # attendance-based rent turned off for now (set True to enable again)
+ATTENDANCE_ENABLED = True  # attendance-based rent enabled
 
 
 def _absent_dates(drv) -> set:
@@ -3485,6 +3485,13 @@ async def create_txn(body: TxnIn, user=Depends(require("staff", "accounts", "adm
         raise HTTPException(409, "A payment already exists for this driver and date. Mark it as a split payment to add another.")
     if not active and existing and not is_vi and not body.is_split:
         raise HTTPException(409, "A rejected payment exists for this date. Use 'Correct & Resubmit' instead.")
+    if active and not is_vi and (body.payment_type or "rent") == "rent":
+        _day_due = _driver_day_due(drv, body.payment_date)
+        _paid = sum(float(t.get("amount") or 0) for t in active)
+        if _day_due > 0 and _paid >= _day_due:
+            raise HTTPException(409, "This date is already fully paid/submitted.")
+        if _day_due > 0 and float(body.amount) > round(_day_due - _paid, 2) + 0.01:
+            raise HTTPException(400, f"Amount exceeds remaining due ₹{round(_day_due - _paid, 2):g} for {body.payment_date}.")
     if is_legacy:
         utr = (body.utr or "").strip().upper()
         if _active_utr_key(utr):
@@ -4632,7 +4639,11 @@ def day_row(drv, txns, d: date, settings: Optional[dict] = None):
         ds_info = (drv.get("day_statuses") or {}).get(ds)
         st = ds_info["type"] if (ds_info and ds_info.get("no_ride")) else ("joining" if (joining_is_free_day(drv) and drv.get("joining_date") == ds) else "rent_free")
     elif any(t["status"] == "pending" for t in act):
-        st = "pending"
+        _submitted_total = sum(float(t["amount"]) for t in act)
+        if ptype == "rent" and expected > 0 and _submitted_total + 0.01 < expected:
+            st = "partial"
+        else:
+            st = "pending"
     elif verified:
         st = "verified" if (ptype in ("commission", "salary") or verified >= expected) else "partial"
     else:
@@ -5991,7 +6002,10 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
     # Sync any prior completed Razorpay payment for this driver before creating a new order
     await _reconcile_razorpay_orders(driver_id=drv["id"], lookback_days=14, force=True)
     acct = await _driver_account(drv)
-    ptype = body.kind if body.kind in ("salary", "commission") else (body.payment_type or drv.get("payment_type") or "rent")
+    _drv_ptype = drv.get("payment_type") or "rent"
+    if body.kind in ("salary", "commission") and _drv_ptype == "rent":
+        raise HTTPException(400, "This driver is on a rent plan. Please pay rent instead of salary/commission.")
+    ptype = body.kind if body.kind in ("salary", "commission") else (body.payment_type or _drv_ptype)
 
     req_amt = float(body.amount) if (body.amount is not None and float(body.amount) > 0) else None
     if req_amt is not None:
@@ -6042,6 +6056,9 @@ async def driver_create_order(body: DriverOrderIn, drv=Depends(current_app_drive
                 paid_on_date = sum(float(t.get("amount") or 0) for t in existing_date_txns)
                 if day_due_amt <= 0 or paid_on_date >= day_due_amt:
                     raise HTTPException(409, f"Payment for {body.payment_date} is already paid/submitted.")
+                remaining_due = round(day_due_amt - paid_on_date, 2)
+                if order_amount > remaining_due + 0.01:
+                    raise HTTPException(400, f"Amount exceeds remaining due ₹{remaining_due:g} for {body.payment_date}.")
             if pd_obj == tomorrow_d:
                 if ptype == "rent":
                     unpaid_prior = acct.get("unpaid_dates") or []
@@ -7992,8 +8009,12 @@ async def app_driver_calendar(year: Optional[int] = Query(None), month: Optional
             status = "inactive"
             status_label = "Inactive (Relieved)"
         elif any(t["status"] == "pending" for t in active):
-            status = "pending"
-            status_label = "Pending Verification"
+            if pt == "rent" and day_due > 0 and active_total + 0.01 < day_due:
+                status = "partial"
+                status_label = "Pending / Partial"
+            else:
+                status = "pending"
+                status_label = "Pending Verification"
         elif (pt in ("salary", "commission") and approved > 0) or (pt == "rent" and approved > 0 and (approved >= day_due or day_due <= 0)):
             status = "paid"
             status_label = "Collection Paid" if pt == "salary" else ("Commission Paid" if pt == "commission" else "Rent Paid")
