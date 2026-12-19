@@ -13,7 +13,7 @@ const META = {
   unmarked: { label: "Not marked", cls: "bg-slate-50 text-slate-600 ring-slate-200",    dot: "bg-slate-400" },
 };
 const KEYS = ["present", "half_day", "absent", "week_off", "unmarked"];
-const FILTERS = [["all", "All"], ["unmarked", "Not marked"], ["present", "Present"], ["half_day", "Half Day"], ["absent", "Absent"], ["week_off", "Week Off"]];
+const FILTERS = [["all", "All"], ["present", "Present"], ["half_day", "Half Day"], ["absent", "Absent"], ["week_off", "Week Off"]];
 const MAX_DAYS = 31;
 
 const shift = (s, n) => { const d = new Date(s + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
@@ -109,14 +109,13 @@ export default function AttendancePage() {
     ["Drivers", items.length, Users, "bg-slate-100 text-slate-700", ""],
     ["Present", c.present, UserCheck, "bg-green-100 text-green-700", `${pct}% attendance`],
     ["Absent", c.absent, UserX, "bg-red-100 text-red-700", unit],
-    ["Not marked", c.unmarked, Clock, "bg-slate-100 text-slate-500", unit],
     ["Week Off", c.week_off, CalendarX, "bg-purple-100 text-purple-700", unit],
   ];
   const th = "px-3 py-3";
 
   return (
     <div>
-      <PageHeader title="Driver Attendance" subtitle="Only Present drivers pay rent. Not marked = Absent (no rent)." />
+      <PageHeader title="Driver Attendance" subtitle="Everyone is Present by default. Mark only Absent / Half Day / Week Off." />
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <button onClick={() => setCity("")} className={chip(!city)}>All Cities</button>

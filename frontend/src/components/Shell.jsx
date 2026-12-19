@@ -24,7 +24,7 @@ const SECTIONS = [
     { to: "/supervisor-report", label: "Supervisor Report", icon: UserCheck, roles: ["accounts", "admin"], id: "supervisor-report" },
   ] },
   { title: "Operations", items: [
-    // { to: "/attendance", label: "Driver Attendance", icon: UserCheck, roles: ALL, id: "attendance" },  // attendance turned off for now
+    { to: "/attendance", label: "Driver Attendance", icon: UserCheck, roles: ALL, id: "attendance" },
     { to: "/drivers", label: "Driver Management", icon: IdCard, roles: ALL, id: "drivers" },
     { to: "/vehicles", label: "Vehicle Management", icon: Car, roles: ALL, id: "vehicles" },
     { to: "/tickets", label: "Driver Tickets", icon: Ticket, roles: ALL, id: "tickets" },
