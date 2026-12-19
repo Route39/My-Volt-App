@@ -7936,6 +7936,19 @@ async def driver_edit_week_off(rid: str, body: dict, drv=Depends(current_app_dri
     dates = sorted(set(body.get("dates") or []))
     if any(d <= today_iso for d in dates):
         raise HTTPException(400, "Today's and past dates cannot be edited or cancelled once the day starts.")
+    full_ = await db.drivers.find_one({"id": drv["id"]}, P) or drv
+    others = {k for k, v in (full_.get("day_statuses") or {}).items() if v.get("type") == "week_off"}
+    for r_ in await db.week_off_requests.find({"driver_id": drv["id"], "status": "pending", "id": {"$ne": rid}}, P).to_list(100):
+        others |= set(r_.get("dates", []))
+    for d in dates:
+        try:
+            dd = date.fromisoformat(d)
+        except ValueError:
+            raise HTTPException(400, f"Invalid date: {d}")
+        for p_ in others:
+            if abs((dd - date.fromisoformat(p_)).days) < 11:
+                raise HTTPException(400, f"A week-off needs 10 working days after the previous one. {d} is too close to your week-off on {p_}.")
+        others.add(d)
     res = await db.week_off_requests.update_one(
         {"id": rid, "driver_id": drv["id"], "status": "pending"},
         {"$set": {"dates": dates}},
