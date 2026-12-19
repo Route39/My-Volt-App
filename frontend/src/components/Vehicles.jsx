@@ -57,13 +57,14 @@ export const VehicleSelect = ({
 
   // When searching, match vehicle_id, reg_no, or vin
   const cleanQ = query.trim().toLowerCase().replace(/[\s-]/g, "");
+  const norm = (s) => (s || "").toLowerCase().replace(/[\s-]/g, "");
+  const sameCity = (v) =>
+    !driverCityPrefix || (getCityPrefix(v.city) || getCityPrefix(v.vehicle_id)) === driverCityPrefix;
   const filtered = cleanQ
-    ? cityVehicles.filter((v) => {
-        const idClean = (v.vehicle_id || "").toLowerCase().replace(/[\s-]/g, "");
-        const regClean = (v.reg_no || "").toLowerCase().replace(/[\s-]/g, "");
-        const vinClean = (v.vin || "").toLowerCase().replace(/[\s-]/g, "");
-        return idClean.includes(cleanQ) || regClean.includes(cleanQ) || vinClean.includes(cleanQ);
-      })
+    ? vehicles
+        .filter((v) => norm(v.vehicle_id).includes(cleanQ) || norm(v.reg_no).includes(cleanQ) || norm(v.vin).includes(cleanQ))
+        .sort((a, b) => Number(!sameCity(a)) - Number(!sameCity(b)))
+        .slice(0, 50)
     : cityVehicles.slice(0, 30);
 
   const handleSelect = (vid) => {

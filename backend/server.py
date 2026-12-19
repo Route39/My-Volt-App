@@ -1162,6 +1162,14 @@ async def update_driver(did: str, body: DriverUpdate, user=Depends(require("staf
     elif "driver_code" in body.model_fields_set and not code and old.get("custom_driver_code"):
         new["custom_driver_code"] = False
     await db.drivers.update_one({"id": did}, {"$set": new})
+    if new.get("status") == "Inactive" and not was_inactive and old.get("current_vehicle_id"):
+        released_vid = old["current_vehicle_id"]
+        await db.vehicle_assignments.update_many(
+            {"driver_id": did, "end_at": None},
+            {"$set": {"end_at": now_iso(), "ended_by_name": user.get("name"), "reason": "Driver marked inactive"}},
+        )
+        await db.drivers.update_one({"id": did}, {"$set": {"current_vehicle_id": None, "vehicle_no": ""}})
+        await audit(user, "Vehicle released (driver inactive)", "driver", did, released_vid, "none", did)
     for k, v in new.items():
         if k in ("app_package_name", "inactive_periods"):
             continue
@@ -4964,12 +4972,15 @@ async def overview_fleet(date: Optional[str] = None, start: Optional[str] = None
             "expected": 0.0, "verified": 0.0, "pending_amount": 0.0, "unpaid_amount": 0.0, "outstanding": 0.0})
     for v in vehicles:
         c = C(v.get("city")); c["vehicles"] += 1
-        on = v["vehicle_id"] in assigned
-        if on:
+        on = v.get("vehicle_id") in assigned
+        is_active = v.get("status", "Active") == "Active"
+        rs = v.get("rental_status") or "available"
+        if is_active and (on or rs == "rented"):
             c["rented"] += 1
-        elif v.get("status", "Active") == "Active":
+        elif is_active and rs == "available":
             c["available"] += 1
-        if not on: c["vehicles_without_driver"] += 1
+        if not on:
+            c["vehicles_without_driver"] += 1
     for d in all_drivers:
         c = C(d.get("city"))
         if d.get("status") == "Active":
