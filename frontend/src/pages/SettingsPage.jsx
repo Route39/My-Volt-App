@@ -357,8 +357,8 @@ const ChangePasswordCard = () => {
 
   const submit = async (e) => {
     e.preventDefault();
-    if (newPassword.length < 4) {
-      toast.error("New password must be at least 4 characters");
+    if (newPassword.length < 8) {
+      toast.error("New password must be at least 8 characters");
       return;
     }
     if (newPassword !== confirmPassword) {

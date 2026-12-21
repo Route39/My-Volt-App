@@ -72,7 +72,7 @@ const UserDialog = ({ open, onOpenChange, user, onSaved }) => {
             <div className="relative">
               <Input
                 type={showPw ? "text" : "password"}
-                minLength={4}
+                minLength={8}
                 value={f.password}
                 onChange={(e) => setF({ ...f, password: e.target.value })}
                 placeholder={user ? "Leave blank to keep current password" : "Set login password (default: route39@123)"}

@@ -75,7 +75,7 @@ export default function AttendancePage() {
   }, [from, to, range]);
   useEffect(() => { load(); }, [load]);
 
-  const all = data?.items || [];
+  const all = useMemo(() => data?.items || [], [data]);
   const cities = useMemo(() => [...new Set(all.map((i) => i.city).filter(Boolean))].sort(), [all]);
   const items = all.filter((i) => !city || i.city === city);
   const shown = items.filter((i) =>

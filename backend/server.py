@@ -290,7 +290,7 @@ class LoginIn(BaseModel):
 
 class ChangePasswordIn(BaseModel):
     current_password: str
-    new_password: str = Field(min_length=4)
+    new_password: str = Field(min_length=8)
 
 
 class UserIn(BaseModel):
@@ -510,8 +510,19 @@ async def login(body: LoginIn, response: Response):
     if not u.get("password_hash"):
         u["password_hash"] = hash_password(DEFAULT_PASSWORD)
         await db.users.update_one({"id": u["id"]}, {"$set": {"password_hash": u["password_hash"]}})
+    attempt_key = "staff:" + u["id"]
+    await db.login_attempts.delete_one({"identifier": attempt_key, "locked_until": {"$lte": now_iso()}})
+    await db.login_attempts.update_one(
+        {"identifier": attempt_key},
+        {"$inc": {"count": 1},
+         "$setOnInsert": {"locked_until": (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat()}},
+        upsert=True)
+    attempt = await db.login_attempts.find_one({"identifier": attempt_key}, P)
+    if (attempt or {}).get("count", 0) > 5:
+        raise HTTPException(429, "Too many failed attempts. Please try again in 15 minutes.")
     if not verify_password(body.password, u["password_hash"]):
         raise HTTPException(401, "Incorrect password. Please try again or ask your Admin to reset your password.")
+    await db.login_attempts.delete_one({"identifier": attempt_key})
     await audit(u, "User signed in", "user", u["id"], None, u.get("mobile") or u.get("email") or u["id"])
     clean_user = {k: v for k, v in u.items() if k not in ("password_hash", "sessions")}
     set_session_cookie(response, await create_session(u))
@@ -530,12 +541,18 @@ async def logout(request: Request, response: Response, user=Depends(current_user
 
 
 @api.post("/auth/change-password")
-async def change_password(body: ChangePasswordIn, user=Depends(current_user)):
+async def change_password(body: ChangePasswordIn, request: Request, user=Depends(current_user)):
     full = await db.users.find_one({"id": user["id"]}, P)
     current_hash = (full or {}).get("password_hash") or hash_password(DEFAULT_PASSWORD)
     if not verify_password(body.current_password, current_hash):
         raise HTTPException(400, "Current password is incorrect")
     await db.users.update_one({"id": user["id"]}, {"$set": {"password_hash": hash_password(body.new_password)}})
+    current_sid_hash = _sid_hash(request.cookies.get(SESSION_COOKIE))
+    await db.users.update_one(
+        {"id": user["id"]},
+        {"$set": {"sessions.$[s].revoked": True, "sessions.$[s].revoked_at": now_iso()}},
+        array_filters=[{"s.sid_hash": {"$ne": current_sid_hash}, "s.revoked": False}],
+    )
     await audit(user, "Password changed", "user", user["id"], None, "Password updated")
     return {"ok": True, "message": "Password updated successfully"}
 
@@ -595,8 +612,8 @@ async def create_user(body: UserIn, user=Depends(require("admin"))):
     if email and await db.users.find_one({"email": email}):
         raise HTTPException(409, "A user with this email already exists")
     raw_pw = (body.password or "").strip()
-    if raw_pw and len(raw_pw) < 4:
-        raise HTTPException(400, "Password must be at least 4 characters")
+    if raw_pw and len(raw_pw) < 8:
+        raise HTTPException(400, "Password must be at least 8 characters")
     data = body.model_dump(exclude={"password"})
     doc = {
         "id": f"u-{uuid.uuid4().hex[:8]}",
@@ -614,7 +631,7 @@ async def create_user(body: UserIn, user=Depends(require("admin"))):
 
 
 @api.put("/users/{uid}")
-async def update_user(uid: str, body: UserIn, user=Depends(require("admin"))):
+async def update_user(uid: str, body: UserIn, request: Request, user=Depends(require("admin"))):
     old = await db.users.find_one({"id": uid}, USER_P)
     if not old:
         raise HTTPException(404, "User not found")
@@ -627,8 +644,8 @@ async def update_user(uid: str, body: UserIn, user=Depends(require("admin"))):
     if email and email != old.get("email") and await db.users.find_one({"email": email, "id": {"$ne": uid}}):
         raise HTTPException(409, "A user with this email already exists")
     raw_pw = (body.password or "").strip()
-    if raw_pw and len(raw_pw) < 4:
-        raise HTTPException(400, "Password must be at least 4 characters")
+    if raw_pw and len(raw_pw) < 8:
+        raise HTTPException(400, "Password must be at least 8 characters")
     new = {**body.model_dump(exclude={"password"}), "mobile": mobile, "email": email}
     update_set = dict(new)
     if raw_pw:
@@ -638,6 +655,12 @@ async def update_user(uid: str, body: UserIn, user=Depends(require("admin"))):
         if old.get(k) != new[k]:
             await audit(user, "User information changed", "user", uid, f"{k}: {old.get(k)}", f"{k}: {new[k]}")
     if raw_pw:
+        current_sid_hash = _sid_hash(request.cookies.get(SESSION_COOKIE) or "")
+        await db.users.update_one(
+            {"id": uid, "sessions": {"$exists": True}},
+            {"$set": {"sessions.$[s].revoked": True, "sessions.$[s].revoked_at": now_iso()}},
+            array_filters=[{"s.sid_hash": {"$ne": current_sid_hash}, "s.revoked": False}],
+        )
         await audit(user, "User password reset", "user", uid, None, "Password reset by admin")
     return await db.users.find_one({"id": uid}, USER_P)
 
