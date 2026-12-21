@@ -4803,7 +4803,7 @@ async def board(day: str = Query("", alias="date"), date_from: str = "", date_to
             rows = [r for r in rows if r["payment_type"] == "rent" and r["eligible"] and r["status"] in pend_statuses]
         else:
             rows = [r for r in rows if r["status"] == status]
-    kpi_rows = rows
+    table_rows = rows
 
     active_rows = [r for r in kpi_rows if r["status"] != "inactive"]
     el = [r for r in kpi_rows if r["eligible"]]
@@ -4931,7 +4931,7 @@ async def board(day: str = Query("", alias="date"), date_from: str = "", date_to
         "salary_pending": sum(1 for r in kpi_rows if r["payment_type"] == "salary" and r["eligible"] and r["status"] in pend_statuses) if (staff_id and staff_id != "all") else sum(1 for r in sal_all if r["eligible"] and r["status"] in pend_statuses),
         "by_city": by_city_board,
     }
-    rows = kpi_rows
+    rows = table_rows
     if sort in {k for k, _ in BOARD_COLS}:
         rows.sort(key=lambda r: (r.get(sort) is None, str(r.get(sort)).lower() if isinstance(r.get(sort), str) else (r.get(sort) or 0)),
                   reverse=dir == "desc")
