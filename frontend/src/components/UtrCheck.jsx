@@ -25,12 +25,12 @@ export function useUtrCheck(utr, { excludeId = null, enabled = true } = {}) {
       });
       return undefined;
     }
-    if (alnum.length < 6) {
+    if (alnum.length < 12 || alnum.length > 17) {
       setState({
         checking: false,
         valid: false,
         duplicate: false,
-        message: "UTR / transaction reference must be at least 6 alphanumeric characters",
+        message: "UTR must be 12 to 17 letters/digits (e.g. MBX0007EF2B267298)",
       });
       return undefined;
     }
