@@ -16,6 +16,7 @@ import { TransactionsTable, HISTORY_COLS } from "@/components/TransactionsTable"
 import { VehicleAssignDialog, AssignmentHistory } from "@/components/Vehicles";
 import { DriverFormDialog } from "@/components/DriverDialogs";
 import { StatusPill } from "@/components/StatusPill";
+import { ChangeHistory } from "@/components/ChangeHistory";
 import { useUser } from "@/context/UserContext";
 import { PageHeader, StatCard, EmptyState, DateStepper } from "@/components/kit";
 import { api, errMsg } from "@/lib/api";
@@ -224,6 +225,9 @@ export default function CalendarPage() {
     setSelected(day.date);
     if (day.is_joining && !day.txns.length) {
       return toast.info("Joining date is rent-free — rent starts on the next day");
+    }
+    if (day.status === "inactive" && !day.txns.length) {
+      return hasRole("admin") ? setDayOpen(day) : toast.info(day.reason || "Driver was inactive on this date");
     }
     if (day.txns.length || day.day_status?.no_ride) return setDayOpen(day);
     if (!hasRole("staff", "accounts", "admin")) return toast.info("No payment entered for this date");
@@ -680,6 +684,7 @@ export default function CalendarPage() {
                 }}
               />
             </section>
+            <ChangeHistory driverId={driver.id} refreshKey={cal} />
             <AssignmentHistory items={driver.assignments || []} />
           </div>
         </div>
@@ -718,6 +723,7 @@ export default function CalendarPage() {
         open={!!dayOpen}
         onOpenChange={(o) => !o && setDayOpen(null)}
         day={dayOpen}
+        driverId={driver?.id}
         onRemoveStatus={onRemoveStatus}
         onDelete={refreshAll}
         onAddSplit={() => { setEntry({ mode: "split", date: dayOpen.date }); setDayOpen(null); }}

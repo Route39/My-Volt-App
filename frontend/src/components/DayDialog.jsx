@@ -4,10 +4,11 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from "@/components/ui/button";
 import { AuthImage } from "@/components/AuthImage";
 import { StatusPill } from "@/components/StatusPill";
+import { ChangeHistory } from "@/components/ChangeHistory";
 import { useUser } from "@/context/UserContext";
 import { fmtDate, fmtGroupDates, inr } from "@/lib/format";
 
-export const DayDialog = ({ open, onOpenChange, day, onAddSplit, onResubmit, onEdit, onRemoveStatus, onDelete }) => {
+export const DayDialog = ({ open, onOpenChange, day, driverId, onAddSplit, onResubmit, onEdit, onRemoveStatus, onDelete }) => {
   const nav = useNavigate();
   const { user, hasRole } = useUser();
   if (!day) return null;
@@ -42,6 +43,9 @@ export const DayDialog = ({ open, onOpenChange, day, onAddSplit, onResubmit, onE
             {day.txns.length ? `${day.txns.length} payment${day.txns.length !== 1 ? "s" : ""} recorded for this date` : "Closed without rent"}
           </DialogDescription>
         </DialogHeader>
+        {day.status === "inactive" && (
+          <div className="rounded-md border p-3 text-sm">{day.reason || "Inactive"}</div>
+        )}
         {ds && (
           <div className="rounded-md border p-3" data-testid="day-status-summary">
             <div className="flex items-center justify-between gap-2">
@@ -164,11 +168,12 @@ export const DayDialog = ({ open, onOpenChange, day, onAddSplit, onResubmit, onE
             </div>
           ))}
         </div>
-        {canSubmit && !ds?.no_ride && (
+        {canSubmit && !ds?.no_ride && day.status !== "inactive" && (
           <Button variant="outline" className="w-full sm:w-auto" onClick={onAddSplit} data-testid="day-add-split-button">
             <Plus className="mr-1.5 h-4 w-4" />Add split payment for this date
           </Button>
         )}
+        <ChangeHistory driverId={driverId} date={day.date} inactive={day.status === "inactive"} />
       </DialogContent>
     </Dialog>
   );

@@ -2382,7 +2382,9 @@ async def mark_driver_day_status(did: str, body: DayStatusIn, user=Depends(requi
     else:
         await db.drivers.update_one({"id": did}, {"$set": {f"day_statuses.{body.date}": entry}, "$pull": {"rent_free_dates": body.date, "week_off_dates": body.date}})
 
-    await audit(user, f"Calendar day marked ({body.type})", "driver", did, None, f"{body.date} · {reason_text}", did)
+    await audit(user, f"Calendar day marked ({body.type})", "driver", did,
+                f"{body.date} · {(day_statuses.get(body.date) or {}).get('type') or ('payment' if no_ride and existing_txn else 'no status')}",
+                f"{body.date} · {reason_text}", did)
     updated_statuses = {**day_statuses, body.date: entry}
     ym_prefix = body.date[:7]
     week_offs_used = sum(1 for k, v in updated_statuses.items() if k.startswith(ym_prefix) and v.get("type") == "week_off")
@@ -7958,6 +7960,7 @@ async def approve_week_off_request(rid: str, user=Depends(require("staff", "acco
         "status": "approved" if ok else "rejected", "dates": ok or r.get("dates", []), "skipped_dates": skipped,
         "reviewed_by": user["id"], "reviewed_by_name": user.get("name"), "reviewed_at": now}})
     await db.notifications.update_many({"week_off_request_id": rid}, {"$set": {"read": True}})
+    await audit(user, "Week-off request " + ("approved" if ok else "rejected") + "", "driver", r["driver_id"], "pending", f"approved: {ok}, skipped: {skipped}", r["driver_id"])
     return {"ok": True, "approved": ok, "skipped": skipped}
 
 
@@ -7970,6 +7973,7 @@ async def reject_week_off_request(rid: str, body: dict = None, user=Depends(requ
         "status": "rejected", "reject_reason": (body or {}).get("reason") or "",
         "reviewed_by": user["id"], "reviewed_by_name": user.get("name"), "reviewed_at": now_iso()}})
     await db.notifications.update_many({"week_off_request_id": rid}, {"$set": {"read": True}})
+    await audit(user, "Week-off request rejected", "driver", r["driver_id"], "pending", f"{r.get('dates')} · {(body or {}).get('reason') or ''}", r["driver_id"])
     return {"ok": True}
 
 
@@ -8870,6 +8874,15 @@ async def driver_delete_period(did: str, idx: int, user=Depends(require("staff",
         raise HTTPException(404, "Period not found")
     old = periods.pop(idx)
     return await _ip_save(drv, periods, user, f"Deleted {old.get('relieving_date')} to {old.get('rejoin_date')}")
+@api.get("/drivers/{did}/change-history")
+async def driver_change_history(did: str, user=Depends(require("admin"))):
+    rows = await db.audit_logs.find({"driver_id": did}, P).sort("ts", -1).to_list(500)
+    ids = [x["entity_id"] for x in rows if x.get("entity") == "transaction"]
+    tx = await db.transactions.find({"id": {"$in": ids}}, P).to_list(500)
+    dates = {t["id"]: t.get("payment_date") for t in tx}
+    return [{**x, "payment_date": dates.get(x["entity_id"])} for x in rows]
+
+
 # =================== end Driver inactive / rejoin periods ===================
 
 

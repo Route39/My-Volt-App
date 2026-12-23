@@ -71,7 +71,7 @@ const DayCell = ({ day, onClick, selected }) => {
     <button
       data-testid={`calendar-day-${day.date}`}
       data-status={day.status}
-      disabled={day.disabled}
+      disabled={day.disabled && day.status !== "inactive"}
       title={day.day_status?.reason || day.reason || (isJoining ? "Joining Date · Rent Free" : isUnpaid ? "Not paid" : s.label)}
       onClick={() => onClick(day)}
       className={`cal-cell ${isUnpaid ? "st-unpaid" : s.cls} ${isToday ? "is-today" : ""} ${selected ? "is-selected" : ""} ${
