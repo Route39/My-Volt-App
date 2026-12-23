@@ -2997,6 +2997,7 @@ async def export_calendar_sheet(
         status_filter=status_filter,
         vehicles=vehicles,
         is_relieved_fn=_is_driver_relieved_on,
+        day_fn=lambda drv, txns, d: day_row(drv, txns, d, settings),
     )
     import io as _io
     from openpyxl import load_workbook as _load_wb
@@ -3677,7 +3678,7 @@ async def list_txns(status: Optional[str] = None, driver_id: Optional[str] = Non
     if grouped and sort_key in ("amount", "payment_date"):
         docs.sort(key=lambda x: (x.get(sort_key) or 0) if sort_key == "amount" else (x.get(sort_key) or ""), reverse=(dir != "asc"))
     if format == "xlsx":
-        cols, rows = txn_rows(docs, [("rejection_reason", "Rejection Reason")])
+        cols, rows = await ledger_day_rows(raw_docs)
         return await xlsx_response("ledger", "Payment Ledger", cols, rows, user)
     if page:
         total = len(docs)
@@ -4373,6 +4374,44 @@ def txn_rows(txns, extra=()):
     return [c[1] for c in cols], rows
 
 
+async def ledger_day_rows(docs):
+    """Ledger Excel: one row per rent day, with mobile, paid, expected and outstanding."""
+    settings = await get_settings()
+    ids = list({t.get("driver_id") for t in docs})
+    days = list({t.get("payment_date") for t in docs if t.get("payment_date")})
+    drvs = {x["id"]: x async for x in db.drivers.find({"id": {"$in": ids}}, P)}
+    by = {}
+    async for t in rent_txns.find({"driver_id": {"$in": ids}, "payment_date": {"$in": days}}, P).sort("submitted_at", 1):
+        by.setdefault((t["driver_id"], t["payment_date"]), []).append(t)
+    base = TXN_COLS + [("rejection_reason", "Rejection Reason")]
+    cols, rows, seen = [], [], set()
+    for k, label in base:
+        cols.append("Paid For This Day (₹)" if k == "amount" else label)
+        if k == "driver_name":
+            cols.append("Mobile")
+        if k == "amount":
+            cols += ["Expected Rent (₹)", "Outstanding (₹)", "Combined Payment"]
+    for t in docs:
+        drv, ds = drvs.get(t.get("driver_id")), t.get("payment_date")
+        key, exp, out = (t.get("driver_id"), ds), None, None
+        # Two payments for the same day: show expected/outstanding once so totals stay right
+        if drv and ds and t.get("payment_type") != "vehicle_issue" and key not in seen:
+            seen.add(key)
+            r = day_row(drv, by.get(key, []), date.fromisoformat(ds), settings)
+            exp, out = r["expected"], r["outstanding"]
+        g = t.get("group_dates") or []
+        combo = f"{inr(t.get('group_total') or 0)} for {cell(t, 'payment_date')}" if len(g) > 1 else None
+        row = []
+        for k, _ in base:
+            row.append(ds if k == "payment_date" else cell(t, k))
+            if k == "driver_name":
+                row.append((drv or {}).get("mobile"))
+            if k == "amount":
+                row += [exp, out, combo]
+        rows.append(row)
+    return cols, rows
+
+
 async def build_report(kind, report_date, driver_id, date_from, date_to, city=""):
     rng = {k: v for k, v in [("$gte", date_from), ("$lte", date_to)] if v}
     base = {"payment_date": rng} if rng else {}
@@ -4634,7 +4673,7 @@ async def supervisor_report(date_from: str = "", date_to: str = "", city: str = 
 # ---------- dashboards ----------
 def day_row(drv, txns, d: date, settings: Optional[dict] = None):
     ds = d.isoformat()
-    ptype = drv.get("payment_type") or "rent"
+    ptype = _plan_on(drv, ds)  # plan on that date, not today's plan
     is_suspended = drv.get("status") == "Suspended"
     relieved = _is_driver_relieved_on(drv, ds)
     is_active = (not is_suspended) and (not relieved)

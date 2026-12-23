@@ -24,6 +24,9 @@ HEADERS = [
     "METHOD",
     "VEHICLE ID",
     "REMARKS / REASON",
+    "MOBILE",
+    "EXPECTED RENT",
+    "OUTSTANDING",
 ]
 
 ACTION_LABELS = {
@@ -253,6 +256,7 @@ def build_monthly_workbook(
     status_filter: str = "all",
     vehicles: Optional[list[dict]] = None,
     is_relieved_fn: Optional[Callable[[dict, str], bool]] = None,
+    day_fn: Optional[Callable[[dict, list[dict], date], dict]] = None,
 ) -> bytes:
     first = date(year, month, 1)
     last = date(year + (month == 12), month % 12 + 1, 1) - timedelta(days=1)
@@ -295,7 +299,7 @@ def build_monthly_workbook(
     hdr_font = Font(bold=True, size=10, color="FFFFFF")
     for idx in range(1, len(HEADERS) + 1):
         c = ws.cell(row=3, column=idx)
-        c.fill = ctx_fill if idx <= 7 else inp_fill
+        c.fill = ctx_fill if idx <= 7 or idx > 13 else inp_fill
         c.font = hdr_font
         c.alignment = Alignment(horizontal="center" if idx in (1, 2, 6, 9, 11) else "left", vertical="center")
 
@@ -320,6 +324,7 @@ def build_monthly_workbook(
             continue
         matched_driver_ids.add(drv["id"])
 
+        day = day_fn(drv, day_txns, d_obj) if day_fn and st_label != "Future" else {}
         ws.append([
             ds,
             d_obj.strftime("%a"),
@@ -334,6 +339,9 @@ def build_monthly_workbook(
             meth_v,
             veh_v,
             rem_v,
+            drv.get("mobile") or "",
+            day.get("expected"),
+            day.get("outstanding"),
         ])
         ws.row_dimensions[row_idx].height = 22
         bg_hex, fg_hex = STATUS_FILLS.get(st_label, ("FFFFFF", "17212B"))
@@ -343,12 +351,12 @@ def build_monthly_workbook(
         for col_i in range(1, len(HEADERS) + 1):
             cell = ws.cell(row=row_idx, column=col_i)
             cell.border = THIN_BORDER
-            if col_i in (6, 9):
+            if col_i in (6, 9, 15, 16):
                 cell.number_format = "₹#,##0"
             if col_i == 7:
                 cell.fill = status_fill
                 cell.font = status_font
-            elif col_i <= 6:
+            elif col_i <= 6 or col_i > 13:
                 cell.fill = PatternFill("solid", fgColor="F8FAFB")
                 cell.font = Font(size=10, color="334155")
             else:
@@ -436,7 +444,7 @@ def build_monthly_workbook(
     last_col = get_column_letter(len(HEADERS))
     af_end_row = max(3, row_idx - 1)
     ws.auto_filter.ref = f"A3:{last_col}{af_end_row}"
-    widths = [12, 6, 14, 22, 13, 12, 20, 28, 11, 20, 15, 15, 30]
+    widths = [12, 6, 14, 22, 13, 12, 20, 28, 11, 20, 15, 15, 30, 14, 16, 16]
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
 
