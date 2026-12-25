@@ -4845,21 +4845,23 @@ async def board(day: str = Query("", alias="date"), date_from: str = "", date_to
     # Apply the status filter BEFORE the KPIs so cards, city summary and table all match
     pend_statuses = ("unpaid", "partial", "pending", "rejected")
     rows = kpi_rows
-    if status and status != "all":
-        if status == "issues":
-            rows = [r for r in rows if r["status"] in ("week_off", "ev_issue", "other_issue")]
-        elif status == "rent_free":
-            rows = [r for r in rows if r["status"] in ("rent_free", "joining")]
-        elif status == "non_billable":
-            rows = [r for r in rows if r["status"] in ("not_started", "rent_free", "joining", "week_off", "ev_issue", "other_issue")]
-        elif status == "active_all":
-            rows = [r for r in rows if r["status"] != "inactive"]
-        elif status == "pending_all":
-            rows = [r for r in rows if r["status"] in pend_statuses]
-        elif status == "outstanding_rental":
-            rows = [r for r in rows if r["payment_type"] == "rent" and r["eligible"] and r["status"] in pend_statuses]
-        else:
-            rows = [r for r in rows if r["status"] == status]
+    picked = {x for x in (status or "").split(",") if x and x != "all"}
+    if picked:
+        status_groups = {
+            "issues": ("week_off", "ev_issue", "other_issue"),
+            "rent_free": ("rent_free", "joining"),
+            "non_billable": ("not_started", "rent_free", "joining", "week_off", "ev_issue", "other_issue"),
+            "pending_all": pend_statuses,
+        }
+
+        def status_match(r, x):
+            if x == "active_all":
+                return r["status"] != "inactive"
+            if x == "outstanding_rental":
+                return r["payment_type"] == "rent" and r["eligible"] and r["status"] in pend_statuses
+            return r["status"] in status_groups.get(x, (x,))
+
+        rows = [r for r in rows if any(status_match(r, x) for x in picked)]
     table_rows = rows
 
     active_rows = [r for r in kpi_rows if r["status"] != "inactive"]
