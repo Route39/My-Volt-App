@@ -2,7 +2,8 @@ import DateRangeFilter from "@/components/DateRangeFilter";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { Loader2, Search, ChevronRight, FileSpreadsheet, Download, X, MapPin } from "lucide-react";
+import { Loader2, Search, ChevronRight, FileSpreadsheet, Download, X, MapPin, ChevronDown } from "lucide-react";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -263,6 +264,35 @@ const PlanTabs = ({ k, paymentType, onChange }) => {
   );
 };
 
+const StatusMultiSelect = ({ value, onChange }) => {
+  const picked = (value || "").split(",").filter((x) => x && x !== "all");
+  const toggle = (key) => {
+    if (key === "all") return onChange("all");
+    const next = picked.includes(key) ? picked.filter((x) => x !== key) : [...picked, key];
+    return onChange(next.join(",") || "all");
+  };
+  const one = STATUSES.find(([k]) => k === picked[0]);
+  const label = picked.length === 0 ? "All statuses" : picked.length === 1 ? (one ? one[1] : picked[0]) : `${picked.length} statuses`;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" data-testid="board-filter-status" className="flex h-9 w-full items-center justify-between rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm w425:w-[calc(50%-4px)] sm:w-[175px]">
+          <span className="truncate">{label}</span>
+          <ChevronDown className="h-4 w-4 shrink-0 opacity-50" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-h-[60vh] w-56 overflow-y-auto">
+        {STATUSES.map(([k, l]) => (
+          <DropdownMenuCheckboxItem key={k} checked={k === "all" ? picked.length === 0 : picked.includes(k)} onSelect={(e) => e.preventDefault()} onCheckedChange={() => toggle(k)}>
+            <span aria-hidden="true" className={`pointer-events-none absolute left-[7px] h-4 w-4 rounded-sm border ${(k === "all" ? picked.length === 0 : picked.includes(k)) ? "border-[#B91C1C]" : "border-[#94A3B8]"}`} />
+            {l}
+          </DropdownMenuCheckboxItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+};
+
 const Filters = ({ f, setF, staff, cities, searching, hasFilters, onClear }) => {
   const set = (key) => (v) => setF((prev) => ({ ...prev, [key]: v?.target ? v.target.value : v }));
   const sel = (key, items, testId, w = "w-full w425:w-[calc(50%-4px)] sm:w-[155px]") => (
@@ -291,7 +321,7 @@ const Filters = ({ f, setF, staff, cities, searching, hasFilters, onClear }) => 
         ) : null}
       </div>
       {sel("city", [["all", "All cities"], ...cities.map((c) => [c, c])], "board-filter-city")}
-      {sel("status", STATUSES, "board-filter-status", "w-full w425:w-[calc(50%-4px)] sm:w-[175px]")}
+      <StatusMultiSelect value={f.status} onChange={set("status")} />
       {sel("staff_id", [["all", "All staff"], ...staff.map((s) => [s.id, s.name])], "board-filter-staff")}
       {sel("active", [["all", "All drivers"], ["active", "Active only"], ["inactive", "Inactive only"]], "board-filter-active", "w-full w425:w-[calc(50%-4px)] sm:w-[130px]")}
       {hasFilters && (
